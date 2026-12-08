@@ -203,6 +203,7 @@ export default function AiMemoryGoalsSection() {
   const memoryReqSeqRef = useRef(0);
   const emotionReqSeqRef = useRef(0);
   const habitReqSeqRef = useRef(0);
+  const goalReqSeqRef = useRef(0);
   const habitSourcesRef = useRef<{
     scope: string;
     ledger: Ledger | null;
@@ -353,10 +354,11 @@ export default function AiMemoryGoalsSection() {
   );
 
   const reloadGoals = useCallback(async () => {
+    const reqSeq = ++goalReqSeqRef.current;
     const targetScope = accountScope;
     try {
       const list = await listOrdisGoals({ accountScope: targetScope, limit: 60 });
-      if (mountedRef.current) {
+      if (mountedRef.current && goalReqSeqRef.current === reqSeq) {
         setGoals(list);
       }
     } catch {
@@ -605,11 +607,11 @@ export default function AiMemoryGoalsSection() {
     setMemoryError('');
     try {
       const reset = await recordOrdisEmotionEvent(accountScope, { type: 'reset' });
-      setEmotionState(reset);
+      if (mountedRef.current) setEmotionState(reset);
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -627,12 +629,13 @@ export default function AiMemoryGoalsSection() {
         pinned: false,
         source: 'manual',
       });
+      if (!mountedRef.current) return;
       setNewMemoryContent('');
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -667,13 +670,14 @@ export default function AiMemoryGoalsSection() {
         confidence: entry.confidence,
         seenCount: entry.seenCount,
       });
+      if (!mountedRef.current) return;
       setEditingMemoryId(null);
       setEditingMemoryContent('');
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -693,11 +697,12 @@ export default function AiMemoryGoalsSection() {
         confidence: entry.confidence,
         seenCount: entry.seenCount,
       });
+      if (!mountedRef.current) return;
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -709,11 +714,12 @@ export default function AiMemoryGoalsSection() {
         setEditingMemoryId(null);
       }
       await deleteOrdisMemory({ accountScope, id });
+      if (!mountedRef.current) return;
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -722,11 +728,12 @@ export default function AiMemoryGoalsSection() {
     setMemoryError('');
     try {
       await clearAutoLearnedOrdisMemories({ accountScope });
+      if (!mountedRef.current) return;
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 
@@ -736,11 +743,12 @@ export default function AiMemoryGoalsSection() {
     try {
       setEditingMemoryId(null);
       await clearOrdisMemories({ accountScope });
+      if (!mountedRef.current) return;
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
-      setMemoryBusy(false);
+      if (mountedRef.current) setMemoryBusy(false);
     }
   };
 

@@ -9,6 +9,7 @@ import {
   calendar,
   grouped,
   parseDay,
+  periodDetails,
   rangePreset,
   series,
   summarize,
@@ -530,4 +531,34 @@ test('revoked and expired grants do not exhaust active MAX_SHARES quota', async 
     await stop(server);
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('periodDetails resolves weekly, monthly, and yearly grouped buckets without missing-day fallback', () => {
+  const data = validateStats(
+    filterSnapshot(
+      {
+        generalDataPoints: [
+          { ts: '2026-10-25T00:00:00Z', plat: 120, trades: 2 },
+          { ts: '2026-10-27T00:00:00Z', plat: 180, trades: 5 },
+        ],
+      },
+      ['plat', 'trades'],
+    ),
+  );
+  const daily = series(
+    data,
+    'plat',
+    { start: parseDay('2026-10-01'), end: parseDay('2026-10-31') },
+    'balance',
+  );
+  const monthly = grouped(daily, 'monthly', true);
+  assert.equal(monthly.length, 1);
+  assert.equal(monthly[0].date, '2026-10-01');
+  assert.deepEqual(monthly[0].dates, ['2026-10-25', '2026-10-27']);
+
+  const detail = periodDetails(data, monthly[0], 'monthly');
+  assert.equal(detail.empty, false);
+  assert.equal(detail.count, 2);
+  assert.equal(detail.values.plat.value, 180);
+  assert.equal(detail.values.trades.value, 7);
 });

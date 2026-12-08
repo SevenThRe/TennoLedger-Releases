@@ -154,7 +154,7 @@ test('evaluateTradeFinishedReaction enforces thresholds, disabled flag, and emit
     { reaction: null, pendingDedupe: null },
   );
 
-  // Below platGainMin (5)
+  // Below platGainMin (5): suppresses reaction while accumulating pendingDedupe
   assert.deepEqual(
     evaluateTradeFinishedReaction({
       baseline,
@@ -163,7 +163,7 @@ test('evaluateTradeFinishedReaction enforces thresholds, disabled flag, and emit
       nowMs: 5000,
       en: true,
     }),
-    { reaction: null, pendingDedupe: null },
+    { reaction: null, pendingDedupe: { deltaPlatinum: 4, expiresAtMs: 5000 + TRADE_DEDUPE_WINDOW_MS } },
   );
 
   // Purchase exceeding current balance clamps newValue to 0 and creates dedupe window

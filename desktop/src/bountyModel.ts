@@ -561,10 +561,12 @@ const TIER_SORT_WEIGHT=new Map<string,number>(VALID_TIER_KEYS.map((k,idx)=>[k,id
 
 const MISSION_ZH_MAP:Readonly<Record<string,string>>={
  Extermination:'歼灭',
+ Exterminate:'歼灭',
  Capture:'捕获',
  Defense:'防御',
  'Mirror Defense':'镜像防御',
  'Mobile Defense':'移动防御',
+ 'Stage Defense':'舞台防御',
  Survival:'生存',
  Excavation:'挖掘',
  Interception:'拦截',
@@ -574,6 +576,8 @@ const MISSION_ZH_MAP:Readonly<Record<string,string>>={
  Assassination:'刺杀',
  Disruption:'中断',
  Alchemy:'炼金',
+ 'Legacyte Harvest':'传承种收割',
+ 'Hell-Scrub':'地狱净化',
  Skirmish:'前哨战',
  Volatile:'易变',
  Orphix:'奥影',
@@ -1264,10 +1268,32 @@ export type BountyRewardIcon={
  isBlueprintArt?:boolean;
 };
 
+export function inferBountyRewardCategory(
+ itemId:string,
+ en?:string|null,
+ catalog?:BountyCatalog|null,
+):string{
+ if(catalog){
+  for(const deck of Object.values(catalog.decks)){
+   const found=deck.rewards.find(r=>r.itemId===itemId);
+   if(found?.category)return found.category;
+  }
+ }
+ if(itemId==='/Lotus/Types/Items/MiscItems/SchismKey')return 'aya';
+ if(itemId.startsWith('@endo:')||/\/Endo\b/i.test(itemId))return 'endo';
+ if(itemId.startsWith('@credits:')||itemId==='@credits')return 'credits';
+ if(/\/Projections\/|VoidProjection/i.test(itemId)||/\b(Lith|Meso|Neo|Axi|Requiem)\s+[A-Z]\d+\s+Relic\b/i.test(en??''))return 'relic';
+ if(/Blueprint$/i.test(itemId))return 'blueprint';
+ return 'item';
+}
+
 export function resolveBountyRewardIcon(
  reward:Pick<BountyReward,'itemId'|'en'|'category'>,
  catalogIcons:Readonly<Record<string,string>>,
 ):BountyRewardIcon{
+ const effectiveCategory=!reward.category||reward.category==='item'
+  ?inferBountyRewardCategory(reward.itemId,reward.en)
+  :reward.category;
  if(reward.itemId==='/Lotus/Types/Recipes/Lens/GenericLensOstronBlueprint'){
   return {src:FOCUS_LENS_RANK3_ICON,isModCard:false,isBlueprintArt:true};
  }
@@ -1294,23 +1320,23 @@ export function resolveBountyRewardIcon(
  const aliasId=BOUNTY_ITEM_ID_ALIASES[reward.itemId];
  const directRaw=catalogIcons[reward.itemId]||(aliasId?catalogIcons[aliasId]:undefined);
  if(directRaw&&directRaw!==GENERIC_BLUEPRINT_ARTWORK){
-  const isBlueprintArt=reward.category==='blueprint'||/Blueprint$/i.test(reward.itemId);
+  const isBlueprintArt=effectiveCategory==='blueprint'||/Blueprint$/i.test(reward.itemId);
   return {
    src:directRaw,
    isModCard:directRaw.startsWith('/reference/mod-cards/'),
    ...(isBlueprintArt?{isBlueprintArt:true}:{}),
   };
  }
- if(reward.category==='aya'||reward.itemId==='/Lotus/Types/Items/MiscItems/SchismKey'){
+ if(effectiveCategory==='aya'||reward.itemId==='/Lotus/Types/Items/MiscItems/SchismKey'){
   return {src:'/reference/ui/aya.webp',isModCard:false};
  }
- if(reward.category==='endo'){
+ if(effectiveCategory==='endo'){
   return {src:'/reference/ui/endo.png',isModCard:false};
  }
- if(reward.category==='credits'){
+ if(effectiveCategory==='credits'){
   return {src:'/reference/ui/credits.png',isModCard:false};
  }
- if(reward.category==='relic'){
+ if(effectiveCategory==='relic'){
   const lower=`${reward.en} ${reward.itemId}`.toLowerCase();
   if(lower.includes('lith')||lower.includes('t1void'))return {src:'/reference/ui/fissure-tier-lith.png',isModCard:false};
   if(lower.includes('meso')||lower.includes('t2void'))return {src:'/reference/ui/fissure-tier-meso.png',isModCard:false};

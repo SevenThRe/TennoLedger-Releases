@@ -1145,26 +1145,36 @@ pub async fn capture_warframe_window_image(
 }
 
 #[tauri::command]
-pub fn get_vision_consent(state: tauri::State<crate::AppState>) -> Result<String, String> {
-    let db = state
-        .0
-        .lock()
-        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    Ok(read_persisted_vision_consent(&db.db).as_str().to_string())
+pub async fn get_vision_consent(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        Ok(read_persisted_vision_consent(&db.db).as_str().to_string())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("VISION_CONSENT_TASK_FAILED"))?
 }
 
 #[tauri::command]
-pub fn set_vision_consent(
+pub async fn set_vision_consent(
     consent: String,
-    state: tauri::State<crate::AppState>,
+    app: tauri::AppHandle,
 ) -> Result<String, String> {
     let level = VisionConsentLevel::parse(&consent)?;
-    let db = state
-        .0
-        .lock()
-        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    write_persisted_vision_consent(&db.db, level)?;
-    Ok(level.as_str().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        write_persisted_vision_consent(&db.db, level)?;
+        Ok(level.as_str().to_string())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("VISION_CONSENT_TASK_FAILED"))?
 }
 
 #[tauri::command]

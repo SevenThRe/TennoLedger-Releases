@@ -27,6 +27,7 @@ const POSITIVE_STAT_WEIGHTS = Object.freeze(
     heat: 1.0,
     electricity: 0.95,
     status_chance: 0.9,
+    status_damage: 0.85,
     fire_rate: 1.05,
     attack_speed: 1.15,
     range: 1.1,
@@ -35,11 +36,41 @@ const POSITIVE_STAT_WEIGHTS = Object.freeze(
     faction_grineer: 0.85,
     faction_corpus: 0.7,
     faction_infested: 0.55,
+    faction_orokin: 0.75,
     slash: 0.85,
     impact: 0.25,
     puncture: 0.3,
+    weak_point_critical_chance: 0.9,
+    weak_point_damage: 0.9,
+    combo_duration: 0.55,
+    magazine_capacity: 0.5,
+    projectile_speed: 0.5,
+    slide_crit: 0.45,
     zoom: -0.15,
     recoil: -0.1,
+  }),
+);
+
+const RIVEN_STAT_ALIASES = Object.freeze(
+  Object.assign(Object.create(null), {
+    base_damage_melee_damage: 'damage',
+    base_damage: 'damage',
+    melee_damage: 'damage',
+    toxin_damage: 'toxin',
+    cold_damage: 'cold',
+    heat_damage: 'heat',
+    electric_damage: 'electricity',
+    electricity_damage: 'electricity',
+    fire_rate_attack_speed: 'fire_rate',
+    slash_damage: 'slash',
+    impact_damage: 'impact',
+    puncture_damage: 'puncture',
+    damage_vs_grineer: 'faction_grineer',
+    damage_vs_corpus: 'faction_corpus',
+    damage_vs_infested: 'faction_infested',
+    infested_damage: 'faction_infested',
+    damage_to_orokin: 'faction_orokin',
+    critical_chance_on_slide_attack: 'slide_crit',
   }),
 );
 
@@ -48,7 +79,7 @@ const HARMLESS_NEGATIVES = new Set([
   'impact',
   'puncture',
   'ammo_maximum',
-  'infested_damage',
+  'faction_infested',
   'recoil',
   'slide_crit',
   'finisher_damage',
@@ -63,6 +94,12 @@ const HARMFUL_NEGATIVES = new Set([
   'attack_speed',
   'status_duration',
 ]);
+
+export function normalizeRivenStatSlug(raw) {
+  const slug = normalizeSlug(raw).replace(/_+/g, '_');
+  if (!slug) return '';
+  return Object.hasOwn(RIVEN_STAT_ALIASES, slug) ? RIVEN_STAT_ALIASES[slug] : slug;
+}
 
 export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   if (raw === undefined || raw === null || raw === '') return fallback;
@@ -148,6 +185,26 @@ function quantile(sorted, q) {
   return sorted[base] + rest * (next - sorted[base]);
 }
 
+function computeTukeyFences(sortedValid) {
+  const q1 = quantile(sortedValid, 0.25);
+  const q3 = quantile(sortedValid, 0.75);
+  const iqr = q3 - q1;
+  const lowFence = iqr > 0 ? Math.max(1, q1 - 1.5 * iqr) : sortedValid[0];
+  const highFence = iqr > 0 ? q3 + 1.5 * iqr : sortedValid[sortedValid.length - 1];
+  return { q1, q3, lowFence, highFence };
+}
+
+function filterChronologicalInliers(rawPrices) {
+  const validChrono = (Array.isArray(rawPrices) ? rawPrices : [])
+    .map(Number)
+    .filter(n => Number.isFinite(n) && n > 0 && n <= 1_000_000);
+  if (validChrono.length < 4) return validChrono;
+  const sorted = [...validChrono].sort((a, b) => a - b);
+  const { lowFence, highFence } = computeTukeyFences(sorted);
+  const kept = validChrono.filter(p => p >= lowFence && p <= highFence);
+  return kept.length > 0 ? kept : validChrono;
+}
+
 /**
  * Anti-manipulation price estimator using Tukey IQR fences to discard wash-trade
  * and price-fixing outliers before computing median, mean, and risk level.
@@ -173,11 +230,7 @@ export function computeAntiManipulationStats(rawPrices) {
     };
   }
 
-  const q1 = quantile(valid, 0.25);
-  const q3 = quantile(valid, 0.75);
-  const iqr = q3 - q1;
-  const lowFence = iqr > 0 ? Math.max(1, q1 - 1.5 * iqr) : valid[0];
-  const highFence = iqr > 0 ? q3 + 1.5 * iqr : valid[valid.length - 1];
+  const { q1, q3, lowFence, highFence } = computeTukeyFences(valid);
 
   const kept =
     valid.length >= 4 ? valid.filter(p => p >= lowFence && p <= highFence) : [...valid];
@@ -263,12 +316,20 @@ export function aggregateOhlcvCandles(ticks, rangeKey = '30d', nowMs = Date.now(
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([day, bucket]) => {
       const stats = computeAntiManipulationStats(bucket.prices);
+      const inliers = filterChronologicalInliers(bucket.prices);
+      let high = inliers[0];
+      let low = inliers[0];
+      for (let i = 1; i < inliers.length; i += 1) {
+        const p = inliers[i];
+        if (p > high) high = p;
+        if (p < low) low = p;
+      }
       return {
         day,
-        open: bucket.prices[0],
-        high: Math.max(...bucket.prices),
-        low: Math.min(...bucket.prices),
-        close: bucket.prices[bucket.prices.length - 1],
+        open: inliers[0],
+        high,
+        low,
+        close: inliers[inliers.length - 1],
         median: stats.median,
         volume: bucket.volume,
         outliersRemoved: stats.outliersRemoved,
@@ -315,9 +376,11 @@ export function evaluateRiven(input, comparableAuctions = []) {
   }
 
   const positives = Array.isArray(input.positives)
-    ? input.positives.map(s => normalizeSlug(String(s))).filter(Boolean).slice(0, 3)
+    ? [...new Set(input.positives.map(s => normalizeRivenStatSlug(String(s))).filter(Boolean))].slice(0, 3)
     : [];
-  const negative = input.negative ? normalizeSlug(String(input.negative)) : null;
+  const rawNegative = input.negative ? normalizeRivenStatSlug(String(input.negative)) : null;
+  const posSet = new Set(positives);
+  const negative = rawNegative && !posSet.has(rawNegative) ? rawNegative : null;
   const dispositionRaw = Number(input.disposition ?? 1.0);
   const disposition = Number.isFinite(dispositionRaw)
     ? Math.max(0.5, Math.min(1.55, dispositionRaw))
@@ -329,8 +392,6 @@ export function evaluateRiven(input, comparableAuctions = []) {
     synergy += Object.hasOwn(POSITIVE_STAT_WEIGHTS, stat) ? POSITIVE_STAT_WEIGHTS[stat] : 0.45;
   }
 
-  // Synergy bonus for Crit Chance + Crit Damage + Multishot trio
-  const posSet = new Set(positives);
   if (posSet.has('critical_chance') && posSet.has('critical_damage')) {
     synergy += 0.65;
   }

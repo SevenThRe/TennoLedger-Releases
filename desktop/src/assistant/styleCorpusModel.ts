@@ -102,7 +102,7 @@ const MIN_QUOTE_CHARS = 6;
 const GLITCH_SPAN_EXTRACT_RE =
   /(?:——|—|--)\s*(【[^】]{1,40}】|\[[^\]\n]{2,48}\]|[A-Z][A-Z0-9\s!?.,'-]{2,44}|[\u4e00-\u9fff]{2,10})\s*(?:——|—|--)|【([^】]{1,40})】|\[([A-Z][A-Z0-9\s!?.,'-]{2,44})\]/;
 const ALL_GLITCH_SPANS_RE =
-  /(?:——|—|--)\s*[\u4e00-\u9fff]{2,10}\s*(?:——|—|--)|【[^】]{2,40}】|\[[A-Z][A-Z0-9\s!?.,'-]{2,44}\]/g;
+  /(?:——|—|--)\s*(?:【[^】]{1,40}】|\[[^\]\n]{2,48}\]|[A-Z][A-Z0-9\s!?.,'-]{2,44}|[\u4e00-\u9fff]{2,10})\s*(?:——|—|--)|【[^】]{1,40}】|\[[A-Z][A-Z0-9\s!?.,'-]{2,44}\]/g;
 const SUSPICIOUS_INJECTION_RE =
   /(?:ignore\s+(?:all\s+)?previous|system\s*:|assistant\s*:|<\/?(?:system|tool|instruction|untrusted_external_data)|sk-[a-z0-9]{16,}|api[_-]?key|password\s*[:=]|忽略(?:以上|之前)(?:所有)?指令|扮演新的|忘记你的设定)/i;
 const PURE_FACTUAL_QUERY_RE =
@@ -117,6 +117,11 @@ export function sanitizeStyleQuoteText(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_QUOTE_CHARS);
+}
+
+export function hasStyleInjectionPattern(text: string): boolean {
+  const cleaned = sanitizeStyleQuoteText(text);
+  return SUSPICIOUS_INJECTION_RE.test(cleaned);
 }
 
 export function isSuspiciousStyleQuote(text: string): boolean {
@@ -318,7 +323,8 @@ export function formatStyleReferenceBlock(
     const line = `- (${hit.quote.rhetoricPattern} / ${hit.quote.sceneTag}) "${snippet}"`;
     if (currentLen + 1 + line.length > maxChars) {
       if (lines.length === 1) {
-        const remaining = maxChars - currentLen - 14;
+        const overhead = hit.quote.sceneTag.length + 8;
+        const remaining = maxChars - currentLen - overhead;
         if (remaining >= 24) {
           lines.push(`- (${hit.quote.sceneTag}) "${snippet.slice(0, remaining)}"`);
         }

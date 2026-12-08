@@ -5,15 +5,20 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 DIRS={'desktop/src':{'.ts','.tsx','.css','.json'},'desktop/tests':{'.ts'},'desktop/src-tauri/src':{'.rs'},
       'desktop/src-tauri/capabilities':{'.json'},'collector':{'.py','.ps1'},
+      'collector-rs/src':{'.rs'},'collector-rs/tests':{'.rs'},
       'services/stats-share':{'.mjs','.js','.css','.html','.json'},'tools/notifications':{'.ps1'}}
 FILES=['README.md','LICENSE','desktop/package.json','desktop/package-lock.json','desktop/index.html',
        'desktop/tsconfig.json','desktop/vite.config.ts','desktop/src-tauri/Cargo.toml','desktop/src-tauri/Cargo.lock',
        'desktop/src-tauri/build.rs','desktop/src-tauri/tauri.conf.json','desktop/src-tauri/notification-host/Program.cs',
        'desktop/src-tauri/helper-bin/SOURCE.json','desktop/public/tenno-ledger.svg','desktop/public/mod-card-placeholder.svg',
        'collector/fixtures/riven-capture-synthetic-event.json','collector/fixtures/riven-capture-synthetic.json',
-       'collector/requirements.txt','collector/requirements-build.txt','tools/build-update.ps1','tools/publish-update.ps1','tools/publish-gitlab-release.ps1','tools/verify-update.ps1',
-       'tools/update-manifest.mjs','tools/with-msvc.ps1','tools/fetch_helper.ps1','tools/prepare-build.ps1',
-       'tools/export_source.py','tools/build_incremental.py','tools/test_incremental_update.py','desktop/src-tauri/update-host/Program.cs','desktop/src-tauri/update-host/installer-hooks.nsh','tools/build_resources.py','tools/prepare_resources.py','tools/build-resources.json',
+       'collector/requirements.txt','collector/requirements-build.txt',
+       'collector-rs/Cargo.toml','collector-rs/Cargo.lock','collector-rs/build-collector.ps1','collector-rs/assets/ppocr_keys_v1.txt',
+       'tools/build-update.ps1','tools/publish-update.ps1','tools/publish-gitlab-release.ps1','tools/verify-update.ps1',
+       'tools/update-manifest.mjs','tools/update-manifest.d.ts','tools/with-msvc.ps1','tools/import-msvc.ps1','tools/fetch_helper.ps1','tools/prepare-build.ps1',
+       'tools/export_source.py','tools/build_incremental.py','tools/test_incremental_update.py','tools/build_reference_pack.py','tools/test_build_reference_pack.py',
+       'tools/build_portable.py','tools/test_build_portable.py','tools/build_resource_index.py','tools/build_world_nodes_zh.py',
+       'desktop/src-tauri/update-host/Program.cs','desktop/src-tauri/update-host/installer-hooks.nsh','tools/build_resources.py','tools/prepare_resources.py','tools/build-resources.json',
        'tools/set-version.mjs','tools/test_updater_e2e.py','tools/accept_wm_prices.py','tools/test_accept_wm_prices.py',
        'tools/build_bounty_reference.py','tools/check_boundaries.py','tools/test_check_boundaries.py',
        'ruff.toml','verify.sh','verify.ps1',
@@ -59,6 +64,8 @@ desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/icons/
 desktop/src-tauri/collector-bin/
+collector-rs/target/
+collector-rs/dist/
 desktop/src-tauri/helper-bin/*.exe
 desktop/src-tauri/helper-bin/LICENSE.txt
 desktop/src-tauri/notification-host/*.dll

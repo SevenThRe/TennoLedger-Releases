@@ -422,19 +422,58 @@ fn apply_auto_command(
     epoch_current: bool,
     active: &mut Option<Active>,
     auto_epoch: &mut Option<u64>,
-    auto_checked: &mut Instant,
+    auto_checked: &mut Option<Instant>,
+    desired_manual_status: &mut Option<(u64, String)>,
     output: &Arc<Mutex<PresenceView>>,
 ) {
     if !epoch_current {
         return;
     }
     *auto_epoch = if enabled { Some(epoch) } else { None };
-    *auto_checked = Instant::now() - Duration::from_secs(10);
+    if enabled {
+        *desired_manual_status = None;
+    }
+    *auto_checked = None;
     if let Some(a) = active.as_mut().filter(|a| a.epoch == epoch) {
         a.protocol.view.auto_mode = enabled;
         publish(output, a.protocol.view.clone());
     } else if let Ok(mut target) = output.lock() {
         target.auto_mode = enabled;
+    }
+}
+
+fn queue_manual_set_command(
+    epoch: u64,
+    status: String,
+    epoch_current: bool,
+    active: &mut Option<Active>,
+    auto_epoch: &mut Option<u64>,
+    desired_manual_status: &mut Option<(u64, String)>,
+    output: &Arc<Mutex<PresenceView>>,
+) -> bool {
+    if !epoch_current {
+        return false;
+    }
+    *auto_epoch = None;
+    *desired_manual_status = Some((epoch, status));
+    if let Some(a) = active.as_mut().filter(|a| a.epoch == epoch) {
+        a.protocol.view.auto_mode = false;
+        publish(output, a.protocol.view.clone());
+    } else if let Ok(mut target) = output.lock() {
+        target.auto_mode = false;
+    }
+    true
+}
+
+fn publish_if_epoch_current(
+    epoch_current: bool,
+    output: &Arc<Mutex<PresenceView>>,
+    view: PresenceView,
+) {
+    if epoch_current {
+        publish(output, view);
+    } else {
+        publish(output, PresenceView::default());
     }
 }
 fn connect(credential: PresenceCredential) -> Result<Active, String> {
@@ -616,7 +655,8 @@ fn actor() -> &'static Actor {
             let mut retry_at: Option<Instant> = None;
             let mut backoff = 0u32;
             let mut auto_epoch: Option<u64> = None;
-            let mut auto_checked = Instant::now() - Duration::from_secs(10);
+            let mut auto_checked: Option<Instant> = None;
+            let mut desired_manual_status: Option<(u64, String)> = None;
             let mut auto_failures = 0u32;
             let mut auto_retry_after: Option<Instant> = None;
             let mut last_auto_target: Option<&'static str> = None;
@@ -645,6 +685,8 @@ fn actor() -> &'static Actor {
                         if !crate::market::presence_epoch_current(*epoch) {
                             desired = None;
                             retry_at = None;
+                            auto_epoch = None;
+                            desired_manual_status = None;
                         } else {
                             if auto_epoch == Some(*epoch)
                                 && disconnected_game_checked.elapsed() >= Duration::from_secs(3)
@@ -725,12 +767,21 @@ fn actor() -> &'static Actor {
                                 }
                                 Err(error) => {
                                     close_transport();
-                                    backoff = (backoff + 1).min(8);
-                                    retry_at = Some(
-                                        Instant::now()
-                                            + Duration::from_secs((1u64 << backoff).min(120)),
-                                    );
-                                    publish(
+                                    let current = crate::market::presence_epoch_current(connect_epoch);
+                                    if current {
+                                        backoff = (backoff + 1).min(8);
+                                        retry_at = Some(
+                                            Instant::now()
+                                                + Duration::from_secs((1u64 << backoff).min(120)),
+                                        );
+                                    } else {
+                                        desired = None;
+                                        retry_at = None;
+                                        auto_epoch = None;
+                                        desired_manual_status = None;
+                                    }
+                                    publish_if_epoch_current(
+                                        current,
                                         &output,
                                         PresenceView {
                                             account_id: account,
@@ -755,53 +806,36 @@ fn actor() -> &'static Actor {
                                 &mut active,
                                 &mut auto_epoch,
                                 &mut auto_checked,
+                                &mut desired_manual_status,
                                 &output,
                             );
                         }
                         Command::Set { epoch, status } => {
-                            if let Some(a) = active.as_mut() {
-                                if a.epoch != epoch || !crate::market::presence_epoch_current(epoch)
-                                {
-                                    close_transport();
-                                    active = None;
-                                    desired = None;
-                                    retry_at = None;
-                                    continue;
-                                }
+                            let epoch_current = crate::market::presence_epoch_current(epoch);
+                            if !epoch_current
+                                || active.as_ref().is_some_and(|a| a.epoch != epoch)
+                            {
+                                close_transport();
+                                active = None;
+                                desired = None;
+                                retry_at = None;
                                 auto_epoch = None;
-                                auto_failures = 0;
-                                auto_retry_after = None;
-                                last_auto_target = None;
-                                a.protocol.view.auto_mode = false;
-                                if !a.protocol.view.ready
-                                    || !a.protocol.view.authenticated
-                                    || a.protocol.view.pending
-                                {
-                                    continue;
-                                }
-                                sequence += 1;
-                                let id = format!("status-{epoch}-{sequence}");
-                                match a.socket.send(Message::Text(
-                                    json!({"route":"@wfm|cmd/status/set","id":id,"payload":{"status":status}})
-                                        .to_string()
-                                        .into(),
-                                )) {
-                                    Ok(()) => {
-                                        a.protocol.pending_id = Some(id);
-                                        a.protocol.view.pending = true;
-                                        a.pending_at = Some(Instant::now());
-                                    }
-                                    Err(_) => {
-                                        let code = crate::i18n_error::code("PRESENCE_SEND_UNKNOWN");
-                                        a.protocol.view.error = Some(code.clone());
-                                        send_disconnect_error = Some(code);
-                                        close_transport();
-                                        a.protocol.view.connected = false;
-                                        a.protocol.view.ready = false;
-                                    }
-                                }
-                                publish(&output, a.protocol.view.clone());
+                                desired_manual_status = None;
+                                publish(&output, PresenceView::default());
+                                continue;
                             }
+                            auto_failures = 0;
+                            auto_retry_after = None;
+                            last_auto_target = None;
+                            queue_manual_set_command(
+                                epoch,
+                                status,
+                                epoch_current,
+                                &mut active,
+                                &mut auto_epoch,
+                                &mut desired_manual_status,
+                                &output,
+                            );
                         }
                     }
                 }
@@ -813,6 +847,7 @@ fn actor() -> &'static Actor {
                     auto_failures = 0;
                     auto_retry_after = None;
                     last_auto_target = None;
+                    desired_manual_status = None;
                     close_transport();
                     active = None;
                     desired = None;
@@ -822,14 +857,46 @@ fn actor() -> &'static Actor {
                 }
                 a.protocol.view.auto_mode = auto_epoch == Some(a.epoch);
                 if send_disconnect_error.is_none()
+                    && a.protocol.view.ready
+                    && a.protocol.view.authenticated
+                    && !a.protocol.view.pending
+                {
+                    if let Some((target_epoch, status)) = desired_manual_status.take() {
+                        if target_epoch == a.epoch {
+                            sequence += 1;
+                            let id = format!("status-{}-{sequence}", a.epoch);
+                            match a.socket.send(Message::Text(
+                                json!({"route":"@wfm|cmd/status/set","id":id,"payload":{"status":status}})
+                                    .to_string()
+                                    .into(),
+                            )) {
+                                Ok(()) => {
+                                    a.protocol.pending_id = Some(id);
+                                    a.protocol.view.pending = true;
+                                    a.pending_at = Some(Instant::now());
+                                }
+                                Err(_) => {
+                                    let code = crate::i18n_error::code("PRESENCE_SEND_UNKNOWN");
+                                    a.protocol.view.error = Some(code.clone());
+                                    send_disconnect_error = Some(code);
+                                    close_transport();
+                                    a.protocol.view.connected = false;
+                                    a.protocol.view.ready = false;
+                                }
+                            }
+                            publish(&output, a.protocol.view.clone());
+                        }
+                    }
+                }
+                if send_disconnect_error.is_none()
                     && a.protocol.view.auto_mode
                     && a.protocol.view.ready
                     && a.protocol.view.authenticated
                     && !a.protocol.view.pending
-                    && auto_checked.elapsed() >= Duration::from_secs(5)
+                    && auto_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
                 {
                     let now = Instant::now();
-                    auto_checked = now;
+                    auto_checked = Some(now);
                     let raw_running = game_running();
                     last_disconnected_game = raw_running;
                     let debounced = auto_debouncer.observe(raw_running, now);
@@ -966,6 +1033,7 @@ fn actor() -> &'static Actor {
                 }
                 if disconnected {
                     let disconnected_epoch = a.epoch;
+                    let epoch_current = crate::market::presence_epoch_current(disconnected_epoch);
                     let view = PresenceView {
                         account_id: a.protocol.view.account_id.clone(),
                         platform: a.protocol.view.platform.clone(),
@@ -980,17 +1048,18 @@ fn actor() -> &'static Actor {
                     };
                     close_transport();
                     active = None;
-                    if auth_failed {
+                    if !epoch_current || auth_failed {
                         auto_epoch = None;
                         desired = None;
                         retry_at = None;
+                        desired_manual_status = None;
                     } else {
                         backoff = (backoff + 1).min(8);
                         retry_at =
                             Some(Instant::now() + Duration::from_secs((1u64 << backoff).min(120)));
                     }
-                    publish(&output, view);
-                    if auth_failed {
+                    publish_if_epoch_current(epoch_current, &output, view);
+                    if epoch_current && auth_failed {
                         crate::market::expire_session_for_epoch(disconnected_epoch);
                     }
                 }
@@ -1204,7 +1273,8 @@ mod tests {
         }));
         let mut active = None;
         let mut auto_epoch = None;
-        let mut auto_checked = Instant::now();
+        let mut auto_checked = Some(Instant::now());
+        let mut desired_manual_status = Some((7, "invisible".into()));
 
         apply_auto_command(
             7,
@@ -1213,9 +1283,12 @@ mod tests {
             &mut active,
             &mut auto_epoch,
             &mut auto_checked,
+            &mut desired_manual_status,
             &output,
         );
         assert_eq!(auto_epoch, Some(7));
+        assert!(auto_checked.is_none());
+        assert!(desired_manual_status.is_none());
         assert!(output.lock().unwrap().auto_mode);
 
         // Stale epoch must be ignored.
@@ -1226,6 +1299,7 @@ mod tests {
             &mut active,
             &mut auto_epoch,
             &mut auto_checked,
+            &mut desired_manual_status,
             &output,
         );
         assert_eq!(auto_epoch, Some(7));
@@ -1239,10 +1313,54 @@ mod tests {
             &mut active,
             &mut auto_epoch,
             &mut auto_checked,
+            &mut desired_manual_status,
             &output,
         );
         assert_eq!(auto_epoch, None);
         assert!(!output.lock().unwrap().auto_mode);
+    }
+
+    #[test]
+    fn manual_set_queues_status_and_publishes_auto_mode_false() {
+        let output = Arc::new(Mutex::new(PresenceView {
+            account_id: "a".into(),
+            platform: "pc".into(),
+            auto_mode: true,
+            ..Default::default()
+        }));
+        let mut active = None;
+        let mut auto_epoch = Some(7);
+        let mut desired_manual_status = None;
+
+        assert!(queue_manual_set_command(
+            7,
+            "invisible".into(),
+            true,
+            &mut active,
+            &mut auto_epoch,
+            &mut desired_manual_status,
+            &output,
+        ));
+        assert_eq!(auto_epoch, None);
+        assert_eq!(desired_manual_status, Some((7, "invisible".into())));
+        assert!(!output.lock().unwrap().auto_mode);
+    }
+
+    #[test]
+    fn disconnect_after_epoch_invalidation_publishes_default_view() {
+        let output = Arc::new(Mutex::new(PresenceView::default()));
+        let stale_view = PresenceView {
+            account_id: "old_acc".into(),
+            platform: "pc".into(),
+            error: Some("ERR::PRESENCE_DISCONNECTED".into()),
+            auto_mode: true,
+            ..Default::default()
+        };
+        publish_if_epoch_current(false, &output, stale_view);
+        let guard = output.lock().unwrap();
+        assert!(guard.account_id.is_empty());
+        assert!(guard.error.is_none());
+        assert!(!guard.auto_mode);
     }
 
     #[test]

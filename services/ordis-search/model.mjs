@@ -5,8 +5,11 @@
  * domain allowlisting, and upstream search provider request/response adapters.
  */
 import { timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+
+let persistTmpSeq = 0;
 
 export const ALLOWED_WARFRAME_DOMAINS = Object.freeze([
   'overframe.gg',
@@ -279,11 +282,20 @@ export function parseUpstreamResponse(provider, payload, maxResults, restrictToA
  * True LRU + TTL cache with optional atomic JSON disk persistence.
  */
 export class MemoryTtlCache {
-  constructor(ttlMs = 24 * 60 * 60 * 1000, maxEntries = 2000, { persistPath = '', now = Date.now } = {}) {
+  constructor(
+    ttlMs = 24 * 60 * 60 * 1000,
+    maxEntries = 2000,
+    { persistPath = '', now = Date.now, persistDebounceMs = 0 } = {},
+  ) {
     this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 24 * 60 * 60 * 1000;
     this.maxEntries = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : 2000;
     this.persistPath = typeof persistPath === 'string' ? persistPath.trim() : '';
     this.nowFn = typeof now === 'function' ? now : Date.now;
+    this.persistDebounceMs =
+      Number.isFinite(persistDebounceMs) && persistDebounceMs > 0 ? Math.floor(persistDebounceMs) : 0;
+    this.persistTimer = null;
+    this.persistInFlight = null;
+    this.persistDirty = false;
     this.map = new Map();
     if (this.persistPath) {
       this.loadFromDisk(this.nowFn());
@@ -320,8 +332,56 @@ export class MemoryTtlCache {
     }
     this.map.set(key, { value, expiresAt: now + this.ttlMs });
     if (this.persistPath) {
-      this.saveToDisk(now);
+      if (this.persistDebounceMs > 0) {
+        this.schedulePersist();
+      } else {
+        this.saveToDisk(now);
+      }
     }
+  }
+
+  cancelScheduledPersist() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+  }
+
+  schedulePersist() {
+    if (!this.persistPath) return;
+    this.persistDirty = true;
+    this.cancelScheduledPersist();
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.flushAsync(this.nowFn());
+    }, this.persistDebounceMs);
+    if (typeof this.persistTimer.unref === 'function') {
+      this.persistTimer.unref();
+    }
+  }
+
+  async flushAsync(now) {
+    if (!this.persistPath) return false;
+    this.cancelScheduledPersist();
+    let lastOk = true;
+    while (this.persistInFlight || this.persistDirty) {
+      if (this.persistInFlight) {
+        lastOk = await this.persistInFlight;
+        continue;
+      }
+      this.persistDirty = false;
+      const flushNow = Number.isFinite(now) ? now : this.nowFn();
+      const run = this.saveToDiskAsync(flushNow);
+      this.persistInFlight = run;
+      try {
+        lastOk = await run;
+      } finally {
+        if (this.persistInFlight === run) {
+          this.persistInFlight = null;
+        }
+      }
+    }
+    return lastOk;
   }
 
   pruneExpired(now = Date.now()) {
@@ -360,18 +420,46 @@ export class MemoryTtlCache {
 
   saveToDisk(now = Date.now()) {
     if (!this.persistPath) return false;
+    this.cancelScheduledPersist();
+    this.persistDirty = false;
     this.pruneExpired(now);
     const entries = [];
     for (const [key, entry] of this.map) {
       entries.push({ key, value: entry.value, expiresAt: entry.expiresAt });
     }
+    persistTmpSeq += 1;
+    const tmp = `${this.persistPath}.${process.pid}.${Date.now()}.${persistTmpSeq}.tmp`;
     try {
       mkdirSync(dirname(this.persistPath), { recursive: true });
-      const tmp = `${this.persistPath}.${process.pid}.${Date.now()}.tmp`;
       writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, entries }), 'utf8');
       renameSync(tmp, this.persistPath);
       return true;
     } catch {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // ignore missing tmp
+      }
+      return false;
+    }
+  }
+
+  async saveToDiskAsync(now = Date.now()) {
+    if (!this.persistPath) return false;
+    this.pruneExpired(now);
+    const entries = [];
+    for (const [key, entry] of this.map) {
+      entries.push({ key, value: entry.value, expiresAt: entry.expiresAt });
+    }
+    persistTmpSeq += 1;
+    const tmp = `${this.persistPath}.${process.pid}.${Date.now()}.${persistTmpSeq}.tmp`;
+    try {
+      await mkdir(dirname(this.persistPath), { recursive: true });
+      await writeFile(tmp, JSON.stringify({ schemaVersion: 1, entries }), 'utf8');
+      await rename(tmp, this.persistPath);
+      return true;
+    } catch {
+      await unlink(tmp).catch(() => {});
       return false;
     }
   }

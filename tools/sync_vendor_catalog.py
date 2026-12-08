@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -215,8 +216,10 @@ def collect_live_db_vendor_ids() -> set[str]:
         db_path = Path(appdata) / app_dir / "myframe.sqlite3"
         if not db_path.is_file():
             continue
+        con = None
         try:
-            con = sqlite3.connect(str(db_path))
+            uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+            con = sqlite3.connect(uri, uri=True)
             cur = con.cursor()
             row = cur.execute("SELECT payload FROM world_cache WHERE key='status'").fetchone()
             if row and row[0]:
@@ -244,9 +247,11 @@ def collect_live_db_vendor_ids() -> set[str]:
                             ids.add(oid)
                             ids.add(strip_first_store_prefix(oid))
                             ids.add(strip_all_store_prefixes(oid))
-            con.close()
         except Exception:
             pass
+        finally:
+            if con is not None:
+                con.close()
     return ids
 
 
@@ -266,10 +271,22 @@ def download_artwork(url: str, fallback_url: str = "") -> str | None:
             if not ext:
                 continue
             dest = ARTWORK_DIR / f"{digest}{ext}"
-            tmp = dest.with_suffix(dest.suffix + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, dest)
-            return f"/reference/artwork/{dest.name}"
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=ARTWORK_DIR,
+                    prefix=f".{digest}-",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_fh:
+                    tmp_path = Path(tmp_fh.name)
+                    tmp_fh.write(data)
+                os.replace(tmp_path, dest)
+                tmp_path = None
+                return f"/reference/artwork/{dest.name}"
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
         except Exception:
             continue
     return None
@@ -284,6 +301,11 @@ def main() -> None:
         help="Directory to cache Warframe Public Export JSON files",
     )
     parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument(
+        "--include-local-db",
+        action="store_true",
+        help="Opt in to reading local APPDATA myframe.sqlite3 read-only for extra vendor IDs",
+    )
     args = parser.parse_args()
 
     ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -471,7 +493,7 @@ def main() -> None:
         )
 
     # 6. Repair every remaining no-image or missing-local-image entry in vendor-catalog.json
-    live_ids = collect_live_db_vendor_ids()
+    live_ids = collect_live_db_vendor_ids() if args.include_local_db else set()
     riven_and_fuser_fallbacks: dict[str, tuple[str, str, str]] = {
         "/Lotus/StoreItems/Upgrades/Mods/Fusers/LegendaryModFuser": ("Legendary Core", "传说核心", "/reference/ui/LegendaryIcon.png"),
         "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle": ("Endo Bundle", "内融核心组合包", "/reference/ui/endo.png"),

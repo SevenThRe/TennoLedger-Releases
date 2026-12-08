@@ -7,12 +7,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
 pub const ORDIS_QUOTE_OBSERVED_EVENT: &str = "ordis-quote-observed";
-const MIN_CAPTURE_COOLDOWN_MS: i64 = 2_500;
-const ORBITER_POLL_INTERVAL_MS: u64 = 2_200;
+const MIN_CAPTURE_COOLDOWN_MS: u64 = 2_500;
+const ORBITER_POLL_INTERVAL_MS: u64 = 2_500;
 const MAX_OBSERVER_SCOPE_LEN: usize = 96;
 const GLOBAL_STYLE_SCOPE: &str = "__global__";
 
@@ -133,7 +133,7 @@ struct ObserverRuntime {
     lang: String,
     account_scope: String,
     current_mission_phase: String,
-    last_capture_at_ms: i64,
+    last_ocr_at: Option<Instant>,
     last_observed_text: Option<String>,
     last_observed_at_ms: Option<i64>,
     last_error_code: Option<String>,
@@ -151,7 +151,7 @@ impl Default for ObserverRuntime {
             lang: "zh".to_string(),
             account_scope: "default".to_string(),
             current_mission_phase: "unknown".to_string(),
-            last_capture_at_ms: 0,
+            last_ocr_at: None,
             last_observed_text: None,
             last_observed_at_ms: None,
             last_error_code: None,
@@ -684,6 +684,13 @@ fn ocr_bgra_winrt(_bgra: &[u8], _width: u32, _height: u32, _lang: &str) -> Resul
     Err(crate::i18n_error::code("ORDIS_SUBTITLE_OCR_UNAVAILABLE"))
 }
 
+struct BusyResetGuard(Arc<AtomicBool>);
+impl Drop for BusyResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 fn run_observe_pass(
     app: &tauri::AppHandle,
     trigger: &str,
@@ -691,12 +698,16 @@ fn run_observe_pass(
 ) -> Result<SubtitleProbeResult, String> {
     let state = app.state::<SubtitleObserverState>();
     let (style_profile_id, observer_speaker, lang, account_scope, mission_phase, banter_enabled) = {
-        let mut guard = state
+        let guard = state
             .inner
             .lock()
             .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        let now = now_ms();
-        if !force_ocr && now - guard.last_capture_at_ms < MIN_CAPTURE_COOLDOWN_MS {
+        let exempt_from_cooldown = force_ocr || trigger == "ee_log_transmission";
+        if !exempt_from_cooldown
+            && guard
+                .last_ocr_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(MIN_CAPTURE_COOLDOWN_MS))
+        {
             return Ok(SubtitleProbeResult {
                 ok: true,
                 matched_portrait: false,
@@ -706,7 +717,6 @@ fn run_observe_pass(
                 reason: "cooldown".to_string(),
             });
         }
-        guard.last_capture_at_ms = now;
         (
             guard.style_profile_id.clone(),
             guard.observer_speaker.clone(),
@@ -740,6 +750,10 @@ fn run_observe_pass(
             saved_quote: None,
             reason: "no_portrait_signal".to_string(),
         });
+    }
+
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.last_ocr_at = Some(Instant::now());
     }
 
     let sub_roi = compute_subtitle_roi(frame_w, frame_h);
@@ -870,10 +884,10 @@ pub fn notify_transmission_hint(app: &tauri::AppHandle, line: &str) {
     let busy = Arc::clone(&state.busy);
     let stop = Arc::clone(&state.stop);
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy_guard = BusyResetGuard(busy);
         if sleep_cancellable(&stop, 450) {
             let _ = run_observe_pass(&app_handle, "ee_log_transmission", false);
         }
-        busy.store(false, Ordering::SeqCst);
     });
 }
 
@@ -927,8 +941,8 @@ fn ensure_orbiter_poller_started(app: &tauri::AppHandle) {
             {
                 continue;
             }
+            let _busy_guard = BusyResetGuard(Arc::clone(&st.busy));
             let _ = run_observe_pass(&app_handle, "orbiter_poll", false);
-            st.busy.store(false, Ordering::SeqCst);
         }
     });
 }
@@ -1227,5 +1241,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(zh.clean_text, "任务计时 03:45，请务必平安归来。");
+    }
+
+    #[test]
+    fn poll_interval_and_busy_drop_guard_invariants() {
+        assert!(ORBITER_POLL_INTERVAL_MS >= MIN_CAPTURE_COOLDOWN_MS);
+        let busy = Arc::new(AtomicBool::new(true));
+        let busy_panic = Arc::clone(&busy);
+        let res = std::panic::catch_unwind(move || {
+            let _guard = BusyResetGuard(busy_panic);
+            panic!("simulated observe panic");
+        });
+        assert!(res.is_err());
+        assert!(!busy.load(Ordering::SeqCst));
     }
 }

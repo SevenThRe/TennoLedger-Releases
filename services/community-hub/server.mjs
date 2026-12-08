@@ -45,7 +45,7 @@ function openHubDb(dbPath) {
     CREATE TABLE IF NOT EXISTS packages (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
-      slug TEXT NOT NULL UNIQUE,
+      slug TEXT NOT NULL,
       title TEXT NOT NULL,
       author TEXT NOT NULL,
       version TEXT NOT NULL,
@@ -59,6 +59,8 @@ function openHubDb(dbPath) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_packages_active_slug
+      ON packages(slug) WHERE status != 'rejected';
     CREATE INDEX IF NOT EXISTS idx_packages_status_kind ON packages(status, kind);
 
     CREATE TABLE IF NOT EXISTS ratings (
@@ -135,7 +137,9 @@ export function createCommunityHubServer(options = {}) {
     WHERE p.id = ?
     GROUP BY p.id
   `);
-  const getPkgBySlugStmt = db.prepare('SELECT id FROM packages WHERE slug = ?');
+  const getPkgBySlugStmt = db.prepare(
+    "SELECT id FROM packages WHERE slug = ? AND status != 'rejected'",
+  );
   const moderateStmt = db.prepare(
     'UPDATE packages SET status = ?, moderation_note = ?, updated_at = ? WHERE id = ?',
   );
@@ -299,21 +303,29 @@ export function createCommunityHubServer(options = {}) {
             ? 'approved'
             : 'pending';
 
-        insertPkgStmt.run(
-          id,
-          clean.kind,
-          clean.slug,
-          clean.title,
-          clean.author,
-          clean.version,
-          clean.description,
-          JSON.stringify(clean.tags),
-          JSON.stringify(clean.payload),
-          clean.payloadSha256,
-          initialStatus,
-          nowIso,
-          nowIso,
-        );
+        try {
+          insertPkgStmt.run(
+            id,
+            clean.kind,
+            clean.slug,
+            clean.title,
+            clean.author,
+            clean.version,
+            clean.description,
+            JSON.stringify(clean.tags),
+            JSON.stringify(clean.payload),
+            clean.payloadSha256,
+            initialStatus,
+            nowIso,
+            nowIso,
+          );
+        } catch (err) {
+          if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
+            respond(req, res, startedAt, 409, { ok: false, error: 'Package slug already exists' });
+            return;
+          }
+          throw err;
+        }
         const created = hydratePackage(getPkgByIdStmt.get(id));
         respond(req, res, startedAt, 201, { ok: true, package: created });
         return;

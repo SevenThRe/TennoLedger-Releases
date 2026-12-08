@@ -1133,18 +1133,23 @@ fn upsert_style_quote_inner_with_cap(
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
 
     if source != "seed" {
+        let keep_other = max_per_bucket.saturating_sub(1);
         let evicted_ids: Vec<String> = {
             let mut stmt = conn
                 .prepare(
                     "SELECT id FROM ordis_style_quotes
-                     WHERE account_scope = ?1 AND style_profile_id = ?2 AND lang = ?3 AND source != 'seed'
+                     WHERE account_scope = ?1
+                       AND style_profile_id = ?2
+                       AND lang = ?3
+                       AND source != 'seed'
+                       AND id != ?5
                      ORDER BY user_pinned DESC, seen_count DESC, quality_score DESC, last_seen_at_ms DESC
                      LIMIT -1 OFFSET ?4",
                 )
                 .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
             let rows = stmt
                 .query_map(
-                    params![effective_scope, style_profile_id, lang, max_per_bucket],
+                    params![effective_scope, style_profile_id, lang, keep_other, &id],
                     |r| r.get::<_, String>(0),
                 )
                 .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
@@ -1329,12 +1334,17 @@ impl AssistantSessionStore {
             .db
             .lock()
             .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        let tx = conn
+        let mut tx = conn
             .transaction()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         let mut count = 0usize;
         for item in inputs.iter().take(200) {
-            if upsert_style_quote_inner(&tx, &safe_scope, item, true).is_ok() {
+            let sp = tx
+                .savepoint()
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+            if upsert_style_quote_inner(&sp, &safe_scope, item, true).is_ok() {
+                sp.commit()
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
                 count += 1;
             }
         }
@@ -2658,15 +2668,12 @@ mod tests {
         {
             let mut conn = store.db.lock().unwrap();
             let tx = conn.transaction().unwrap();
-            for (idx, (text, quality)) in [
-                ("第一条高分核心语录，永远保留。", 0.99),
-                ("第二条中分稳定语录，保持启用。", 0.85),
-                ("第三条低分临时语录，应当被淘汰。", 0.20),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut input = sample_quote(Some(&format!("evict_{idx}")), "curated", text, "foundry");
+            for (id, text, quality) in [
+                ("evict_2", "第三条低分临时语录，应当被淘汰。", 0.20),
+                ("evict_0", "第一条高分核心语录，永远保留。", 0.99),
+                ("evict_1", "第二条中分稳定语录，保持启用。", 0.85),
+            ] {
+                let mut input = sample_quote(Some(id), "curated", text, "foundry");
                 input.quality_score = Some(quality);
                 upsert_style_quote_inner_with_cap(&tx, "acc-evict", &input, false, 2).unwrap();
             }
@@ -2811,5 +2818,42 @@ mod tests {
         assert!(b_after_delete
             .iter()
             .any(|q| q.id == "seed_iso_1" && q.enabled));
+    }
+
+    #[test]
+    fn upsert_never_evicts_just_inserted_quote_when_bucket_is_full() {
+        let store = AssistantSessionStore::open(std::path::Path::new(":memory:")).unwrap();
+        let conn = store.db.lock().unwrap();
+        for (id, text, quality) in [
+            ("q-hi-1", "指挥官，第一条高分语录。", 0.99),
+            ("q-hi-2", "指挥官，第二条高分语录。", 0.98),
+        ] {
+            let mut input = sample_quote(Some(id), "observed", text, "orbiter");
+            input.quality_score = Some(quality);
+            input.user_pinned = Some(true);
+            upsert_style_quote_inner_with_cap(&conn, "acc-cap", &input, false, 2).unwrap();
+        }
+        let mut incoming = sample_quote(Some("q-new-3"), "observed", "指挥官，新观察到的语录。", "orbiter");
+        incoming.quality_score = Some(0.50);
+        incoming.user_pinned = Some(false);
+        let saved = upsert_style_quote_inner_with_cap(&conn, "acc-cap", &incoming, false, 2).unwrap();
+        assert_eq!(saved.id, "q-new-3");
+
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ordis_style_quotes WHERE account_scope = 'acc-cap' AND id = 'q-new-3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1);
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ordis_style_quotes WHERE account_scope = 'acc-cap'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total, 2);
     }
 }

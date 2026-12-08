@@ -187,6 +187,11 @@ function OrdisRiveAvatarInner({
     startX: 0,
     startY: 0,
   });
+  const lastTapRef = useRef({
+    atMs: 0,
+    x: 0,
+    y: 0,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -862,7 +867,22 @@ function OrdisRiveAvatarInner({
         e.button === 0;
       pointerTrackRef.current.down = false;
       pointerTrackRef.current.dragged = false;
-      if (!wasClick || e.detail < 2 || !onPartInteract) return;
+      if (!wasClick) {
+        lastTapRef.current.atMs = 0;
+        return;
+      }
+      const nowMs = performance.now();
+      const prevTap = lastTapRef.current;
+      const isDoubleTap =
+        prevTap.atMs > 0 &&
+        nowMs - prevTap.atMs <= 340 &&
+        Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) <= 10;
+      if (!isDoubleTap) {
+        lastTapRef.current = { atMs: nowMs, x: e.clientX, y: e.clientY };
+        return;
+      }
+      lastTapRef.current.atMs = 0;
+      if (!onPartInteract) return;
 
       const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;

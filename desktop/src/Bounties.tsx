@@ -63,6 +63,7 @@ import {
  formatPlatinum,
  formatPlatinumNumber,
  groupRewardsByRarity,
+ inferBountyRewardCategory,
  isBountyActive,
  isJobChallengeExcluded,
  listSyndicateChallengeGroups,
@@ -768,6 +769,7 @@ export default function Bounties({
  );
 
  function defaultTiersForHub(hubTag:string):string[]{
+  if(hubTag==='all')return [];
   const opts=listSyndicateTierOptions(b.catalog,b.bounties,hubTag);
   if(opts.some(o=>o.tierKey==='tier5'))return ['tier5'];
   return opts.length>0?[opts[opts.length-1].tierKey]:['tier5'];
@@ -788,7 +790,7 @@ export default function Bounties({
  }
 
  function openEditRuleModal(sub:BountySubscription){
-  const validHub=VALID_HUB_SET.has(sub.syndicate)?sub.syndicate:'ZarimanSyndicate';
+  const validHub=sub.syndicate==='all'||VALID_HUB_SET.has(sub.syndicate)?sub.syndicate:'ZarimanSyndicate';
   const tiers=effectiveSubscriptionTiers(sub);
   const jobTypes=effectiveSubscriptionJobTypes(sub);
   const missions=effectiveSubscriptionMissions(sub);
@@ -1944,7 +1946,7 @@ export default function Bounties({
               reward={{
                itemId:sub.itemId,
                en:sub.itemNameEn??sub.itemId,
-               category:'item',
+               category:inferBountyRewardCategory(sub.itemId,sub.itemNameEn,b.catalog),
                rarity:sub.rarity==='all'?'uncommon':sub.rarity,
               }}
               itemIcons={b.itemIcons}
@@ -2369,6 +2371,15 @@ export default function Bounties({
          <span>{L('平原','Hub')}</span>
         </div>
         <div className="bountyModalChips">
+         <button
+          type="button"
+          className={'bountyModalChip'+(ruleHub==='all'?' on':'')}
+          aria-pressed={ruleHub==='all'}
+          onClick={()=>handleSelectRuleHub('all')}
+         >
+          <img className="bountyModalHubIcon" src={BOUNTY_CONTRACT_ICON_PATH} alt=""/>
+          <span>{syndicateLabel('all',b.catalog,en)}</span>
+         </button>
          {BOUNTY_SYNDICATE_ORDER.map(tag=>(
           <button
            key={tag}

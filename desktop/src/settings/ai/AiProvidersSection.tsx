@@ -1046,13 +1046,15 @@ export default function AiProvidersSection() {
     setWsNotice('');
     try {
       await saveWebSearchProviderKey(wsConfig.advancedProvider, trimmed);
+      const saved = await listSavedWebSearchProviders();
+      if (!mountedRef.current) return;
       setWsInlineKey('');
-      setWsSavedProviders(await listSavedWebSearchProviders());
+      setWsSavedProviders(saved);
       setWsNotice(L('搜索密钥已通过 DPAPI 加密保存', 'Search API key saved via DPAPI'));
     } catch (err) {
-      setWsNotice(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setWsNotice(err instanceof Error ? err.message : String(err));
     } finally {
-      setWsKeyBusy(false);
+      if (mountedRef.current) setWsKeyBusy(false);
     }
   };
 
@@ -1062,12 +1064,14 @@ export default function AiProvidersSection() {
     setWsNotice('');
     try {
       await clearWebSearchProviderKey(wsConfig.advancedProvider);
-      setWsSavedProviders(await listSavedWebSearchProviders());
+      const saved = await listSavedWebSearchProviders();
+      if (!mountedRef.current) return;
+      setWsSavedProviders(saved);
       setWsNotice(L('已清除搜索密钥', 'Cleared search API key'));
     } catch (err) {
-      setWsNotice(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setWsNotice(err instanceof Error ? err.message : String(err));
     } finally {
-      setWsKeyBusy(false);
+      if (mountedRef.current) setWsKeyBusy(false);
     }
   };
 
@@ -1076,7 +1080,8 @@ export default function AiProvidersSection() {
   ): Promise<{ ok: boolean; provider?: string; configured?: boolean } | null> => {
     const trimmed = rawRelayUrl.trim();
     if (!trimmed) return null;
-    const checked = validateAssistantBaseUrl(trimmed);
+    const allowPrivateNetwork = Boolean(activeProfile.allowPrivateNetwork);
+    const checked = validateAssistantBaseUrl(trimmed, { allowPrivateNetwork });
     if (!checked.ok) return { ok: false };
     const base = checked.normalizedUrl.replace(/\/api\/search$/i, '').replace(/\/+$/, '');
     const healthUrl = `${base}/health`;
@@ -1090,6 +1095,7 @@ export default function AiProvidersSection() {
             method: 'GET',
             headers: { Accept: 'application/json' },
             timeoutMs: 6_000,
+            allowPrivateNetwork,
           },
         });
         status = res.status;
@@ -1140,10 +1146,11 @@ export default function AiProvidersSection() {
         testWebSearchConnectivity(wsConfig),
         wsConfig.relayUrl.trim() ? checkRelayHealth(wsConfig.relayUrl) : Promise.resolve(null),
       ]);
+      if (!mountedRef.current) return;
       setWsReport(report);
       setRelayHealth(health);
     } finally {
-      setWsTestBusy(false);
+      if (mountedRef.current) setWsTestBusy(false);
     }
   };
 

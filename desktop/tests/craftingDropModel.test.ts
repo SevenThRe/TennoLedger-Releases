@@ -13,7 +13,7 @@ test('real prime blueprint sources collapse refinements, count owned tiers once,
  assert.ok(rows.length);assert.equal(new Set(rows.map(r=>r.location)).size,rows.length);
  assert.equal(rows.find(r=>r.location===matched.base+' Relic')?.owned,3);
  assert.equal(rows.find(r=>r.location===matched.base+' Relic')?.chance,matched.rewards.find((r:any)=>r.id===id).chance);
- assert.equal(rows[0].relic?.refinement,'Radiant');
+ assert.equal(rows[0].relic?.refinement,'Intact');
 });
 test('blueprint counterpart fallback uses its exact built component, never the parent weapon or another blueprint',()=>{
  const details={'/ExactComponent':{drops:[{location:'Mission X',chance:22}]},'/OtherComponent':{drops:[{location:'Mission Y',chance:99}]}};

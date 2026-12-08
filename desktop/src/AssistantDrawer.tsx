@@ -1807,6 +1807,11 @@ export default function AssistantDrawer({
         stopOrdisSpeech({ broadcast: false });
       }
       setSpeakingMsgId(null);
+      if (voiceCaptureRef.current) {
+        voiceCaptureRef.current.abort();
+        voiceCaptureRef.current = null;
+      }
+      setVoiceCaptureState('idle');
       setScopeInspectorOpen(false);
     }
   }, [open]);
@@ -1969,6 +1974,7 @@ export default function AssistantDrawer({
     const scopeChanged = loadedScopeRef.current !== null && loadedScopeRef.current !== accountScope;
     if (scopeChanged) {
       sessionEpochRef.current += 1;
+      clearActiveHandoffSubscription();
       abortRef.current?.abort();
       abortRef.current = null;
       sendingRef.current = false;
@@ -2060,6 +2066,7 @@ export default function AssistantDrawer({
     const firstErr = validation.errors[0] ?? null;
     if (missingKey && !missingModel && !invalidBaseUrl) {
       return {
+        kind: 'missingKey' as const,
         title: L('本地模式', 'Local Mode'),
         desc: L(
           '未配置 AI 密钥，可直接查价、库存、规划与待办。',
@@ -2079,6 +2086,7 @@ export default function AssistantDrawer({
     }
     if (!missingKey && missingModel && !invalidBaseUrl) {
       return {
+        kind: 'missingModel' as const,
         title: L('尚未选择模型', 'No Model Selected'),
         desc: L(
           'API 密钥已就绪，但当前服务商尚未选择模型。前往设置拉取可用模型或手动填写模型 ID 后即可立即对话。',
@@ -2098,6 +2106,7 @@ export default function AssistantDrawer({
     }
     if (missingKey) {
       return {
+        kind: 'incomplete' as const,
         title: L('AI 配置未完成', 'AI Setup Incomplete'),
         desc: L(
           '当前服务商尚未完成 API 密钥与模型配置，请前往设置补全后开启 Ordis AI 对话。',
@@ -2124,6 +2133,7 @@ export default function AssistantDrawer({
           'Current AI provider configuration is invalid. Check Settings.',
         );
     return {
+      kind: 'invalid' as const,
       title: L('AI 配置无效', 'Invalid AI Configuration'),
       desc: detailText,
       inlineDesc: L(`AI 功能暂不可用：${detailText}`, `AI Unavailable: ${detailText}`),
@@ -2550,6 +2560,7 @@ export default function AssistantDrawer({
   async function handleDeleteSession(targetId: string) {
     if (targetId === sessionId) {
       sessionEpochRef.current += 1;
+      clearActiveHandoffSubscription();
       abortRef.current?.abort();
       abortRef.current = null;
       sendingRef.current = false;
@@ -2608,7 +2619,6 @@ export default function AssistantDrawer({
       sendingRef.current = false;
       setGenerating(false);
       setStreamingDraft(null);
-      return;
     }
     abortRef.current?.abort();
   }
@@ -2908,6 +2918,7 @@ export default function AssistantDrawer({
           : '');
       if ((!prompt && attachedImages.length === 0) || sendingRef.current) return;
 
+      clearActiveHandoffSubscription();
       stopOrdisSpeech();
       setSpeakingMsgId(null);
 
@@ -3449,7 +3460,8 @@ export default function AssistantDrawer({
         setGenerating(false);
         setStreamingDraft(null);
         setLastCompletedAt(Date.now());
-        if (snap.assistantContent.trim().length > 0 || snap.cards.length > 0) {
+        const hasErrorDetail = snap.status === 'error' && Boolean(snap.errorDetail?.trim());
+        if (snap.assistantContent.trim().length > 0 || snap.cards.length > 0 || hasErrorDetail) {
           setMessages(prev => {
             const nextSeq = prev.length > 0 ? Math.max(...prev.map(m => m.seq)) + 1 : 2;
             return [
@@ -3671,35 +3683,53 @@ export default function AssistantDrawer({
 
   async function handleSwitchBranch(forkSeq: number, targetIndex: number) {
     if (generating || sendingRef.current) return;
-    const switched = selectBranchAtFork(sessionBranchesRef.current, messagesRef.current, forkSeq, targetIndex);
-    const prunedBranches = pruneSessionBranchesFrom(switched.map, forkSeq, {
-      preserveForkSeq: forkSeq,
-    });
-    sessionBranchesRef.current = prunedBranches;
-    setSessionBranches(prunedBranches);
-    setMessages(switched.messages);
-    pendingForkSeqRef.current = null;
-    if (sessionId) {
-      saveSessionBranches(accountScope, sessionId, prunedBranches);
-      try {
-        await truncateAssistantSessionFrom(accountScope, sessionId, forkSeq, {
-          preserveForkSeq: forkSeq,
-        });
-        const tailToPersist = switched.messages.filter(m => m.seq >= forkSeq);
-        if (tailToPersist.length > 0) {
-          await saveAssistantTurn(
-            accountScope,
-            {
-              id: sessionId,
-              title: sessionTitle || deriveSessionTitle(switched.messages[0]?.content ?? '', L('新对话', 'New conversation')),
-              createdAtMs: sessionCreatedAtMs,
-              updatedAtMs: Date.now(),
-            },
-            tailToPersist,
-          );
+    sendingRef.current = true;
+    const epoch = sessionEpochRef.current;
+    try {
+      const switched = selectBranchAtFork(sessionBranchesRef.current, messagesRef.current, forkSeq, targetIndex);
+      const prunedBranches = pruneSessionBranchesFrom(switched.map, forkSeq, {
+        preserveForkSeq: forkSeq,
+      });
+      const preserveSummary = summaryUptoSeq > 0 && forkSeq > summaryUptoSeq;
+      const nextRollingSummary = preserveSummary ? rollingSummary : null;
+      const nextSummaryUptoSeq = preserveSummary ? summaryUptoSeq : 0;
+      sessionBranchesRef.current = prunedBranches;
+      setSessionBranches(prunedBranches);
+      setMessages(switched.messages);
+      if (!preserveSummary && (rollingSummary !== null || summaryUptoSeq !== 0)) {
+        setRollingSummary(null);
+        setSummaryUptoSeq(0);
+      }
+      pendingForkSeqRef.current = null;
+      if (sessionId) {
+        saveSessionBranches(accountScope, sessionId, prunedBranches);
+        try {
+          await truncateAssistantSessionFrom(accountScope, sessionId, forkSeq, {
+            preserveForkSeq: forkSeq,
+          });
+          if (sessionEpochRef.current !== epoch) return;
+          const tailToPersist = switched.messages.filter(m => m.seq >= forkSeq);
+          if (tailToPersist.length > 0) {
+            await saveAssistantTurn(
+              accountScope,
+              {
+                id: sessionId,
+                title: sessionTitle || deriveSessionTitle(switched.messages[0]?.content ?? '', L('新对话', 'New conversation')),
+                rollingSummary: nextRollingSummary,
+                summaryUptoSeq: nextSummaryUptoSeq,
+                createdAtMs: sessionCreatedAtMs,
+                updatedAtMs: Date.now(),
+              },
+              tailToPersist,
+            );
+          }
+        } catch {
+          // Keep local UI branch switch intact
         }
-      } catch {
-        // Keep local UI branch switch intact
+      }
+    } finally {
+      if (sessionEpochRef.current === epoch) {
+        sendingRef.current = false;
       }
     }
   }
@@ -3955,8 +3985,24 @@ export default function AssistantDrawer({
                     />
                   </div>
                   <h3>
-                    {L('Ordis 本地模式', 'Ordis Local Mode')}
+                    {aiDisabledCopy.kind === 'missingKey'
+                      ? L('Ordis 本地模式', 'Ordis Local Mode')
+                      : aiDisabledCopy.title}
                   </h3>
+                  {aiDisabledCopy.kind !== 'missingKey' && (
+                    <p
+                      style={{
+                        margin: '4px auto 0',
+                        maxWidth: 420,
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        opacity: 0.82,
+                        textAlign: 'center',
+                      }}
+                    >
+                      {aiDisabledCopy.desc}
+                    </p>
+                  )}
                   <div
                     role="status"
                     style={{
@@ -3968,9 +4014,11 @@ export default function AssistantDrawer({
                       marginTop: 6,
                     }}
                   >
-                    <span className="cmdPillMicro">
-                      {L('无需密钥', 'No Key')}
-                    </span>
+                    {aiDisabledCopy.kind === 'missingKey' && (
+                      <span className="cmdPillMicro">
+                        {L('无需密钥', 'No Key')}
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="cmdGhostCardBtn"

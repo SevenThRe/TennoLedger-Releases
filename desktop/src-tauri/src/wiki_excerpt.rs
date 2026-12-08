@@ -82,6 +82,26 @@ fn percent_decode_utf8(raw: &str) -> String {
     String::from_utf8_lossy(&out).trim().to_string()
 }
 
+fn extract_localized_wiki_prefix(path: &str) -> Option<(&str, &str)> {
+    let trimmed = path.strip_prefix('/')?;
+    let (lang, rest) = trimmed.split_once('/')?;
+    if (2..=5).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
+    {
+        if let Some(slug) = rest.strip_prefix("wiki/") {
+            return Some((lang, slug));
+        }
+    }
+    None
+}
+
+fn is_search_or_main_title(title: &str) -> bool {
+    title.is_empty()
+        || title.eq_ignore_ascii_case("Special:Search")
+        || title == "特殊:搜索"
+        || title.eq_ignore_ascii_case("Main Page")
+}
+
 pub fn validate_and_extract_wiki_target(
     raw_url: &str,
     explicit_title: Option<&str>,
@@ -116,19 +136,32 @@ pub fn validate_and_extract_wiki_target(
             let slug = path
                 .strip_prefix("/w/")
                 .or_else(|| path.strip_prefix("/wiki/"))
+                .or_else(|| extract_localized_wiki_prefix(path).map(|(_, s)| s))
                 .unwrap_or(path.trim_start_matches('/'));
             let decoded = percent_decode_utf8(slug);
-            if slug.eq_ignore_ascii_case("index.php")
-                || slug.eq_ignore_ascii_case("Special:Search")
-                || decoded == "特殊:搜索"
-            {
+            if decoded.eq_ignore_ascii_case("index.php") {
+                if let Some(title_val) = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "title")
+                    .map(|(_, v)| v.replace('_', " ").trim().to_string())
+                    .filter(|v| !is_search_or_main_title(v))
+                {
+                    return Some(title_val);
+                }
                 return parsed
                     .query_pairs()
                     .find(|(k, _)| k == "search")
                     .map(|(_, v)| v.trim().to_string())
                     .filter(|v| !v.is_empty());
             }
-            if decoded.is_empty() || decoded.eq_ignore_ascii_case("Main Page") {
+            if decoded.eq_ignore_ascii_case("Special:Search") || decoded == "特殊:搜索" {
+                return parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "search")
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+            }
+            if is_search_or_main_title(&decoded) {
                 None
             } else {
                 Some(decoded)
@@ -139,11 +172,18 @@ pub fn validate_and_extract_wiki_target(
     Ok((parsed, host, derived_title))
 }
 
-pub fn build_mediawiki_extract_api_url(host: &str, title: &str) -> Result<reqwest::Url, String> {
+fn build_mediawiki_extract_api_url_with_prefix(
+    host: &str,
+    lang_prefix: Option<&str>,
+    title: &str,
+) -> Result<reqwest::Url, String> {
     if !ALLOWED_WIKI_HOSTS.contains(&host) {
         return Err(crate::i18n_error::code("WIKI_URL_NOT_ALLOWED"));
     }
-    let base = format!("https://{host}/api.php");
+    let base = match lang_prefix {
+        Some(lang) => format!("https://{host}/{lang}/api.php"),
+        None => format!("https://{host}/api.php"),
+    };
     reqwest::Url::parse_with_params(
         &base,
         &[
@@ -159,6 +199,10 @@ pub fn build_mediawiki_extract_api_url(host: &str, title: &str) -> Result<reqwes
         ],
     )
     .map_err(|_| crate::i18n_error::code("WIKI_URL_NOT_ALLOWED"))
+}
+
+pub fn build_mediawiki_extract_api_url(host: &str, title: &str) -> Result<reqwest::Url, String> {
+    build_mediawiki_extract_api_url_with_prefix(host, None, title)
 }
 
 pub fn parse_mediawiki_extract_json(
@@ -220,32 +264,54 @@ pub fn normalize_wiki_plaintext(raw: &str) -> (String, Vec<String>) {
     (capped.trim().to_string(), sections)
 }
 
+fn is_tag_boundary(bytes: &[u8], idx: usize) -> bool {
+    matches!(
+        bytes.get(idx).copied(),
+        Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+    )
+}
+
+fn match_closing_tag(lower_bytes: &[u8], i: usize, tag_prefix: &[u8]) -> Option<usize> {
+    if !lower_bytes[i..].starts_with(tag_prefix) {
+        return None;
+    }
+    let mut j = i + tag_prefix.len();
+    while j < lower_bytes.len() && lower_bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if lower_bytes.get(j) == Some(&b'>') {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
 pub fn strip_html_fallback_excerpt(html: &str) -> String {
     let mut out = String::with_capacity(1024);
     let mut in_tag = false;
-    let mut skip_block: Option<&'static str> = None;
+    let mut skip_block: Option<&'static [u8]> = None;
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
     let lower_bytes = lower.as_bytes();
     let mut i = 0;
 
     while i < bytes.len() {
-        if let Some(end_marker) = skip_block {
-            if lower_bytes[i..].starts_with(end_marker.as_bytes()) {
-                i += end_marker.len();
+        if let Some(end_prefix) = skip_block {
+            if let Some(next_i) = match_closing_tag(lower_bytes, i, end_prefix) {
+                i = next_i;
                 skip_block = None;
             } else {
                 i += 1;
             }
             continue;
         }
-        if lower_bytes[i..].starts_with(b"<script") {
-            skip_block = Some("</script>");
+        if !in_tag && lower_bytes[i..].starts_with(b"<script") && is_tag_boundary(lower_bytes, i + 7) {
+            skip_block = Some(b"</script");
             i += 7;
             continue;
         }
-        if lower_bytes[i..].starts_with(b"<style") {
-            skip_block = Some("</style>");
+        if !in_tag && lower_bytes[i..].starts_with(b"<style") && is_tag_boundary(lower_bytes, i + 6) {
+            skip_block = Some(b"</style");
             i += 6;
             continue;
         }
@@ -298,7 +364,8 @@ pub async fn fetch_wiki_article_summary(
 ) -> Result<WikiArticleSummary, String> {
     let (validated_url, host, derived_title) =
         validate_and_extract_wiki_target(&url, title.as_deref())?;
-    let api_url = build_mediawiki_extract_api_url(&host, &derived_title)?;
+    let lang_prefix = extract_localized_wiki_prefix(validated_url.path()).map(|(lang, _)| lang);
+    let api_url = build_mediawiki_extract_api_url_with_prefix(&host, lang_prefix, &derived_title)?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let client = wiki_client()?;
@@ -411,5 +478,37 @@ mod tests {
 
         let missing = r#"{"query":{"pages":{"-1":{"ns":0,"title":"Unknown","missing":""}}}}"#;
         assert!(parse_mediawiki_extract_json(missing, "Unknown").is_none());
+    }
+
+    #[test]
+    fn wiki_target_and_html_fallback_handle_index_php_encoded_search_localized_and_markup() {
+        assert_eq!(
+            validate_and_extract_wiki_target("https://wiki.warframe.com/index.php?title=Wisp_Prime", None)
+                .unwrap()
+                .2,
+            "Wisp Prime"
+        );
+        assert_eq!(
+            validate_and_extract_wiki_target("https://wiki.warframe.com/w/Special%3ASearch?search=Torid", None)
+                .unwrap()
+                .2,
+            "Torid"
+        );
+        let (zh_url, zh_host, zh_title) = validate_and_extract_wiki_target(
+            "https://warframe.fandom.com/zh/wiki/Wisp_Prime",
+            None,
+        )
+        .unwrap();
+        assert_eq!(zh_title, "Wisp Prime");
+        let lang_prefix = extract_localized_wiki_prefix(zh_url.path()).map(|(l, _)| l);
+        assert_eq!(lang_prefix, Some("zh"));
+        assert!(build_mediawiki_extract_api_url_with_prefix(&zh_host, lang_prefix, &zh_title)
+            .unwrap()
+            .as_str()
+            .starts_with("https://warframe.fandom.com/zh/api.php"));
+
+        assert!(strip_html_fallback_excerpt(r#"<meta content="Avoid <style>"><p>Torid</p>"#).contains("Torid"));
+        assert!(strip_html_fallback_excerpt(r#"<script>x=1</script ><p>Torid</p>"#).contains("Torid"));
+        assert!(strip_html_fallback_excerpt(r#"<style>body{}</style  ><p>Wisp</p>"#).contains("Wisp"));
     }
 }

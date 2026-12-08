@@ -10,7 +10,10 @@ import {
   verifyManifestSignature,
 } from '../services/refpack-pipeline/model.mjs';
 import {
+  buildMarketStaticFeed,
+  buildRefpackStaticFeed,
   fetchLiveWfmBatch,
+  mergeRollingMarketHistory,
   parseArgs,
   readGzipJson,
   writeStaticFeedBundle,
@@ -207,4 +210,41 @@ test('live market mode logs non-429 fetch errors and fails fast when snapshot ha
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('static data feed preserves null ducats and weights rolling daily history by sample count', () => {
+  const { snapshot: marketSnap } = buildMarketStaticFeed({
+    ordersBySlug: {
+      serration: [
+        { order_type: 'sell', platinum: 10, quantity: 1, user: { status: 'ingame' } },
+        { order_type: 'sell', platinum: 10, quantity: 1, user: { status: 'ingame' } },
+      ],
+    },
+    itemsMeta: {
+      serration: { name: 'Serration', ducats: null },
+    },
+    nowIso: '2026-01-01T12:00:00Z',
+  });
+  assert.strictEqual(marketSnap.items.serration.ducats, null);
+
+  const { snapshot: refpackSnap } = buildRefpackStaticFeed({
+    catalogItems: [{ id: '1', slug: 'serration', name: 'Serration', zh: '膛线', category: 'mod', ducats: null }],
+    nowIso: '2026-01-01T12:00:00Z',
+  });
+  assert.strictEqual(refpackSnap.records['1'].ducats, null);
+
+  const merged = mergeRollingMarketHistory(
+    {
+      schemaVersion: 1,
+      candles: {
+        serration: [
+          { day: '2026-01-01', open: 100, high: 105, low: 95, close: 100, median: 100, volume: 20, samples: 10 },
+        ],
+      },
+    },
+    { serration: { medianPlat: 200, sellCount: 5 } },
+    '2026-01-01T23:00:00Z',
+  );
+  assert.equal(merged.candles.serration[0].samples, 11);
+  assert.equal(merged.candles.serration[0].median, 109.09);
 });

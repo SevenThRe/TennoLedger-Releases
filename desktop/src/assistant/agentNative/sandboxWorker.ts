@@ -19,6 +19,8 @@ export type SandboxWorkerRunRequest = {
   args?: Record<string, unknown>;
   ctx: AssistantContext;
   timeoutCpuMs?: number;
+  rpcTimeoutMs?: number;
+  maxWallTimeoutMs?: number;
   maxMarketSlugs?: number;
 };
 
@@ -1082,7 +1084,7 @@ export function attachSandboxWorkerHost(scope: SandboxWorkerScopeLike): void {
     }
 
     if (msg.kind === 'sandbox_run') {
-      const { runId, code, args, ctx, timeoutCpuMs, maxMarketSlugs } = msg;
+      const { runId, code, args, ctx, timeoutCpuMs, rpcTimeoutMs, maxWallTimeoutMs, maxMarketSlugs } = msg;
       const rpcBridge = (slugs: string[]): Promise<Record<string, unknown>> =>
         new Promise<Record<string, unknown>>((resolve, reject) => {
           rpcSeq += 1;
@@ -1102,6 +1104,8 @@ export function attachSandboxWorkerHost(scope: SandboxWorkerScopeLike): void {
         args,
         ctx,
         timeoutCpuMs,
+        rpcTimeoutMs,
+        maxWallTimeoutMs,
         maxMarketSlugs,
         batchMarketQuotes: rpcBridge,
       }).then(result => {

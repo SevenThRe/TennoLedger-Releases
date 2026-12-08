@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from './api.ts';
@@ -26,6 +26,19 @@ const UTTERANCE_STORAGE_KEY = ORDIS_COMPANION_UTTERANCE_STORAGE_KEY;
 
 let memoryUtterances: CompanionUtteranceRecord[] = [];
 let memorySelection: LiveUiSelectionContext | null = null;
+let lastSyncedRustVisionConsent: string | null = null;
+
+function syncNativeVisionConsent(visionConsent: AgenticVisionConsent): void {
+  if (!native) return;
+  const rustConsent = visionConsent === 'active_window' ? 'active_foreground' : visionConsent;
+  if (lastSyncedRustVisionConsent === rustConsent) return;
+  lastSyncedRustVisionConsent = rustConsent;
+  void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {
+    if (lastSyncedRustVisionConsent === rustConsent) {
+      lastSyncedRustVisionConsent = null;
+    }
+  });
+}
 
 export function readDesktopEnvironmentPrefs(
   fallbackVisionConsent?: AgenticVisionConsent,
@@ -66,9 +79,7 @@ export function writeDesktopEnvironmentPrefs(
     }
   }
   if (native) {
-    const rustConsent =
-      prefs.visionConsent === 'active_window' ? 'active_foreground' : prefs.visionConsent;
-    void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {});
+    syncNativeVisionConsent(prefs.visionConsent);
     void emit(NATIVE_DESKTOP_ENV_EVENT, prefs).catch(() => {});
   }
   return prefs;
@@ -78,12 +89,11 @@ export function useDesktopEnvironmentPrefs(fallbackVisionConsent?: AgenticVision
   const [prefs, setPrefs] = useState<DesktopEnvironmentPrefs>(() =>
     readDesktopEnvironmentPrefs(fallbackVisionConsent),
   );
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   useEffect(() => {
-    if (!native) return;
-    const rustConsent =
-      prefs.visionConsent === 'active_window' ? 'active_foreground' : prefs.visionConsent;
-    void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {});
+    syncNativeVisionConsent(prefs.visionConsent);
   }, [prefs.visionConsent]);
 
   useEffect(() => {
@@ -123,11 +133,10 @@ export function useDesktopEnvironmentPrefs(fallbackVisionConsent?: AgenticVision
   }, [fallbackVisionConsent]);
 
   const update = useCallback((patch: Partial<DesktopEnvironmentPrefs>) => {
-    setPrefs(prev => {
-      const next: DesktopEnvironmentPrefs = { ...prev, ...patch };
-      writeDesktopEnvironmentPrefs(next);
-      return next;
-    });
+    const next: DesktopEnvironmentPrefs = { ...prefsRef.current, ...patch };
+    prefsRef.current = next;
+    setPrefs(next);
+    writeDesktopEnvironmentPrefs(next);
   }, []);
 
   return { prefs, update };

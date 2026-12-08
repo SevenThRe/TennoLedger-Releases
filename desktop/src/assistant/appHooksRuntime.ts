@@ -29,6 +29,12 @@ import {
   serializeOrdisIdlePrefs,
 } from '../ordisIdleChatterModel.ts';
 import {
+  ORDIS_STATE_SYNC_EVENT,
+  ORDIS_STORAGE_KEY,
+  parseOrdisState,
+  serializeOrdisState,
+} from '../ordisModel.ts';
+import {
   ORDIS_REACTION_PREFS_EVENT,
   ORDIS_REACTION_PREFS_KEY,
   normalizeOrdisReactionPreferences,
@@ -279,6 +285,7 @@ export function createAppCapabilitiesHooks(options: {
   };
   const manualKey = `${ROUTINE_MANUAL_CHECKS_KEY}:${scope || 'default'}`;
   const sessionKey = `${ROUTINE_SESSION_ACTIVITY_STORAGE_KEY}:${scope || 'default'}`;
+  let ordisFloatHiddenState = false;
 
   return {
     async readInventoryChanges() {
@@ -356,12 +363,59 @@ export function createAppCapabilitiesHooks(options: {
             expectedScope: scope,
           })) ?? {};
         }
+        if (action === 'toggle') {
+          const status =
+            (await invokeFn<Record<string, unknown>>('arbitration_capture_status', {
+              expectedScope: scope,
+            })) ?? {};
+          const currentlyVisible = Boolean(status.liveWindowVisible);
+          if (currentlyVisible) {
+            await invokeFn('arbitration_hide_live');
+            return { target, open: false };
+          }
+          await invokeFn('arbitration_open_live');
+          return { target, open: true };
+        }
         await invokeFn('arbitration_open_live');
         return { target, open: true };
       }
       if (target === 'ordis_float') {
+        const readOrdisHiddenState = (): boolean => {
+          if (typeof localStorage !== 'undefined') {
+            try {
+              const raw = localStorage.getItem(ORDIS_STORAGE_KEY);
+              if (raw !== null) return parseOrdisState(raw).hidden;
+            } catch {
+              // Ignore storage read error
+            }
+          }
+          return ordisFloatHiddenState;
+        };
+        const setOrdisHiddenState = (hidden: boolean) => {
+          ordisFloatHiddenState = hidden;
+          let prev = parseOrdisState(null);
+          if (typeof localStorage !== 'undefined') {
+            try {
+              prev = parseOrdisState(localStorage.getItem(ORDIS_STORAGE_KEY));
+            } catch {
+              // Ignore storage read error
+            }
+          }
+          const next = { ...prev, hidden };
+          if (typeof localStorage !== 'undefined') {
+            try {
+              localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(next));
+            } catch {
+              // Ignore storage write error
+            }
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(ORDIS_STATE_SYNC_EVENT, { detail: next }));
+          }
+        };
         if (action === 'hide') {
           await invokeFn('ordis_float_hide');
+          setOrdisHiddenState(true);
           return { target, open: false };
         }
         if (action === 'focus') {
@@ -369,14 +423,38 @@ export function createAppCapabilitiesHooks(options: {
           return { target, focused: true };
         }
         if (action === 'status') {
-          return { target, geometry: await invokeFn('ordis_float_geometry') };
+          return {
+            target,
+            open: !readOrdisHiddenState(),
+            geometry: await invokeFn('ordis_float_geometry'),
+          };
+        }
+        if (action === 'toggle') {
+          const currentlyHidden = readOrdisHiddenState();
+          if (currentlyHidden) {
+            await invokeFn('ordis_float_show');
+            setOrdisHiddenState(false);
+            return { target, open: true };
+          }
+          await invokeFn('ordis_float_hide');
+          setOrdisHiddenState(true);
+          return { target, open: false };
         }
         await invokeFn('ordis_float_show');
+        setOrdisHiddenState(false);
         return { target, open: true };
       }
       if (target === 'main_window') {
-        await invokeFn('app_focus_main_window');
-        return { target, focused: true };
+        if (action === 'open' || action === 'focus') {
+          await invokeFn('app_focus_main_window');
+          return { target, focused: true };
+        }
+        return {
+          ok: false,
+          target,
+          action,
+          error: `Action "${action}" is not supported for main_window; use "open" or "focus".`,
+        };
       }
       if (target === 'overlay_preview') {
         const kind = overlayKind || 'relic-recommendations';

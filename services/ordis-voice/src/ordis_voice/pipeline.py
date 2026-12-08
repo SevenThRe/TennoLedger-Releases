@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from types import TracebackType
@@ -159,12 +160,12 @@ class VoicePipeline:
             raise MarkupParseError("No speakable text segments found in input")
         return preset, chunks
 
-    async def _render_segment(self, seg: Segment, preset: DspPreset) -> AudioBuffer:
-        raw = await self.backend.synthesize(
-            seg.text,
-            seg.mode,
-            sample_rate=self.config.sample_rate,
-        )
+    def _process_segment_sync(
+        self,
+        raw: AudioBuffer,
+        seg: Segment,
+        preset: DspPreset,
+    ) -> AudioBuffer:
         resampled = resample_audio(raw, self.config.sample_rate)
         processed = process_segment_audio(
             resampled,
@@ -182,6 +183,30 @@ class VoicePipeline:
         if trimmed.num_samples == 0 and processed.num_samples > 0:
             trimmed = processed
         return match_rms(trimmed, target_rms_db=preset.mastering.target_rms_db)
+
+    def _master_buffers_sync(
+        self,
+        buffers: list[AudioBuffer],
+        preset: DspPreset,
+    ) -> AudioBuffer:
+        stitched = crossfade_concat(buffers, crossfade_ms=preset.mastering.crossfade_ms)
+        return apply_peak_limiter(stitched, ceiling_db=preset.mastering.limiter_ceiling_db)
+
+    def _limit_and_encode_sync(
+        self,
+        buf: AudioBuffer,
+        ceiling_db: float,
+    ) -> tuple[AudioBuffer, bytes]:
+        limited = apply_peak_limiter(buf, ceiling_db=ceiling_db)
+        return limited, encode_wav_bytes(limited)
+
+    async def _render_segment(self, seg: Segment, preset: DspPreset) -> AudioBuffer:
+        raw = await self.backend.synthesize(
+            seg.text,
+            seg.mode,
+            sample_rate=self.config.sample_rate,
+        )
+        return await asyncio.to_thread(self._process_segment_sync, raw, seg, preset)
 
     async def synthesize(
         self,
@@ -202,7 +227,8 @@ class VoicePipeline:
 
         for seg in segments:
             if prev_mode is not None and prev_mode != seg.mode and preset.transition.enabled:
-                zap = generate_transition_zap(
+                zap = await asyncio.to_thread(
+                    generate_transition_zap,
                     self.config.sample_rate,
                     preset.transition,
                     seed=self.config.dsp_seed + 1000 + seg.index,
@@ -213,8 +239,29 @@ class VoicePipeline:
             buffers.append(await self._render_segment(seg, preset))
             prev_mode = seg.mode
 
-        stitched = crossfade_concat(buffers, crossfade_ms=preset.mastering.crossfade_ms)
-        return apply_peak_limiter(stitched, ceiling_db=preset.mastering.limiter_ceiling_db)
+        return await asyncio.to_thread(self._master_buffers_sync, buffers, preset)
+
+    async def synthesize_wav_with_cache_status(
+        self,
+        text: str,
+        *,
+        preset_name: str | None = None,
+        strict_markup: bool = False,
+    ) -> tuple[bytes, bool]:
+        """Synthesize markup text and return `(wav_bytes, cache_hit)`."""
+        preset = self.config.get_preset(preset_name)
+        cache_key = (text, preset.name, strict_markup)
+        cached = self._wav_cache_get(cache_key)
+        if cached is not None:
+            return cached, True
+        buf = await self.synthesize(
+            text,
+            preset_name=preset.name,
+            strict_markup=strict_markup,
+        )
+        wav_bytes = await asyncio.to_thread(encode_wav_bytes, buf)
+        self._wav_cache_put(cache_key, wav_bytes)
+        return wav_bytes, False
 
     async def synthesize_wav(
         self,
@@ -224,18 +271,11 @@ class VoicePipeline:
         strict_markup: bool = False,
     ) -> bytes:
         """Synthesize markup text and encode the result as 16-bit PCM WAV bytes."""
-        preset = self.config.get_preset(preset_name)
-        cache_key = (text, preset.name, strict_markup)
-        cached = self._wav_cache_get(cache_key)
-        if cached is not None:
-            return cached
-        buf = await self.synthesize(
+        wav_bytes, _hit = await self.synthesize_wav_with_cache_status(
             text,
-            preset_name=preset.name,
+            preset_name=preset_name,
             strict_markup=strict_markup,
         )
-        wav_bytes = encode_wav_bytes(buf)
-        self._wav_cache_put(cache_key, wav_bytes)
         return wav_bytes
 
     async def synthesize_stream(
@@ -267,15 +307,17 @@ class VoicePipeline:
 
         for seg in chunks:
             if prev_mode is not None and prev_mode != seg.mode and preset.transition.enabled:
-                zap = generate_transition_zap(
+                zap = await asyncio.to_thread(
+                    generate_transition_zap,
                     self.config.sample_rate,
                     preset.transition,
                     seed=self.config.dsp_seed + 1000 + seg.index,
                 )
                 if zap.num_samples > 0:
-                    limited_zap = apply_peak_limiter(
+                    limited_zap, zap_wav = await asyncio.to_thread(
+                        self._limit_and_encode_sync,
                         zap,
-                        ceiling_db=preset.mastering.limiter_ceiling_db,
+                        preset.mastering.limiter_ceiling_db,
                     )
                     zap_frame = SynthesisStreamFrame(
                         index=frame_index,
@@ -283,7 +325,7 @@ class VoicePipeline:
                         text="",
                         sample_rate=limited_zap.sample_rate,
                         duration_sec=limited_zap.duration_sec,
-                        wav_bytes=encode_wav_bytes(limited_zap),
+                        wav_bytes=zap_wav,
                         is_transition=True,
                     )
                     produced.append(zap_frame)
@@ -291,9 +333,10 @@ class VoicePipeline:
                     frame_index += 1
 
             leveled = await self._render_segment(seg, preset)
-            limited = apply_peak_limiter(
+            limited, seg_wav = await asyncio.to_thread(
+                self._limit_and_encode_sync,
                 leveled,
-                ceiling_db=preset.mastering.limiter_ceiling_db,
+                preset.mastering.limiter_ceiling_db,
             )
             seg_frame = SynthesisStreamFrame(
                 index=frame_index,
@@ -301,7 +344,7 @@ class VoicePipeline:
                 text=seg.text,
                 sample_rate=limited.sample_rate,
                 duration_sec=limited.duration_sec,
-                wav_bytes=encode_wav_bytes(limited),
+                wav_bytes=seg_wav,
                 is_transition=False,
             )
             produced.append(seg_frame)

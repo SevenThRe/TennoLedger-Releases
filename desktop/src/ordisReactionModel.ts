@@ -370,16 +370,43 @@ export function serializeOrdisReactionPreferences(prefs: OrdisReactionPreference
   return JSON.stringify(normalizeOrdisReactionPreferences(prefs));
 }
 
-export function sanitizeOrdisQuipLine(raw: string): string {
-  const cleaned = stripControlChars(raw);
-  if (!cleaned) return '';
-  return cleaned.length > MAX_AI_QUIP_LINE_LENGTH
-    ? cleaned.slice(0, MAX_AI_QUIP_LINE_LENGTH).trim()
-    : cleaned;
+function truncatePreservingGlitchBrackets(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const slice = text.slice(0, limit);
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ['[', ']'],
+    ['【', '】'],
+  ];
+  for (const [open, close] of pairs) {
+    const lastOpen = slice.lastIndexOf(open);
+    const lastClose = slice.lastIndexOf(close);
+    if (lastOpen >= 0 && lastOpen > lastClose) {
+      const nextClose = text.indexOf(close, lastOpen + 1);
+      if (nextClose > lastOpen && nextClose + 1 <= limit + 44) {
+        return text.slice(0, nextClose + 1).trim();
+      }
+      const beforeOpen = text.slice(0, lastOpen).trim();
+      if (beforeOpen) return beforeOpen;
+    }
+  }
+  return slice.trim();
 }
 
-export function splitOrdisGlitchLine(raw: string): OrdisReactionQuip {
-  const cleaned = sanitizeOrdisQuipLine(raw);
+export function sanitizeOrdisQuipLine(raw: string, maxLength?: number): string {
+  const cleaned = stripControlChars(raw);
+  if (!cleaned) return '';
+  const hasCjk = /[\u4e00-\u9fff]/.test(cleaned);
+  const limit =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.round(maxLength)
+      : hasCjk
+        ? MAX_AI_QUIP_LINE_LENGTH
+        : 160;
+  return truncatePreservingGlitchBrackets(cleaned, limit);
+}
+
+export function splitOrdisGlitchLine(raw: string, maxLength?: number): OrdisReactionQuip {
+  const cleaned = sanitizeOrdisQuipLine(raw, maxLength);
   if (!cleaned) return { text: '' };
   const zhMatch = cleaned.match(/^(.*?)(【[^】]{1,36}】)(.*)$/);
   if (zhMatch && (zhMatch[1].trim() || zhMatch[3].trim())) {
@@ -525,7 +552,10 @@ export function parseOrdisQuipPack(
     const cleanList: string[] = [];
     for (const entry of rawList) {
       if (typeof entry !== 'string') continue;
-      const clean = sanitizeOrdisQuipLine(entry);
+      const clean = sanitizeOrdisQuipLine(
+        entry,
+        rawLang === 'zh' ? MAX_AI_QUIP_LINE_LENGTH : 160,
+      );
       if (!clean) continue;
       const dedupeKey = clean.toLowerCase();
       if (seen.has(dedupeKey)) continue;
@@ -2761,12 +2791,10 @@ export function evaluateTradeFinishedReaction({
   if (Math.abs(signedDelta) < threshold) {
     return {
       reaction: null,
-      pendingDedupe: activePendingDedupe
-        ? {
-            deltaPlatinum: activePendingDedupe.deltaPlatinum + signedDelta,
-            expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
-          }
-        : null,
+      pendingDedupe: {
+        deltaPlatinum: (activePendingDedupe ? activePendingDedupe.deltaPlatinum : 0) + signedDelta,
+        expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
+      },
     };
   }
 

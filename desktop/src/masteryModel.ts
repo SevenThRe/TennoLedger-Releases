@@ -196,7 +196,7 @@ export function summary(items:MasteryItem[],s:MasterySnapshot|null,hideFounders=
  items=items.filter(i=>!hideFounders||!founderIds.has(i.id)||(knownCount(s,i.id)??0)>0);
  const groups=[['warframe','archwing'],['primary','secondary','melee','archgun','archmelee','amp'],['pet','sentinel','sentinelweapon']];
  const content=groups.map(g=>{const list=items.filter(i=>g.includes(i.category)&&i.maxRank>0&&!i.name.startsWith('Kavasa Prime'));return {current:list.filter(i=>(knownRank(s,i.id)??-1)>=i.maxRank).length,max:list.length,known:list.every(i=>knownRank(s,i.id)!==null)};});
- const prime=items.filter(i=>i.prime&&i.maxRank>0&&['warframe','archwing','primary','secondary','melee','archgun','archmelee','pet'].includes(i.category));
+ const prime=items.filter(i=>i.prime&&i.maxRank>0&&!i.name.startsWith('Kavasa Prime')&&['warframe','archwing','primary','secondary','melee','archgun','archmelee','pet','sentinel','sentinelweapon'].includes(i.category));
  const unlocked=(i:MasteryItem)=>(knownCount(s,i.id)??0)>0||(knownRank(s,i.id)??-1)>=i.maxRank;
  return {content,prime:prime.length&&prime.every(i=>unlocked(i)||(knownCount(s,i.id)!==null&&knownRank(s,i.id)!==null))?Math.floor(100*prime.filter(unlocked).length/prime.length):null};
 }

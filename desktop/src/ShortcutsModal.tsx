@@ -16,6 +16,7 @@ type ShortcutEntry = {
 type ShortcutGroup = {
   titleZh: string;
   titleEn: string;
+  sequence?: boolean;
   items: readonly ShortcutEntry[];
 };
 
@@ -46,6 +47,7 @@ const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     titleZh: '快速跳转（先按 G，再按字母）',
     titleEn: 'Go-To Chords (Press G, then key)',
+    sequence: true,
     items: [
       { keys: ['G', 'F'], zh: '铸造厂', en: 'Foundry' },
       { keys: ['G', 'M'], zh: '精通助手', en: 'Mastery Helper' },
@@ -137,7 +139,7 @@ export default function ShortcutsModal({
                         <span className="shortcutsKeys">
                           {item.keys.map((key, idx) => (
                             <span key={`${key}-${idx}`} className="shortcutsKeySeq">
-                              {idx > 0 && <em className="shortcutsKeySep">+</em>}
+                              {idx > 0 && <em className="shortcutsKeySep">{group.sequence ? L('再按', 'then') : '+'}</em>}
                               <kbd>{key}</kbd>
                             </span>
                           ))}

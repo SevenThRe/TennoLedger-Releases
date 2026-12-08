@@ -1,5 +1,5 @@
 import { ArrowUpRight, Check, Copy, Globe, Info, WifiOff } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AssistantWebSearchCard } from '../../assistantConfigModel.ts';
 import { isSupportedWikiUrl } from '../../wiki.ts';
 import {
@@ -23,13 +23,38 @@ export default function WebSearchCard({
 }: WebSearchCardProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleCopy = (url: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url).then(() => {
-        setCopiedUrl(url);
-        setTimeout(() => setCopiedUrl(prev => (prev === url ? null : prev)), 1800);
-      });
+      void navigator.clipboard
+        .writeText(url)
+        .then(() => {
+          if (!mountedRef.current) return;
+          setCopiedUrl(url);
+          if (copyTimerRef.current !== null) {
+            clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = setTimeout(() => {
+            copyTimerRef.current = null;
+            if (mountedRef.current) {
+              setCopiedUrl(prev => (prev === url ? null : prev));
+            }
+          }, 1800);
+        })
+        .catch(() => {});
     }
   };
 

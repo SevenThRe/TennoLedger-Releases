@@ -81,5 +81,8 @@
 :root[data-window-inactive='true'] .collectionLoadingSpinner,
 :root[data-window-inactive='true'] .collectionReadSpinner{animation-play-state:paused !important}
 .itemGrid>.itemCard{content-visibility:auto;contain-intrinsic-size:auto 238px}
+.itemGrid .itemCard.visualCard.hasCraftProgressBar{grid-template-rows:32px minmax(0,1fr) auto auto;gap:4px}
+.itemGrid .itemCard.visualCard.hasCraftProgressBar .foundryCraftProgressBar{grid-row:3;padding:2px 2px 0;gap:2px}
+.itemGrid .itemCard.visualCard.hasCraftProgressBar .cardStatus{grid-row:4;min-height:28px;padding-top:4px}
 .inventoryGrid>.inventoryCard{content-visibility:auto;contain-intrinsic-size:auto 148px}
 .inventoryGrid.inventoryCompact>.inventoryCard{contain-intrinsic-size:auto 76px}

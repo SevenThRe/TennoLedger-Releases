@@ -19,7 +19,12 @@ import {
   type OrdisQuickAskShortcut,
 } from '../ordisFloatModel';
 import { useEscapeHandler } from '../escapeStack';
-import { prepareTextForOrdisSpeech, type OrdisVoicePrefs, type ParalinguisticCue } from '../ordisVoiceModel';
+import {
+  prepareTextForOrdisSpeech,
+  resolveCompanionWakePhrases,
+  type OrdisVoicePrefs,
+  type ParalinguisticCue,
+} from '../ordisVoiceModel';
 import {
   createOrdisSpeechStreamer,
   speakOrdisText,
@@ -81,7 +86,7 @@ import {
   type ActionReceipt,
 } from '../assistant/actionReceiptModel';
 import type { OrdisReactionEvent } from '../ordisReactionModel';
-import type { OrdisPosition } from '../ordisModel';
+import type { OrdisAppearance, OrdisPosition } from '../ordisModel';
 import type { PerchedWindowState } from './useOrdisPointerPhysics';
 import {
   AMBIENT_EVENT_TTL_MS,
@@ -153,6 +158,7 @@ export type UseOrdisQuickChatParams = {
   en: boolean;
   hidden: boolean;
   dragging: boolean;
+  ordisAppearance?: OrdisAppearance;
   accountScope: string;
   activePage: AssistantAppPage;
   collection: LiveCollection | null;
@@ -221,6 +227,7 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
     en,
     hidden,
     dragging,
+    ordisAppearance,
     accountScope,
     activePage,
     collection,
@@ -2256,6 +2263,9 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
             voiceInitiated: true,
             paralinguisticCue: meta?.paralinguisticCue ?? null,
           });
+        } else if (!quickAskOpenRef.current) {
+          pendingQuickAskFocusRef.current = true;
+          setQuickAskOpen(true);
         } else {
           quickAskInputRef.current?.focus();
         }
@@ -2263,6 +2273,9 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
       onError: message => {
         if (handle !== null && voiceCaptureRef.current !== handle) return;
         setVoiceErrorText(message);
+        if (!quickAskOpenRef.current) {
+          setQuickAskOpen(true);
+        }
       },
       onEnd: () => {
         wakeWordRef.current?.resume();
@@ -2282,7 +2295,10 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
   }, [
     aiDisabledNoKey,
     en,
+    pendingQuickAskFocusRef,
     quickAskInputRef,
+    quickAskOpenRef,
+    setQuickAskOpen,
     setQuickAskText,
     stopQuickReply,
     truncateCompletedTurnOnBargeIn,
@@ -2303,6 +2319,7 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
     const listener = startOrdisWakeWordListener({
       prefs: { ...voicePrefsRef.current, bargeInEnabled: false },
       lang: en ? 'en' : 'zh',
+      phrases: resolveCompanionWakePhrases(ordisAppearance),
       onWakeTriggered: strippedPrompt => {
         wakeIfDozing();
         if (voicePrefsRef.current.bargeInEnabled !== false) {
@@ -2337,6 +2354,7 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
   }, [
     hidden,
     en,
+    ordisAppearance,
     voicePrefs.sttEnabled,
     voicePrefs.wakeWordEnabled,
     voicePrefs.sttLang,

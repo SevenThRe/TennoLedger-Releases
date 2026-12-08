@@ -461,6 +461,10 @@ mod win_impl {
             Ok(tex)
         }
 
+        fn dxgi_frame_has_desktop_update(last_present_time: i64, accumulated_frames: u32) -> bool {
+            last_present_time != 0 || accumulated_frames > 0
+        }
+
         /// Capture ONLY the requested desktop ROI rectangle `(sx, sy, sw, sh)`.
         fn capture_roi(
             &mut self,
@@ -481,6 +485,12 @@ mod win_impl {
                     Err(e) => return Err(DxgiError::Other(format!("AcquireNextFrame: {e}"))),
                 }
                 let _frame_guard = DxgiFrameGuard(&self.dupl);
+                if !Self::dxgi_frame_has_desktop_update(
+                    frame_info.LastPresentTime,
+                    frame_info.AccumulatedFrames,
+                ) {
+                    return Err(DxgiError::Timeout);
+                }
 
                 let res = resource
                     .take()
@@ -967,6 +977,14 @@ mod win_impl {
             assert_eq!(img.width, 2);
             assert_eq!(img.height, 2);
             assert_eq!(img.data, vec![30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100]);
+        }
+
+        #[test]
+        fn dxgi_frame_update_guard_rejects_cursor_only_blank_frames() {
+            assert!(!DxgiOutputSession::dxgi_frame_has_desktop_update(0, 0));
+            assert!(DxgiOutputSession::dxgi_frame_has_desktop_update(123_456, 0));
+            assert!(DxgiOutputSession::dxgi_frame_has_desktop_update(0, 1));
+            assert!(DxgiOutputSession::dxgi_frame_has_desktop_update(123_456, 2));
         }
     }
 }

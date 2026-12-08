@@ -342,7 +342,7 @@ pub async fn diagnostics_export_report(app:tauri::AppHandle,window:tauri::Webvie
         use sha2::{Digest,Sha256};use std::io::Read;
         let events=STORE.get().ok_or_else(|| crate::i18n_error::code("DIAGNOSTICS_NOT_INITIALIZED"))?.lock().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_LOCK_BUSY"))?.events();
         let mut hash=Sha256::new();let mut file=std::fs::File::open(std::env::current_exe().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?).map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?;let mut buffer=[0u8;65536];loop{let n=file.read(&mut buffer).map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?;if n==0{break;}hash.update(&buffer[..n]);}
-        let readiness=crate::app_preferences::app_diagnostics(app.clone(),app.state::<crate::AppState>(),app.state::<crate::collector::Collector>()).ok();
+        let readiness=crate::app_preferences::collect_diagnostics(&app).ok();
         let readiness=json!({"collectorEnabled":readiness.as_ref().and_then(|s|s["collectorEnabled"].as_bool()),"helperAvailable":readiness.as_ref().and_then(|s|s["helperAvailable"].as_bool()),"ocrAvailable":readiness.as_ref().and_then(|s|s["ocrAvailable"].as_bool()),"inventoryComplete":readiness.as_ref().and_then(|s|s["inventoryComplete"].as_bool())});
         let market=crate::market::diagnostic_state();
         let report=build_report(events,&app.package_info().version.to_string(),&format!("{:x}",hash.finalize()),&readiness,&market);

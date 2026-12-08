@@ -271,6 +271,24 @@ export function updateGameplaySessionTracker(
 
   if (tracker.activeSinceMs !== null) {
     const refLast = tracker.lastActiveMs ?? tracker.activeSinceMs;
+    const gapSinceLast = Math.max(0, nowMs - refLast);
+    if (gapSinceLast >= GAMEPLAY_SESSION_RESET_GAP_MS) {
+      if (isPlaying) {
+        return {
+          activeSinceMs: nowMs,
+          lastActiveMs: nowMs,
+          accumulatedMs: 0,
+          lastPhase: signal.missionPhase,
+        };
+      }
+      return {
+        activeSinceMs: null,
+        lastActiveMs: null,
+        accumulatedMs: 0,
+        lastPhase: signal.missionPhase,
+      };
+    }
+
     if (isPlaying) {
       return {
         activeSinceMs: tracker.activeSinceMs,
@@ -280,17 +298,7 @@ export function updateGameplaySessionTracker(
       };
     }
 
-    const gapSinceLast = Math.max(0, nowMs - refLast);
-    if (gapSinceLast >= GAMEPLAY_SESSION_RESET_GAP_MS) {
-      return {
-        activeSinceMs: null,
-        lastActiveMs: null,
-        accumulatedMs: 0,
-        lastPhase: signal.missionPhase,
-      };
-    }
-
-    const segmentMs = Math.max(0, Math.max(refLast, nowMs) - tracker.activeSinceMs);
+    const segmentMs = Math.max(0, refLast - tracker.activeSinceMs);
     return {
       activeSinceMs: null,
       lastActiveMs: Math.max(refLast, nowMs),

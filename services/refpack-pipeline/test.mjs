@@ -198,3 +198,33 @@ test('HTTP server ingests PublicExport snapshots, serves signed manifests, and c
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('canonicalJson omits undefined object keys, maps undefined array elements to null, and ingest strips forbidden keys before hashing', async () => {
+  const { canonicalJson, sha256Hex } = await import('./model.mjs');
+  assert.deepEqual(JSON.parse(canonicalJson({ a: 1, b: undefined })), { a: 1 });
+  assert.deepEqual(JSON.parse(canonicalJson([1, undefined, 2])), [1, null, 2]);
+
+  const ctx = await start({ adminToken: 'rp-admin-secret' });
+  try {
+    const rawBody =
+      '{"version":"1.0.0","records":{"__proto__":{"polluted":1},"constructor":"evil","itemA":{"name":"A"}}}';
+    const postRes = await fetch(`${ctx.baseUrl}/api/v1/ingest/snapshot`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer rp-admin-secret',
+      },
+      body: rawBody,
+    });
+    assert.equal(postRes.status, 201);
+    const posted = await postRes.json();
+    const delta = await (
+      await fetch(`${ctx.baseUrl}/api/v1/delta?channel=stable&from=&to=1.0.0`)
+    ).json();
+    const applied = { ...(delta.patch.added ?? {}), ...(delta.patch.updated ?? {}) };
+    assert.deepEqual(Object.keys(applied), ['itemA']);
+    assert.equal(posted.manifest.snapshotSha256, sha256Hex(applied));
+  } finally {
+    await ctx.close();
+  }
+});

@@ -221,3 +221,72 @@ test('package listing ranks via SQL LEFT JOIN ratings with LIMIT and maps intern
     await broken.close();
   }
 });
+
+test('rejected submissions release their slug for legitimate publishing while active slugs still conflict', async () => {
+  const modToken = 'hub-moderator-secret-token';
+  const ctx = await start({ moderatorToken: modToken });
+  try {
+    const spamRes = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'theme',
+        slug: 'orokin-gold-official',
+        title: 'Spam Theme',
+        author: 'anon',
+        version: '1.0.0',
+        tags: ['spam'],
+        payload: { format: 'alecatheme', tokens: { '--bg': '#0c1018' } },
+      }),
+    });
+    assert.equal(spamRes.status, 201);
+    const spamPkg = (await spamRes.json()).package;
+
+    const dupPending = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'theme',
+        slug: 'orokin-gold-official',
+        title: 'Duplicate Pending',
+        author: 'anon2',
+        version: '1.0.0',
+        payload: { format: 'alecatheme', tokens: { '--bg': '#0c1018' } },
+      }),
+    });
+    assert.equal(dupPending.status, 409);
+
+    const rejRes = await fetch(`${ctx.baseUrl}/api/v1/admin/packages/${spamPkg.id}/moderate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${modToken}`,
+      },
+      body: JSON.stringify({ status: 'rejected', note: 'spam' }),
+    });
+    assert.equal(rejRes.status, 200);
+
+    const legitRes = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${modToken}`,
+      },
+      body: JSON.stringify({
+        kind: 'theme',
+        slug: 'orokin-gold-official',
+        title: 'Official Orokin Gold',
+        author: 'moderator',
+        version: '1.0.0',
+        tags: ['orokin'],
+        payload: { format: 'alecatheme', tokens: { '--bg': '#101420' } },
+      }),
+    });
+    assert.equal(legitRes.status, 201);
+    const legitPkg = (await legitRes.json()).package;
+    assert.equal(legitPkg.status, 'approved');
+    assert.equal(legitPkg.slug, 'orokin-gold-official');
+  } finally {
+    await ctx.close();
+  }
+});

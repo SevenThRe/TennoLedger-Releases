@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from './api.ts';
 import {
@@ -53,6 +53,8 @@ export function writeOrdisVoicePrefs(prefs: OrdisVoicePrefs): OrdisVoicePrefs {
 
 export function useOrdisVoicePrefs() {
   const [prefs, setPrefs] = useState<OrdisVoicePrefs>(readOrdisVoicePrefs);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   useEffect(() => {
     const reload = () => setPrefs(readOrdisVoicePrefs());
@@ -91,15 +93,15 @@ export function useOrdisVoicePrefs() {
   }, []);
 
   const update = useCallback((patch: Partial<OrdisVoicePrefs>) => {
-    setPrefs(prev => {
-      const next = { ...prev, ...patch };
-      writeOrdisVoicePrefs(next);
-      return next;
-    });
+    const next = { ...prefsRef.current, ...patch };
+    prefsRef.current = next;
+    setPrefs(next);
+    writeOrdisVoicePrefs(next);
   }, []);
 
   const reset = useCallback(() => {
     const next = defaultOrdisVoicePrefs();
+    prefsRef.current = next;
     writeOrdisVoicePrefs(next);
     setPrefs(next);
   }, []);

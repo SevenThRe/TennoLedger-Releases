@@ -129,6 +129,38 @@ export function normalizeCropSelectionRect(
   };
 }
 
+export function rescaleCropSelectionRect(
+  crop: NormalizedCropRect,
+  nextBounds: CropBounds,
+): NormalizedCropRect | null {
+  const boundW = Number.isFinite(nextBounds.width) ? Math.max(0, nextBounds.width) : 0;
+  const boundH = Number.isFinite(nextBounds.height) ? Math.max(0, nextBounds.height) : 0;
+  if (boundW <= 0 || boundH <= 0) return null;
+  const natW =
+    typeof nextBounds.naturalWidth === 'number' &&
+    Number.isFinite(nextBounds.naturalWidth) &&
+    nextBounds.naturalWidth > 0
+      ? nextBounds.naturalWidth
+      : boundW;
+  const natH =
+    typeof nextBounds.naturalHeight === 'number' &&
+    Number.isFinite(nextBounds.naturalHeight) &&
+    nextBounds.naturalHeight > 0
+      ? nextBounds.naturalHeight
+      : boundH;
+  const x = clampNumber((crop.naturalX / natW) * boundW, 0, boundW);
+  const y = clampNumber((crop.naturalY / natH) * boundH, 0, boundH);
+  const width = clampNumber((crop.naturalWidth / natW) * boundW, 0, boundW - x);
+  const height = clampNumber((crop.naturalHeight / natH) * boundH, 0, boundH - y);
+  return {
+    ...crop,
+    x,
+    y,
+    width,
+    height,
+  };
+}
+
 export function OrdisRegionSnipModal({
   open,
   sourceImage,
@@ -141,7 +173,8 @@ export function OrdisRegionSnipModal({
 
   const dialogRef = useRef<HTMLElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const dragOriginRef = useRef<CropPoint | null>(null);
+  const dragOriginNormRef = useRef<{ nx: number; ny: number } | null>(null);
+  const prevCommittedCropRef = useRef<NormalizedCropRect | null>(null);
   const [imgMetrics, setImgMetrics] = useState<CropBounds>({ width: 0, height: 0 });
   const [liveCrop, setLiveCrop] = useState<NormalizedCropRect | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -156,17 +189,20 @@ export function OrdisRegionSnipModal({
     if (!img) return;
     const rect = img.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      setImgMetrics({
+      const nextBounds: CropBounds = {
         width: rect.width,
         height: rect.height,
         naturalWidth: img.naturalWidth || rect.width,
         naturalHeight: img.naturalHeight || rect.height,
-      });
+      };
+      setImgMetrics(nextBounds);
+      setLiveCrop(prev => (prev ? rescaleCropSelectionRect(prev, nextBounds) : null));
     }
   }, []);
 
   useEffect(() => {
-    dragOriginRef.current = null;
+    dragOriginNormRef.current = null;
+    prevCommittedCropRef.current = null;
     setLiveCrop(null);
     setDragging(false);
     setEncoding(false);
@@ -197,6 +233,19 @@ export function OrdisRegionSnipModal({
     };
   };
 
+  const resolveCurrentBounds = (): CropBounds | null => {
+    const img = imgRef.current;
+    if (!img) return null;
+    const rect = img.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      width: rect.width,
+      height: rect.height,
+      naturalWidth: img.naturalWidth || rect.width,
+      naturalHeight: img.naturalHeight || rect.height,
+    };
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || encoding) return;
     const img = imgRef.current;
@@ -213,10 +262,14 @@ export function OrdisRegionSnipModal({
     setImgMetrics(bounds);
 
     const pt: CropPoint = {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
+      x: clampNumber(event.clientX - rect.left, 0, rect.width),
+      y: clampNumber(event.clientY - rect.top, 0, rect.height),
     };
-    dragOriginRef.current = pt;
+    prevCommittedCropRef.current = liveCrop;
+    dragOriginNormRef.current = {
+      nx: pt.x / rect.width,
+      ny: pt.y / rect.height,
+    };
     setDragging(true);
     setLiveCrop(normalizeCropSelectionRect(pt, pt, bounds, 16));
     if (typeof event.currentTarget.setPointerCapture === 'function') {
@@ -228,18 +281,44 @@ export function OrdisRegionSnipModal({
     }
   };
 
+  const cancelPointerDrag = (event?: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragging && !dragOriginNormRef.current) return;
+    dragOriginNormRef.current = null;
+    setDragging(false);
+    const bounds = resolveCurrentBounds();
+    const restored = prevCommittedCropRef.current;
+    setLiveCrop(restored && bounds ? rescaleCropSelectionRect(restored, bounds) : restored);
+    if (event && typeof event.currentTarget.releasePointerCapture === 'function') {
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+    }
+  };
+
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragging || !dragOriginRef.current) return;
+    if (!dragging || !dragOriginNormRef.current) return;
+    if ((event.buttons & 1) === 0) {
+      cancelPointerDrag(event);
+      return;
+    }
+    const bounds = resolveCurrentBounds() ?? imgMetrics;
     const pt = localPointFromEvent(event);
-    if (!pt) return;
-    setLiveCrop(normalizeCropSelectionRect(dragOriginRef.current, pt, imgMetrics, 16));
+    if (!pt || bounds.width <= 0 || bounds.height <= 0) return;
+    const origin: CropPoint = {
+      x: dragOriginNormRef.current.nx * bounds.width,
+      y: dragOriginNormRef.current.ny * bounds.height,
+    };
+    setLiveCrop(normalizeCropSelectionRect(origin, pt, bounds, 16));
   };
 
   const finishPointerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
-    const origin = dragOriginRef.current;
+    const originNorm = dragOriginNormRef.current;
+    const bounds = resolveCurrentBounds() ?? imgMetrics;
     const pt = localPointFromEvent(event);
-    dragOriginRef.current = null;
+    dragOriginNormRef.current = null;
     setDragging(false);
     if (typeof event.currentTarget.releasePointerCapture === 'function') {
       try {
@@ -248,12 +327,22 @@ export function OrdisRegionSnipModal({
         // Ignore if not captured
       }
     }
-    if (!origin || !pt) return;
-    const finalRect = normalizeCropSelectionRect(origin, pt, imgMetrics, 16);
-    if (!finalRect.meetsMinSize) {
+    if (!originNorm || !pt || bounds.width <= 0 || bounds.height <= 0) {
+      prevCommittedCropRef.current = null;
       setLiveCrop(null);
       return;
     }
+    const origin: CropPoint = {
+      x: originNorm.nx * bounds.width,
+      y: originNorm.ny * bounds.height,
+    };
+    const finalRect = normalizeCropSelectionRect(origin, pt, bounds, 16);
+    if (!finalRect.meetsMinSize) {
+      prevCommittedCropRef.current = null;
+      setLiveCrop(null);
+      return;
+    }
+    prevCommittedCropRef.current = finalRect;
     setLiveCrop(finalRect);
   };
 
@@ -401,7 +490,8 @@ export function OrdisRegionSnipModal({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={finishPointerDrag}
-                onPointerCancel={finishPointerDrag}
+                onPointerCancel={cancelPointerDrag}
+                onLostPointerCapture={cancelPointerDrag}
                 style={{
                   position: 'relative',
                   display: 'inline-block',

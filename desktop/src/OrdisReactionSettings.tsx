@@ -378,16 +378,14 @@ export default function OrdisReactionSettings({
       ? listen<{ hidden?: boolean }>('ordis-float-state', event => {
           if (!aliveRef.current || typeof event.payload?.hidden !== 'boolean') return;
           const nextHidden = event.payload.hidden;
-          setCompanionState(prev => {
-            if (prev.hidden === nextHidden) return prev;
-            const next = { ...readCompanionState(), hidden: nextHidden };
-            try {
-              localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(next));
-            } catch {
-              // Ignore storage errors.
-            }
-            return next;
-          });
+          const latest = readCompanionState();
+          const next = { ...latest, hidden: nextHidden };
+          try {
+            localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(next));
+          } catch {
+            // Ignore storage errors.
+          }
+          setCompanionState(prev => (prev.hidden === nextHidden ? prev : next));
         })
       : null;
     return () => {
@@ -452,6 +450,7 @@ export default function OrdisReactionSettings({
     const next: OrdisStoredState = {
       ...defaults,
       appearance: ordisAppearance,
+      petSize: latest.petSize,
       hidden: latest.hidden,
     };
     try {

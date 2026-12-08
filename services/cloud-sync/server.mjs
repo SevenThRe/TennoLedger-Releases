@@ -259,7 +259,15 @@ export function createCloudSyncServer(options = {}) {
 
       const vaultActionMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)(?:\/(push|pull))?$/);
       if (vaultActionMatch) {
-        const vaultId = validateVaultId(decodeURIComponent(vaultActionMatch[1]));
+        let decodedVaultId;
+        try {
+          decodedVaultId = decodeURIComponent(vaultActionMatch[1]);
+        } catch {
+          const err = new Error('Invalid vaultId encoding');
+          err.statusCode = 400;
+          throw err;
+        }
+        const vaultId = validateVaultId(decodedVaultId);
         const action = vaultActionMatch[2] || '';
         const vault = getVaultStmt.get(vaultId);
         const token = extractBearerToken(req.headers.authorization);
@@ -285,7 +293,13 @@ export function createCloudSyncServer(options = {}) {
 
           db.exec('BEGIN IMMEDIATE');
           try {
-            let headSeq = Number(getVaultStmt.get(vaultId).headSeq);
+            const currentVault = getVaultStmt.get(vaultId);
+            if (!currentVault) {
+              db.exec('ROLLBACK');
+              respond(req, res, startedAt, 404, { ok: false, error: 'Vault not found' });
+              return;
+            }
+            let headSeq = Number(currentVault.headSeq);
             for (const incoming of validated) {
               const row = getRecordStmt.get(vaultId, incoming.recordKey);
               const existing = row

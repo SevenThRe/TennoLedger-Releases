@@ -84,7 +84,7 @@ function runDuration(r:ArbitrationRun):number{
 }
 
 export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySummary{
- let runCount=0,totalSeconds=0,actualRunCount=0,totalActualVitus=0,actualDurationSeconds=0,droneRunCount=0,totalDrones=0,droneDurationSeconds=0;
+ let runCount=0,totalSeconds=0,actualRunCount=0,totalActualVitus=0,timedActualVitus=0,actualDurationSeconds=0,droneRunCount=0,totalDrones=0,timedDrones=0,droneDurationSeconds=0;
  let bestVitusRun:LibrarySummary['bestVitusRun']=null;
  for(const r of runs){
   if(r.status==='recording')continue;
@@ -95,7 +95,7 @@ export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySumma
   if(actual){
    actualRunCount++;
    totalActualVitus+=actual.value;
-   if(sec>0)actualDurationSeconds+=sec;
+   if(sec>0){actualDurationSeconds+=sec;timedActualVitus+=actual.value;}
    if(!bestVitusRun||actual.value>bestVitusRun.value||(actual.value===bestVitusRun.value&&(actual.ratePerHour??-1)>(bestVitusRun.ratePerHour??-1))){
     bestVitusRun={id:r.id,nodeId:r.nodeId,node:r.node||r.nodeId,value:actual.value,ratePerHour:actual.ratePerHour};
    }
@@ -103,7 +103,7 @@ export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySumma
   if(r.droneTelemetry){
    droneRunCount++;
    totalDrones+=r.droneSpawns;
-   if(sec>0)droneDurationSeconds+=sec;
+   if(sec>0){droneDurationSeconds+=sec;timedDrones+=r.droneSpawns;}
   }
  }
  return {
@@ -111,10 +111,10 @@ export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySumma
   totalSeconds,
   actualRunCount,
   totalActualVitus,
-  avgActualVitusPerHour:actualDurationSeconds>0?totalActualVitus*3600/actualDurationSeconds:null,
+  avgActualVitusPerHour:actualDurationSeconds>0?timedActualVitus*3600/actualDurationSeconds:null,
   droneRunCount,
   totalDrones,
-  avgDroneRate:droneDurationSeconds>0?totalDrones*60/droneDurationSeconds:null,
+  avgDroneRate:droneDurationSeconds>0?timedDrones*60/droneDurationSeconds:null,
   bestVitusRun,
  };
 }
@@ -122,7 +122,7 @@ export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySumma
 export function summarizeNodeStats(runs:readonly ArbitrationRun[]):Record<string,NodePersonalStats>{
  type Acc={
   nodeId:string;node:string;planet:string;missionType:string;runCount:number;totalSeconds:number;
-  actualRunCount:number;totalActualVitus:number;actualDuration:number;bestActualRate:number|null;bestActualVitus:number|null;
+  actualRunCount:number;totalActualVitus:number;timedActualVitus:number;actualDuration:number;bestActualRate:number|null;bestActualVitus:number|null;
   estRateSum:number;estRateCount:number;medians:number[];drones:number;droneDuration:number;lastRunMs:number;lastRunUtc:string|null;
  };
  const map=new Map<string,Acc>();
@@ -131,7 +131,7 @@ export function summarizeNodeStats(runs:readonly ArbitrationRun[]):Record<string
   const ts=Date.parse(r.startUtc??r.endUtc??'')||0;
   let acc=map.get(r.nodeId);
   if(!acc){
-   acc={nodeId:r.nodeId,node:r.node||r.nodeId,planet:r.planet,missionType:r.missionType,runCount:0,totalSeconds:0,actualRunCount:0,totalActualVitus:0,actualDuration:0,bestActualRate:null,bestActualVitus:null,estRateSum:0,estRateCount:0,medians:[],drones:0,droneDuration:0,lastRunMs:-1,lastRunUtc:null};
+   acc={nodeId:r.nodeId,node:r.node||r.nodeId,planet:r.planet,missionType:r.missionType,runCount:0,totalSeconds:0,actualRunCount:0,totalActualVitus:0,timedActualVitus:0,actualDuration:0,bestActualRate:null,bestActualVitus:null,estRateSum:0,estRateCount:0,medians:[],drones:0,droneDuration:0,lastRunMs:-1,lastRunUtc:null};
    map.set(r.nodeId,acc);
   }
   acc.runCount++;
@@ -148,7 +148,7 @@ export function summarizeNodeStats(runs:readonly ArbitrationRun[]):Record<string
   if(actual){
    acc.actualRunCount++;
    acc.totalActualVitus+=actual.value;
-   if(sec>0)acc.actualDuration+=sec;
+   if(sec>0){acc.actualDuration+=sec;acc.timedActualVitus+=actual.value;}
    if(acc.bestActualVitus===null||actual.value>acc.bestActualVitus)acc.bestActualVitus=actual.value;
    if(actual.ratePerHour!==null&&(acc.bestActualRate===null||actual.ratePerHour>acc.bestActualRate))acc.bestActualRate=actual.ratePerHour;
   }
@@ -175,7 +175,7 @@ export function summarizeNodeStats(runs:readonly ArbitrationRun[]):Record<string
    totalSeconds:acc.totalSeconds,
    actualRunCount:acc.actualRunCount,
    totalActualVitus:acc.totalActualVitus,
-   avgActualVitusPerHour:acc.actualDuration>0?acc.totalActualVitus*3600/acc.actualDuration:null,
+   avgActualVitusPerHour:acc.actualDuration>0?acc.timedActualVitus*3600/acc.actualDuration:null,
    bestActualVitusPerHour:acc.bestActualRate,
    bestActualVitus:acc.bestActualVitus,
    avgEstimatedVitusPerHour:acc.estRateCount>0?acc.estRateSum/acc.estRateCount:null,

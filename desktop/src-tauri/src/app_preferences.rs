@@ -153,23 +153,28 @@ pub async fn app_preferences(app: tauri::AppHandle) -> Result<Preferences, Strin
 }
 
 #[tauri::command]
-pub fn app_set_preferences(
+pub async fn app_set_preferences(
     mut preferences: Preferences,
-    state: tauri::State<crate::AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Preferences, String> {
-    preferences.warn_on_close = matches!(preferences.close_action, CloseAction::Ask);
-    let db = state
-        .0
-        .lock()
-        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    db.db
-        .execute(
-            "INSERT INTO settings(key,value) VALUES('app_preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(&preferences).map_err(|e| e.to_string())?],
-        )
-        .map_err(|e| e.to_string())?;
-    sync_cached(&preferences);
-    Ok(preferences)
+    tauri::async_runtime::spawn_blocking(move || {
+        preferences.warn_on_close = matches!(preferences.close_action, CloseAction::Ask);
+        let state = app.state::<crate::AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.db
+            .execute(
+                "INSERT INTO settings(key,value) VALUES('app_preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [serde_json::to_string(&preferences).map_err(|e| e.to_string())?],
+            )
+            .map_err(|e| e.to_string())?;
+        sync_cached(&preferences);
+        Ok(preferences)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("APP_PREFERENCES_WRITE_TASK_FAILED"))?
 }
 
 pub fn reveal_main_window(window: &tauri::WebviewWindow) {
@@ -255,19 +260,17 @@ fn ocr_healthy(ocr_available: bool, status: &crate::collector::Status) -> bool {
                 )))
 }
 
-#[tauri::command]
-pub fn app_diagnostics(
-    app: tauri::AppHandle,
-    state: tauri::State<crate::AppState>,
-    collector: tauri::State<crate::collector::Collector>,
-) -> Result<serde_json::Value, String> {
+pub fn collect_diagnostics(app: &tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let collector = app.state::<crate::collector::Collector>();
     let status = collector.status();
-    let db = state
-        .0
-        .lock()
-        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    let snapshot = db.load_collection()?;
-    let dataset = db.load()?;
+    let state = app.state::<crate::AppState>();
+    let (snapshot, dataset) = {
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        (db.load_collection()?, db.load()?)
+    };
     let resource = app.path().resource_dir().ok();
     let exe = std::env::current_exe()
         .ok()
@@ -289,6 +292,13 @@ pub fn app_diagnostics(
     Ok(
         serde_json::json!({"appVersion":app.package_info().version.to_string(),"preBuild":crate::pre_build::is_pre_build(),"profileIdentifier":app.config().identifier,"autostartKey":autostart_registry_value_name(),"collectorEnabled":status.enabled,"collectorRunning":status.running,"collectorCode":status.code,"ocrGate":status.ocr_gate,"ocrHealthy":ocr_is_healthy,"accountCode":status.account_code,"gameDetected":crate::helper_inventory::game_pid().is_some(),"inventoryFailureStage":status.scan_code.strip_prefix("helper-invalid-inventory:"),"attemptInventoryComplete":status.scan.get("attemptInventoryComplete"),"missingInventoryGroups":status.scan.get("missingInventoryGroups"),"scanCode":status.scan_code,"lastReadAt":status.last_read_at,"inventoryPresent":snapshot.is_some(),"inventoryComplete":snapshot.as_ref().map(|s|s.complete),"inventoryAvailable":snapshot.as_ref().map(|s|s.inventory_available()),"inventoryCapturedAt":snapshot.as_ref().map(|s|&s.captured_at),"recordedPoints":dataset.general_data_points.len(),"recordedTrades":dataset.trades.len(),"helperAvailable":available("helper/warframe-api-helper.exe"),"ocrAvailable":ocr_available}),
     )
+}
+
+#[tauri::command]
+pub async fn app_diagnostics(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || collect_diagnostics(&app))
+        .await
+        .map_err(|_| crate::i18n_error::code("APP_DIAGNOSTICS_TASK_FAILED"))?
 }
 #[cfg(test)]
 mod tests {

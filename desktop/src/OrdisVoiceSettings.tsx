@@ -228,6 +228,7 @@ export default function OrdisVoiceSettings() {
   };
 
   const handlePttShortcutChange = async (nextShortcut: string) => {
+    const previousShortcut = pttShortcut;
     setPttShortcut(nextShortcut);
     if (!native) return;
     setSavingPtt(true);
@@ -244,6 +245,7 @@ export default function OrdisVoiceSettings() {
       setStatusMsg(msg);
       showSuccessToast(msg);
     } catch (err) {
+      setPttShortcut(previousShortcut);
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(msg);
       showErrorToast(msg);

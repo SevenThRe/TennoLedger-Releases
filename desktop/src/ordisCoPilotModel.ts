@@ -240,15 +240,20 @@ export function sanitizeUntrustedWhisperText(
     .replace(/\s+/g, ' ')
     .trim();
   let injectionDetected = false;
-  for (const re of INJECTION_PATTERNS) {
-    re.lastIndex = 0;
-    if (re.test(text)) {
-      injectionDetected = true;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const before = text;
+    for (const re of INJECTION_PATTERNS) {
       re.lastIndex = 0;
-      text = text.replace(re, ' ');
+      if (re.test(text)) {
+        injectionDetected = true;
+        re.lastIndex = 0;
+        text = text.replace(re, ' ');
+      }
     }
+    text = text.replace(/\s+/g, ' ').trim();
+    if (text === before) break;
   }
-  text = text.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  text = text.replace(/[<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
   return { clean: text, injectionDetected };
 }
 
@@ -275,7 +280,7 @@ function parseOfferPrice(text: string): number | null {
   const patterns = [
     /\bfor\s+(\d{1,5})\s*(?:platinum|plat|p)\b/i,
     /(?:出价|报价|给|价格|价)\s*(\d{1,5})\s*(?:白金|p)?/i,
-    /(\d{1,5})\s*(?:platinum|plat|白金)\b/i,
+    /(\d{1,5})\s*(?:(?:platinum|plat)\b|白金)/i,
     /\b(\d{1,5})p\b/i,
   ];
   for (const re of patterns) {
@@ -324,7 +329,7 @@ function matchWhisperMarketRow(
       row.slug.replace(/_/g, ' '),
     ]
       .map(s => s.trim().toLowerCase())
-      .filter(s => s.length >= 3);
+      .filter(s => s.length >= 3 || (s.length >= 2 && /[\u4e00-\u9fff]/.test(s)));
 
     for (const name of names) {
       if (lowerHint && name === lowerHint) {

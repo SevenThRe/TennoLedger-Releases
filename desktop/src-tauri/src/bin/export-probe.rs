@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[cfg(test)]
+#[path="../acquisition.rs"] mod acquisition;
+#[cfg(test)]
 #[path="../inventory_data.rs"] mod inventory_data;
 #[cfg(test)]
 #[path="../favorites.rs"] mod favorites;
@@ -38,6 +40,18 @@ mod todo_hud {
         Ok(())
     }
 
+    pub fn check_save_target(_dir: &Path, _scope: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn save_to_dir_locked(
+        _dir: &Path,
+        scope: Option<&str>,
+        _payload: &str,
+    ) -> Result<String, String> {
+        Ok(sanitize_scope(scope))
+    }
+
     pub fn validate_payload(payload: &str) -> Result<(), String> {
         let parsed: serde_json::Value = serde_json::from_str(payload)
             .map_err(|_| crate::i18n_error::code("TODO_JSON_INVALID"))?;
@@ -49,13 +63,112 @@ mod todo_hud {
 }
 
 mod assistant_sessions {
+    #[cfg(not(test))]
     pub struct AssistantSessionStore;
+    #[cfg(not(test))]
     impl AssistantSessionStore {
         pub fn with_paused_connection<T>(
             &self,
             f: impl FnOnce() -> Result<T, String>,
         ) -> Result<T, String> {
             f()
+        }
+    }
+
+    #[cfg(test)]
+    pub struct SessionUpsertInput {
+        pub id: String,
+        pub title: String,
+        pub pinned: Option<bool>,
+        pub rolling_summary: Option<String>,
+        pub summary_upto_seq: Option<i64>,
+        pub created_at_ms: i64,
+        pub updated_at_ms: i64,
+    }
+
+    #[cfg(test)]
+    pub struct SessionSummary {
+        pub id: String,
+        pub title: String,
+    }
+
+    #[cfg(test)]
+    pub struct AssistantSessionStore {
+        path: std::path::PathBuf,
+        db: std::sync::Mutex<Option<rusqlite::Connection>>,
+    }
+
+    #[cfg(test)]
+    impl AssistantSessionStore {
+        pub fn open_in_dir(dir: &std::path::Path) -> Result<Self, String> {
+            let path = dir.join("assistant-sessions.sqlite3");
+            let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT NOT NULL);",
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Self {
+                path,
+                db: std::sync::Mutex::new(Some(conn)),
+            })
+        }
+
+        pub fn with_paused_connection<T>(
+            &self,
+            f: impl FnOnce() -> Result<T, String>,
+        ) -> Result<T, String> {
+            let mut guard = self.db.lock().map_err(|e| e.to_string())?;
+            let _ = guard.take();
+            let res = f();
+            if let Ok(conn) = rusqlite::Connection::open(&self.path) {
+                let _ = conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT NOT NULL);",
+                );
+                *guard = Some(conn);
+            }
+            res
+        }
+
+        pub fn upsert_turn(
+            &self,
+            _scope: Option<&str>,
+            session: &SessionUpsertInput,
+            _messages: &[()],
+        ) -> Result<(), String> {
+            let guard = self.db.lock().map_err(|e| e.to_string())?;
+            let conn = guard.as_ref().ok_or("closed")?;
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions(id, title) VALUES(?1, ?2)",
+                rusqlite::params![&session.id, &session.title],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+
+        pub fn list(
+            &self,
+            _scope: Option<&str>,
+            _limit: u32,
+            _query: Option<&str>,
+        ) -> Result<Vec<SessionSummary>, String> {
+            let guard = self.db.lock().map_err(|e| e.to_string())?;
+            let conn = guard.as_ref().ok_or("closed")?;
+            let mut stmt = conn
+                .prepare("SELECT id, title FROM sessions")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SessionSummary {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| e.to_string())?);
+            }
+            Ok(out)
         }
     }
 }

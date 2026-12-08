@@ -157,33 +157,35 @@ fn read_with(
     if platform != "pc" {
         return Err(crate::i18n_error::code("ALECA_PC_ONLY"));
     }
-    let (missing, slot) = {
+    let (missing, slot, cached_hits) = {
         let mut cache = cache_mutex.lock().map_err(|_| crate::i18n_error::code("ALECA_LOCK_FAILED"))?;
         cache.items.retain(|_, (time, _)| time.elapsed() < CACHE_TTL);
-        let mut missing: Vec<String> = slugs
-            .iter()
-            .filter(|slug| !cache.items.contains_key(*slug))
-            .cloned()
-            .collect();
+        let mut cached_hits: HashMap<String, Price> = HashMap::new();
+        let mut missing: Vec<String> = Vec::new();
+        for slug in &slugs {
+            if let Some((_, price)) = cache.items.get(slug) {
+                cached_hits.insert(slug.clone(), price.clone());
+            } else {
+                missing.push(slug.clone());
+            }
+        }
         missing.sort();
         missing.dedup();
         if missing.is_empty() {
             return slugs
                 .into_iter()
                 .map(|slug| {
-                    cache
-                        .items
+                    cached_hits
                         .get(&slug)
-                        .map(|(_, p)| p.clone())
+                        .cloned()
                         .ok_or_else(|| crate::i18n_error::code("ALECA_SLUG_NOT_RETURNED"))
                 })
                 .collect();
         }
         let slot = cache.reserve_slot(spacing);
-        (missing, slot)
+        (missing, slot, cached_hits)
     };
 
-    // Rate-limit wait and HTTP I/O run outside the cache mutex so cached reads never stall.
     let wait = slot.saturating_duration_since(Instant::now());
     if !wait.is_zero() {
         std::thread::sleep(wait);
@@ -202,6 +204,7 @@ fn read_with(
                 .items
                 .get(&slug)
                 .map(|(_, p)| p.clone())
+                .or_else(|| cached_hits.get(&slug).cloned())
                 .ok_or_else(|| crate::i18n_error::code("ALECA_SLUG_NOT_RETURNED"))
         })
         .collect()
@@ -295,5 +298,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result[0].post, Some(500));
+    }
+
+    #[test]
+    fn cached_hit_slug_evicted_during_remote_fetch_does_not_fail_batch() {
+        let cache = Arc::new(Mutex::new(Cache::new()));
+        {
+            let mut g = cache.lock().unwrap();
+            g.items.insert(
+                "serration".into(),
+                (
+                    Instant::now(),
+                    Price {
+                        slug: "serration".into(),
+                        post: Some(15),
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+        let cache_evict = Arc::clone(&cache);
+        let result = read_with(
+            &cache,
+            vec!["serration".into(), "arcane_energize".into()],
+            "pc",
+            Duration::from_millis(1),
+            move |missing| {
+                assert_eq!(missing, &["arcane_energize"]);
+                cache_evict.lock().unwrap().items.remove("serration");
+                Ok(vec![Price {
+                    slug: "arcane_energize".into(),
+                    post: Some(500),
+                    ..Default::default()
+                }])
+            },
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].slug, "serration");
+        assert_eq!(result[0].post, Some(15));
+        assert_eq!(result[1].slug, "arcane_energize");
+        assert_eq!(result[1].post, Some(500));
     }
 }

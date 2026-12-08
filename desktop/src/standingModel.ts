@@ -11,7 +11,8 @@ export function rankProgress(meta:SyndicateMeta,entry?:Affiliation){
  const base=title?(rank<0?title.maxStanding:title.minStanding):rank===0?0:null;
  const max=title?title.maxStanding-title.minStanding:rank===0?Math.min(...meta.titles.filter(t=>t.level>0).map(t=>t.minStanding)):null;
  const value=base==null?entry.standing:entry.standing-base;
- return {value,max:max!=null&&Number.isFinite(max)&&max>0?max:null,ratio:max!=null&&max>0?Math.max(0,Math.min(1,Math.abs(value)/max)):null};
+ const safeMax=max!=null&&Number.isFinite(max)&&max>0?max:null;
+ return {value,max:safeMax,ratio:safeMax!=null?Math.max(0,Math.min(1,Math.abs(value)/safeMax)):null};
 }
 export function dailyRemaining(snapshot:StandingSnapshot|null|undefined,key:string|null,now:number):number|null{
  if(!snapshot||!key||!dailyIsCurrent(snapshot.capturedAt,now))return null;

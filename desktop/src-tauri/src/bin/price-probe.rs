@@ -1,4 +1,17 @@
 #[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
+mod assistant_proxy {
+    pub fn cached_system_blocking_client<F>(
+        _cache: &std::sync::Mutex<Option<(String, reqwest::blocking::Client)>>,
+        configure: F,
+    ) -> Result<reqwest::blocking::Client, String>
+    where
+        F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+    {
+        configure(reqwest::blocking::Client::builder())
+            .build()
+            .map_err(|e| e.to_string())
+    }
+}
 #[path = "../price_engine.rs"]
 mod price_engine;
 #[path = "../wm_rate.rs"]
@@ -30,10 +43,10 @@ fn main() -> Result<(), String> {
         .append(true)
         .open(out.join("coverage.jsonl"))
         .map_err(|e| e.to_string())?;
-    let mut last = Instant::now() - Duration::from_secs(10);
+    let mut last: Option<Instant> = None;
     loop {
         let snapshot = service.snapshot()?;
-        if last.elapsed() >= Duration::from_secs(10) {
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
             let observation = serde_json::json!({"at":snapshot["fetchedAt"],"elapsedMs":start.elapsed().as_millis(),"coverage":snapshot["coverage"]});
             println!("{observation}");
             writeln!(history, "{observation}").map_err(|e| e.to_string())?;
@@ -42,7 +55,7 @@ fn main() -> Result<(), String> {
                 serde_json::to_vec(&snapshot).unwrap(),
             )
             .map_err(|e| e.to_string())?;
-            last = Instant::now();
+            last = Some(Instant::now());
         }
         if start.elapsed() >= Duration::from_secs(seconds) {
             service.stop();

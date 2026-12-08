@@ -17,8 +17,9 @@ export function reportImage(run:ArbitrationRun,metric:ImageMetric,en:boolean){
  const points=metric==='intervals'?intervals.map(i=>({x:i.index,y:i.duration})):observationSeries(run,metric),peak=points.reduce((m,p)=>p.y!==null&&Number.isFinite(p.y)?Math.max(m,p.y):m,1),first=points[0]?.x??0,span=Math.max(1,(points.at(-1)?.x??0)-first);
  c.strokeStyle='#334155';c.lineWidth=1;
  for(const fraction of [0,.5,1]){const y=585-fraction*200;c.beginPath();c.moveTo(90,y);c.lineTo(1340,y);c.stroke();text(String(+(peak*fraction).toFixed(1)),35,y+5,16);}
- c.strokeStyle='#dfbc82';c.lineWidth=3;c.beginPath();let connected=false,hasData=false;
- for(const p of points){if(p.y===null||!Number.isFinite(p.y)){connected=false;continue;}const x=90+(p.x-first)*1250/span,y=585-p.y*200/peak;if(connected)c.lineTo(x,y);else c.moveTo(x,y);connected=true;hasData=true;}c.stroke();
+ c.strokeStyle='#dfbc82';c.lineWidth=3;c.beginPath();let connected=false,hasData=false;const isolated:{x:number;y:number}[]=[];
+ for(let idx=0;idx<points.length;idx++){const p=points[idx];if(p.y===null||!Number.isFinite(p.y)){connected=false;continue;}const x=90+(p.x-first)*1250/span,y=585-p.y*200/peak;if(connected)c.lineTo(x,y);else c.moveTo(x,y);const prev=points[idx-1],next=points[idx+1];const hasPrev=prev!=null&&prev.y!==null&&Number.isFinite(prev.y);const hasNext=next!=null&&next.y!==null&&Number.isFinite(next.y);if(!hasPrev&&!hasNext)isolated.push({x,y});connected=true;hasData=true;}c.stroke();
+ if(isolated.length){c.fillStyle='#dfbc82';for(const dot of isolated){c.beginPath();c.arc(dot.x,dot.y,4,0,Math.PI*2);c.fill();}}
  if(!hasData)text(L('此记录没有完整观测数据','No complete observations in this capture'),480,490,18);
  text([runStatus(run.status,en),run.hasGap?L('部分采集','Partial capture'):L('完整采集','Complete capture'),run.source].join(', '),60,660,20,'#f0f4fa');
  const firstQualityNote=run.qualityNotes[0]?(localizeBackendErrorIfStructured(run.qualityNotes[0],en?'en':'zh')??run.qualityNotes[0]):'';

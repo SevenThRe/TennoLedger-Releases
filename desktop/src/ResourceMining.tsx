@@ -10,7 +10,7 @@ import PanelIcon from './PanelIcon';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
 import {itemName} from './itemNames';
-import {progress,previewWidths} from './masteryModel';
+import {masteryRankLabel,progress,previewWidths} from './masteryModel';
 import {useMasteryPreferences} from './masteryPreferences';
 import {
  MINING_ALT_SOURCE_LABELS,
@@ -119,6 +119,8 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
  const [masteryPrefs]=useMasteryPreferences();
 
  const [prefs,setPrefs]=useState<MiningPrefs>(DEFAULT_PREFS);
+ const prefsRef=useRef<MiningPrefs>(prefs);
+ prefsRef.current=prefs;
  const [storageError,setStorageError]=useState('');
  const [activeZone,setActiveZone]=useState<OpenWorldZone>('eidolon');
  const [openedMineralId,setOpenedMineralId]=useState<string|null>(null);
@@ -131,12 +133,14 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
 
  useEffect(()=>{
   const loaded=parseMiningPrefs(localStorage.getItem(storageKey));
+  prefsRef.current=loaded.value;
   setPrefs(loaded.value);
   setStorageError(loaded.error?L('无法读取已保存的采矿偏好','Saved mining preferences could not be read'):'');
  },[storageKey,en]);
 
  const updatePrefs=(patch:Partial<MiningPrefs>)=>{
-  const next={...prefs,...patch};
+  const next={...prefsRef.current,...patch};
+  prefsRef.current=next;
   setPrefs(next);
   try{
    localStorage.setItem(storageKey,JSON.stringify(next));
@@ -429,7 +433,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
   );
  };
 
- const portalTarget=typeof document!=='undefined'?(document.querySelector('.resourceWorkspace')??document.body):null;
+ const portalTarget=typeof document!=='undefined'?document.body:null;
  const openedItem=openedMineral?items.get(openedMineral.id):undefined;
  const openedZoneMeta=openedMineral?MINING_ZONE_LABELS[openedMineral.meta.zone]:activeZoneMeta;
  const openedPct=openedMineral?mineralCompletion(openedMineral,plan.inventoryKnown):0;
@@ -500,7 +504,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
     const totalMissingMinerals=OPEN_WORLD_ZONES.reduce((sum,z)=>sum+plan.zones[z].missingCount,0);
     return (
      <section className="miningXpStrip" aria-label={masteryProgress?L('精通经验预览','Mastery XP preview'):L('采矿缺口汇总','Mining summary')}>
-      {snapshot?.masteryRank!=null&&<span className="miningMrTag">MR {snapshot.masteryRank}</span>}
+      {snapshot?.masteryRank!=null&&<span className="miningMrTag">{masteryRankLabel(snapshot.masteryRank,en)}</span>}
       {masteryProgress?(
        <div className="miningXpTrackWrap">
         <div className="masteryTrack" role="progressbar" aria-label={L('段位经验预览','Mastery progress')} aria-valuenow={masteryProgress.percent} aria-valuemin={0} aria-valuemax={100}>
@@ -628,7 +632,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
    {portalTarget&&createPortal(
     <AnimatePresence>
     {openedMineral&&(
-    <m.div key="mining-detail-modal" className="miningDetailShade" {...modalBackdropProps(motion)} onClick={e=>{if(e.target===e.currentTarget)closeModal();}}>
+    <m.div key="mining-detail-modal" className="miningDetailShade" {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)closeModal();}}>
      <m.div
       ref={modalDialogRef}
       tabIndex={-1}
@@ -799,7 +803,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
                <strong>{itemName(gearItem,en)}</strong>
                <small>
                 +{goal.xp.toLocaleString()} XP
-                {goal.masteryBlocked?` · MR ${goal.masteryReq}`:''}
+                {goal.masteryBlocked?` · ${masteryRankLabel(goal.masteryReq,en)}`:''}
                </small>
               </span>
              </button>

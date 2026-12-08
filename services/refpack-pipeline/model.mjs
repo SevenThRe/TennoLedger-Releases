@@ -87,9 +87,20 @@ export function canonicalJson(value) {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(',')}]`;
+    return `[${value
+      .map(item =>
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? 'null'
+          : canonicalJson(item),
+      )
+      .join(',')}]`;
   }
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value)
+    .filter(k => {
+      const v = value[k];
+      return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol';
+    })
+    .sort();
   return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
 }
 
@@ -116,6 +127,29 @@ export function normalizeVersion(raw) {
 }
 
 const FORBIDDEN_CATALOG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeJsonValue(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(sanitizeJsonValue);
+  const clean = Object.create(null);
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_CATALOG_KEYS.has(key)) continue;
+    clean[key] = sanitizeJsonValue(value[key]);
+  }
+  return Object.assign({}, clean);
+}
+
+export function sanitizeCatalogRecords(rawRecords) {
+  if (!rawRecords || typeof rawRecords !== 'object' || Array.isArray(rawRecords)) {
+    return Object.create(null);
+  }
+  const clean = Object.create(null);
+  for (const key of Object.keys(rawRecords)) {
+    if (FORBIDDEN_CATALOG_KEYS.has(key)) continue;
+    clean[key] = sanitizeJsonValue(rawRecords[key]);
+  }
+  return Object.assign({}, clean);
+}
 
 /**
  * Computes deterministic diff between two key-value Warframe reference maps

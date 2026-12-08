@@ -5,6 +5,7 @@ import { searchText } from '../searchText.ts';
 import type { CritTierLabel } from './combatMathModel.ts';
 import {
   getModExclusionFamily,
+  isExilusMod,
   isModCompatibleWithEquipment,
   isRank40Equipment,
   normalizePolarity,
@@ -19,6 +20,7 @@ import {
   type ResolvedBuildLoadout,
   type ResolvedLoadoutSlot,
 } from './loadoutModel.ts';
+export { isExilusMod };
 
 export type ModRarityTier =
   | 'common'
@@ -237,98 +239,6 @@ export function classifyModRarityTier(input: {
   if (rarity.includes('rare') || rarity.includes('gold')) return 'rare';
   if (rarity.includes('uncommon') || rarity.includes('silver')) return 'uncommon';
   return 'common';
-}
-
-const EXILUS_MOD_NAMES = new Set<string>([
-  'acrobat',
-  'aerial ace',
-  'aero vantage',
-  'agility drift',
-  "amar's anguish",
-  'ammo drum',
-  'antitoxin',
-  'armored acrobatics',
-  'aviator',
-  'battering maneuver',
-  "boreal's anguish",
-  'cautious shot',
-  'coaction drift',
-  'cunning drift',
-  'diamond skin',
-  'dispatch overdrive',
-  'eagle eye',
-  'endurance drift',
-  'enemy sense',
-  'energizing shot',
-  'fatal acceleration',
-  'firewalker',
-  'flame repellent',
-  'focused defense',
-  'fomorian accelerant',
-  'handspring',
-  'hawk eye',
-  'heavy impact',
-  'hush',
-  'ice spring',
-  'insulation',
-  'intruder',
-  'kinetic diversion',
-  'lethal momentum',
-  'lightning dash',
-  'lightning rod',
-  'maglev',
-  'master thief',
-  'mobilize',
-  'motus signal',
-  "nira's anguish",
-  'pain threshold',
-  'parry',
-  'patagium',
-  'peculiar audience',
-  'peculiar bloom',
-  'peculiar growth',
-  'piercing step',
-  'pistol ammo mutation',
-  'power drift',
-  'preparation',
-  'primed pistol ammo mutation',
-  'primed rifle ammo mutation',
-  'primed shotgun ammo mutation',
-  'primed sniper ammo mutation',
-  'primed sure footed',
-  'proton pulse',
-  'rending turn',
-  'retribution',
-  'rifle ammo mutation',
-  'rush',
-  'shell compression',
-  'shock absorbers',
-  'shotgun ammo mutation',
-  'silent battery',
-  'sniper ammo mutation',
-  'speed drift',
-  'stabilizer',
-  'steady hands',
-  'stealth drift',
-  'streamlined form',
-  'suppress',
-  'sure footed',
-  'target acquired',
-  'terminal velocity',
-  "thief's wit",
-  'toxic flight',
-  'trick mag',
-  'vigilante pursuit',
-  'vigilante supplies',
-  'warm coat',
-]);
-
-export function isExilusMod(item: Pick<LoadoutCatalogItem, 'id' | 'name' | 'mod'>): boolean {
-  const name = (item.name ?? '').trim().toLowerCase().replace(/[’`]/g, "'");
-  if (EXILUS_MOD_NAMES.has(name)) return true;
-  const id = item.id ?? '';
-  if (/Exilus|OrokinChallengeMod|AmmoMutation|ParkourTwoMod/i.test(id)) return true;
-  return false;
 }
 
 type ModSetDefinition = {
@@ -1131,7 +1041,11 @@ function canSlotAcceptDraftContent(
     if ((item.category ?? '').toLowerCase() === 'arcane') {
       return false;
     }
-    return sourceSlot.slotKind === targetSlotKind || (sourceSlot.slotKind === 'main' && targetSlotKind === 'exilus');
+    return (
+      sourceSlot.slotKind === targetSlotKind ||
+      (sourceSlot.slotKind === 'main' && targetSlotKind === 'exilus' && isExilusMod(item)) ||
+      (sourceSlot.slotKind === 'exilus' && targetSlotKind === 'main')
+    );
   }
   return sourceSlot.slotKind === targetSlotKind;
 }
@@ -1193,6 +1107,12 @@ export function swapLoadoutSlotPolarities(
   const toSlot = draft.slots.find(s => s.slotIndex === toSlotIndex);
   if (!fromSlot || !toSlot) return null;
   if (fromSlot.slotKind === 'arcane' || toSlot.slotKind === 'arcane') return null;
+  if (
+    !getSlotPolarityChoices(fromSlot.slotKind).includes(toSlot.slotPolarity) ||
+    !getSlotPolarityChoices(toSlot.slotKind).includes(fromSlot.slotPolarity)
+  ) {
+    return null;
+  }
 
   return {
     ...draft,

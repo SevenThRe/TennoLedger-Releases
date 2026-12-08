@@ -128,6 +128,7 @@ struct RequestNetworkOptions {
     proxy_mode: ProxyMode,
     proxy_url: Option<String>,
     allow_private_network: bool,
+    lan_only_dns: bool,
 }
 
 fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
@@ -178,10 +179,16 @@ impl RequestNetworkOptions {
         } else {
             None
         };
+        let allow_private_network = request.allow_private_network.unwrap_or(false);
+        let lan_only_dns = allow_private_network
+            && reqwest::Url::parse(request.url.trim())
+                .ok()
+                .is_some_and(|u| u.scheme() == "http" && !is_loopback_host(&u));
         Ok(Self {
             proxy_mode,
             proxy_url,
-            allow_private_network: request.allow_private_network.unwrap_or(false),
+            allow_private_network,
+            lan_only_dns,
         })
     }
 }
@@ -454,8 +461,9 @@ impl ProxyClientPool {
         let (current_sig, plan) =
             build_client_and_signature_for_options_with_cache(options, &self.probe_cache);
         let allow_private_network = options.allow_private_network;
+        let lan_only_dns = options.lan_only_dns;
         self.get_or_build_with(current_sig, move || {
-            build_assistant_http_client_from_plan(allow_private_network, &plan)
+            build_assistant_http_client_from_plan(allow_private_network, lan_only_dns, &plan)
         })
     }
 }
@@ -1238,8 +1246,9 @@ fn hash_signature_material(material: &str) -> String {
 
 fn client_cache_signature(options: &RequestNetworkOptions, plan: &ResolvedProxyPlan) -> String {
     let material = format!(
-        "lan={}|http={}|https={}|all={}|noproxy={}",
+        "lan={}|lan_only={}|http={}|https={}|all={}|noproxy={}",
         u8::from(options.allow_private_network),
+        u8::from(options.lan_only_dns),
         plan.http.as_deref().unwrap_or(""),
         plan.https.as_deref().unwrap_or(""),
         plan.all.as_deref().unwrap_or(""),
@@ -1250,6 +1259,7 @@ fn client_cache_signature(options: &RequestNetworkOptions, plan: &ResolvedProxyP
 
 fn build_assistant_http_client_from_plan(
     allow_private_network: bool,
+    lan_only_dns: bool,
     plan: &ResolvedProxyPlan,
 ) -> Result<reqwest::Client, String> {
     let exempt_proxy_hosts = collect_plan_proxy_hosts(plan);
@@ -1259,6 +1269,7 @@ fn build_assistant_http_client_from_plan(
         .dns_resolver(Arc::new(SafeDnsResolver::system_with_options(
             exempt_proxy_hosts,
             allow_private_network,
+            lan_only_dns,
         )))
         .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
         .tcp_keepalive(Duration::from_secs(TCP_KEEPALIVE_SECS))
@@ -1313,7 +1324,7 @@ where
 {
     let options = RequestNetworkOptions::default();
     let plan = resolve_proxy_plan(&options, win_settings, &lookup_env, true);
-    build_assistant_http_client_from_plan(options.allow_private_network, &plan)
+    build_assistant_http_client_from_plan(options.allow_private_network, options.lan_only_dns, &plan)
 }
 
 fn build_client_and_signature_for_options_with_cache(
@@ -1478,8 +1489,11 @@ impl AssistantProxyState {
     pub fn new() -> Result<Self, String> {
         let default_options = RequestNetworkOptions::default();
         let (signature, plan) = build_client_and_signature_for_options(&default_options);
-        let client =
-            build_assistant_http_client_from_plan(default_options.allow_private_network, &plan)?;
+        let client = build_assistant_http_client_from_plan(
+            default_options.allow_private_network,
+            default_options.lan_only_dns,
+            &plan,
+        )?;
         Ok(Self {
             client_pool: Arc::new(ProxyClientPool::new(Some((signature, client)))),
             inflight: Arc::new(Mutex::new(InflightRegistry::default())),
@@ -2275,6 +2289,7 @@ fn validate_resolved_ips_with(
     host: &str,
     ips: impl IntoIterator<Item = IpAddr>,
     allow_private_network: bool,
+    lan_only_dns: bool,
 ) -> Result<(), String> {
     let is_literal_localhost = host.eq_ignore_ascii_case("localhost");
     for ip in ips {
@@ -2287,6 +2302,9 @@ fn validate_resolved_ips_with(
                 serde_json::json!({ "host": host, "ip": ip.to_string() }),
             ));
         }
+        if lan_only_dns && !is_opt_in_private_ip(ip) {
+            return Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"));
+        }
     }
     Ok(())
 }
@@ -2296,13 +2314,14 @@ fn validate_resolved_ips(
     host: &str,
     ips: impl IntoIterator<Item = IpAddr>,
 ) -> Result<(), String> {
-    validate_resolved_ips_with(host, ips, false)
+    validate_resolved_ips_with(host, ips, false, false)
 }
 
 fn validate_resolved_addrs_with(
     host: &str,
     addrs: Vec<std::net::SocketAddr>,
     allow_private_network: bool,
+    lan_only_dns: bool,
 ) -> Result<Vec<std::net::SocketAddr>, String> {
     if addrs.is_empty() {
         return Err(crate::i18n_error::with_params(
@@ -2317,7 +2336,12 @@ fn validate_resolved_addrs_with(
             serde_json::json!({ "host": host }),
         ));
     }
-    validate_resolved_ips_with(host, filtered.iter().map(|addr| addr.ip()), allow_private_network)?;
+    validate_resolved_ips_with(
+        host,
+        filtered.iter().map(|addr| addr.ip()),
+        allow_private_network,
+        lan_only_dns,
+    )?;
     Ok(filtered)
 }
 
@@ -2326,7 +2350,7 @@ fn validate_resolved_addrs(
     host: &str,
     addrs: Vec<std::net::SocketAddr>,
 ) -> Result<Vec<std::net::SocketAddr>, String> {
-    validate_resolved_addrs_with(host, addrs, false)
+    validate_resolved_addrs_with(host, addrs, false, false)
 }
 
 type DnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync;
@@ -2335,12 +2359,14 @@ struct SafeDnsResolver {
     lookup: Arc<DnsLookupFn>,
     exempt_proxy_hosts: Arc<HashSet<String>>,
     allow_private_network: bool,
+    lan_only_dns: bool,
 }
 
 impl SafeDnsResolver {
     fn system_with_options(
         exempt_proxy_hosts: HashSet<String>,
         allow_private_network: bool,
+        lan_only_dns: bool,
     ) -> Self {
         Self {
             lookup: Arc::new(|host| {
@@ -2350,6 +2376,7 @@ impl SafeDnsResolver {
             }),
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network,
+            lan_only_dns,
         }
     }
 
@@ -2362,6 +2389,7 @@ impl SafeDnsResolver {
             lookup: Arc::new(f),
             exempt_proxy_hosts: Arc::new(HashSet::new()),
             allow_private_network: false,
+            lan_only_dns: false,
         }
     }
 
@@ -2374,6 +2402,7 @@ impl SafeDnsResolver {
             lookup: Arc::new(f),
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network: false,
+            lan_only_dns: false,
         }
     }
 
@@ -2390,6 +2419,25 @@ impl SafeDnsResolver {
             lookup: Arc::new(f),
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network,
+            lan_only_dns: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup_and_lan_only<F>(
+        f: F,
+        exempt_proxy_hosts: HashSet<String>,
+        allow_private_network: bool,
+        lan_only_dns: bool,
+    ) -> Self
+    where
+        F: Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync + 'static,
+    {
+        Self {
+            lookup: Arc::new(f),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+            allow_private_network,
+            lan_only_dns,
         }
     }
 }
@@ -2400,6 +2448,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
         let is_exempt_proxy = self.exempt_proxy_hosts.contains(&normalized_host);
         let allow_private_network = self.allow_private_network;
+        let lan_only_dns = self.lan_only_dns;
         let lookup = Arc::clone(&self.lookup);
         Box::pin(async move {
             let lookup_host = host.clone();
@@ -2432,9 +2481,10 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                 }
                 resolved
             } else {
-                validate_resolved_addrs_with(&host, resolved, allow_private_network).map_err(
-                    |msg| Box::new(SafeDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>,
-                )?
+                validate_resolved_addrs_with(&host, resolved, allow_private_network, lan_only_dns)
+                    .map_err(|msg| {
+                        Box::new(SafeDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>
+                    })?
             };
             let addrs: reqwest::dns::Addrs = Box::new(validated.into_iter());
             Ok(addrs)
@@ -5128,6 +5178,7 @@ mod tests {
             proxy_mode: ProxyMode::Direct,
             proxy_url: None,
             allow_private_network: false,
+            lan_only_dns: false,
         };
         assert_eq!(
             resolve_proxy_plan(&direct_opts, &win_mixed, &stale_env, true),
@@ -5139,6 +5190,7 @@ mod tests {
             proxy_mode: ProxyMode::Env,
             proxy_url: None,
             allow_private_network: false,
+            lan_only_dns: false,
         };
         let env_plan = resolve_proxy_plan(&env_opts, &win_tun, &stale_env, true);
         assert_eq!(env_plan.http.as_deref(), Some("http://127.0.0.1:1"));
@@ -5197,7 +5249,7 @@ mod tests {
         assert!(!legacy_opts.allow_private_network);
 
         // 8. Real reqwest::Client builds cleanly for SOCKS5H custom proxy and transparently decodes gzip responses.
-        let socks_client = build_assistant_http_client_from_plan(false, &socks_plan);
+        let socks_client = build_assistant_http_client_from_plan(false, false, &socks_plan);
         assert!(socks_client.is_ok(), "SOCKS5H client should build cleanly");
 
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -5219,7 +5271,7 @@ mod tests {
             stream.flush().unwrap();
         });
 
-        let direct_client = build_assistant_http_client_from_plan(false, &auto_tun_plan).unwrap();
+        let direct_client = build_assistant_http_client_from_plan(false, false, &auto_tun_plan).unwrap();
         let gz_req = AssistantHttpRequest {
             url: format!("http://{addr}/v1/models"),
             method: "GET".into(),
@@ -5883,5 +5935,54 @@ mod tests {
             ..Default::default()
         };
         assert!(prepare_request(&local_req, |_| Ok(None)).is_ok());
+    }
+
+    #[test]
+    fn plaintext_http_lan_hostname_rejects_public_ip_resolution() {
+        use reqwest::dns::Resolve as _;
+        use std::net::SocketAddr;
+        use std::str::FromStr as _;
+
+        let req_http_ts = AssistantHttpRequest {
+            url: "http://funnel.tailnet.ts.net/v1/chat".into(),
+            method: "POST".into(),
+            allow_private_network: Some(true),
+            ..Default::default()
+        };
+        let opts_http = RequestNetworkOptions::from_request(&req_http_ts).unwrap();
+        assert!(opts_http.lan_only_dns);
+
+        let req_https_ts = AssistantHttpRequest {
+            url: "https://funnel.tailnet.ts.net/v1/chat".into(),
+            method: "POST".into(),
+            allow_private_network: Some(true),
+            ..Default::default()
+        };
+        let opts_https = RequestNetworkOptions::from_request(&req_https_ts).unwrap();
+        assert!(!opts_https.lan_only_dns);
+
+        let public_addr: SocketAddr = "93.184.216.34:0".parse().unwrap();
+        let lan_addr: SocketAddr = "100.64.1.2:0".parse().unwrap();
+        let resolver_pub = SafeDnsResolver::with_lookup_and_lan_only(
+            move |_| Ok(vec![public_addr]),
+            HashSet::new(),
+            true,
+            true,
+        );
+        let name = reqwest::dns::Name::from_str("funnel.tailnet.ts.net").unwrap();
+        assert!(tauri::async_runtime::handle()
+            .block_on(resolver_pub.resolve(name))
+            .is_err());
+
+        let resolver_lan = SafeDnsResolver::with_lookup_and_lan_only(
+            move |_| Ok(vec![lan_addr]),
+            HashSet::new(),
+            true,
+            true,
+        );
+        let name2 = reqwest::dns::Name::from_str("funnel.tailnet.ts.net").unwrap();
+        assert!(tauri::async_runtime::handle()
+            .block_on(resolver_lan.resolve(name2))
+            .is_ok());
     }
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import http from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import {
   mergeVectorClocks,
   resolveDeltaConflict,
   validateCiphertextDelta,
+  validateVaultRegistration,
   validateVectorClock,
 } from './model.mjs';
 import { createCloudSyncServer } from './server.mjs';
@@ -209,5 +211,98 @@ test('HTTP server registers vault, syncs opaque blobs across devices, resolves c
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('cloud-sync rejects non-base64 payloads, returns 400 on malformed URI, and handles concurrent DELETE during push', async () => {
+  const vaultToken = 'sync-secret-token-0123456789abcdef0123456789';
+  assert.throws(
+    () =>
+      validateVaultRegistration({
+        vaultId: 'vault_badb64_001',
+        authToken: vaultToken,
+        kdfSaltB64: `!!!${Buffer.alloc(16, 1).toString('base64')}###`,
+      }),
+    /Invalid kdfSaltB64/,
+  );
+  assert.throws(
+    () =>
+      validateCiphertextDelta({
+        recordKey: 'ledger/entry1',
+        deviceId: 'dev-1',
+        nonceB64: `@@@${Buffer.alloc(24, 2).toString('base64')}***`,
+        ciphertextB64: Buffer.alloc(24, 3).toString('base64'),
+        updatedAtMs: 1700000000000,
+        vectorClock: { 'dev-1': 1 },
+      }),
+    /Invalid nonceB64/,
+  );
+
+  const ctx = await start();
+  try {
+    const vaultId = 'vault_race_001';
+    const reg = await fetch(`${ctx.baseUrl}/api/v1/vaults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vaultId,
+        authToken: vaultToken,
+        kdfSaltB64: Buffer.alloc(16, 1).toString('base64'),
+      }),
+    });
+    assert.equal(reg.status, 201);
+
+    const badUri = await fetch(`${ctx.baseUrl}/api/v1/vaults/%E0%A4%A/pull`, {
+      headers: { Authorization: `Bearer ${vaultToken}` },
+    });
+    assert.equal(badUri.status, 400);
+
+    const payload = JSON.stringify({
+      deltas: [
+        {
+          recordKey: 'ledger/entry1',
+          deviceId: 'dev-1',
+          nonceB64: Buffer.alloc(24, 2).toString('base64'),
+          ciphertextB64: Buffer.alloc(24, 3).toString('base64'),
+          updatedAtMs: 1700000000000,
+          vectorClock: { 'dev-1': 1 },
+        },
+      ],
+    });
+    const { port } = ctx.server.address();
+    const pushRes = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `/api/v1/vaults/${vaultId}/push`,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${vaultToken}`,
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        res => {
+          let data = '';
+          res.on('data', chunk => (data += chunk));
+          res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(data) }));
+        },
+      );
+      req.on('error', reject);
+      req.write(payload.slice(0, 1));
+      setTimeout(async () => {
+        const del = await fetch(`${ctx.baseUrl}/api/v1/vaults/${vaultId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${vaultToken}` },
+        });
+        assert.equal(del.status, 200);
+        req.end(payload.slice(1));
+      }, 30);
+    });
+    assert.equal(pushRes.status, 404);
+    assert.equal(pushRes.body.ok, false);
+  } finally {
+    await ctx.close();
   }
 });

@@ -508,7 +508,12 @@ test('Multi-Rive companion avatar, CSS hit-testing, poke disambiguation, void po
   assert.match(riveAvatarSource, /pendingBehaviorRef/);
   assert.match(riveAvatarSource, /useRef<OrdisBehavior>\(behavior\)/);
   assert.match(riveAvatarSource, /e\.buttons\s*===\s*0\s*&&\s*pointerTrackRef\.current\.down/);
-  assert.match(riveAvatarSource, /e\.detail\s*<\s*2/);
+  assert.match(riveAvatarSource, /lastTapRef/);
+  assert.match(riveAvatarSource, /nowMs\s*-\s*prevTap\.atMs\s*<=\s*340/);
+  assert.match(
+    riveAvatarSource,
+    /Math\.hypot\(e\.clientX\s*-\s*prevTap\.x,\s*e\.clientY\s*-\s*prevTap\.y\)\s*<=\s*10/,
+  );
 
   // CSS hit-test ownership lives in ordisAvatar.css without duplicate override or legacy SVG selectors
   assert.match(riveAvatarSource, /'ordis-sentinel':\s*ordisSentinelRiv/);
@@ -523,7 +528,11 @@ test('Multi-Rive companion avatar, CSS hit-testing, poke disambiguation, void po
 
   // OrdisCompanion coordinates double-click pokes, persists appearance via ref, and clears void_portal_out auto-reset timer
   assert.match(companionSource, /onPointerUpCapture=\{e\s*=>\s*\{\s*lastPointerUpDetailRef\.current\s*=\s*e\.detail;/);
-  assert.match(companionSource, /gesture\s*===\s*'poke'\s*&&\s*lastPointerUpDetailRef\.current\s*<\s*2/);
+  assert.match(companionSource, /nowTapMs\s*-\s*prevTap\.atMs\s*<=\s*340/);
+  assert.match(
+    companionSource,
+    /Math\.hypot\(e\.clientX\s*-\s*prevTap\.x,\s*e\.clientY\s*-\s*prevTap\.y\)\s*<=\s*10/,
+  );
   assert.match(companionSource, /Date\.now\(\)\s*-\s*lastPartPokeAtRef\.current\s*>=\s*120/);
   assert.match(companionSource, /appearance:\s*ordisAppearanceRef\.current/);
   const voidBlinkMatch = companionSource.match(

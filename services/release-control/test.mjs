@@ -341,3 +341,9 @@ test('check-update controlSignature verifies full update.manifest including sign
     await ctx.close();
   }
 });
+
+test('canonicalJson handles undefined properties and array slots as valid JSON', async () => {
+  const { canonicalJson } = await import('./model.mjs');
+  assert.deepEqual(JSON.parse(canonicalJson({ b: undefined, a: 1 })), { a: 1 });
+  assert.deepEqual(JSON.parse(canonicalJson([1, undefined, 2])), [1, null, 2]);
+});

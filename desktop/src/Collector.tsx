@@ -2,13 +2,14 @@ import {useMarketPrices} from './useMarketPrices';
 import {freshAccount} from './dataFreshness';
 import {collectorScanStatus,collectorWorkerStatus} from './collectorStatusModel';
 import {rewardQuote,type Quote} from './priceService';
-import {useEffect,useState,useRef} from 'react';
+import {useEffect,useMemo,useState,useRef} from 'react';
 import {createPortal} from 'react-dom';
 import './collector.css';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {useTranslation} from 'react-i18next';
 import {native} from './api';
+import {craftingNames,exactItemName} from './itemNames';
 import {fetchJsonCached} from './staticDataCache';
 import {useMotion} from './MotionProvider';
 type Card={itemId:string|null;text:string;matchStatus:string;quantity?:number};
@@ -60,8 +61,17 @@ export function CollectorControl({backgroundOnly=false}:{backgroundOnly?:boolean
  const loading=!dismissed&&(requested!=null||(!status.lastInventoryAt&&fetching));
  return <div className="collectorControl titlebarCollector" style={backgroundOnly?{display:'none'}:undefined}><button className={'collectorBadge '+(busy?'syncing':fresh&&!workerWarning?'fresh':'stale')+(syncPulsing&&!reduced?' motionSyncPulse':'')} aria-label={L('同步游戏数据','Sync game data')} aria-busy={busy} disabled={!native||busy} onClick={()=>void sync()}>{busy?<><span className="syncSpinner"/>{L('同步中','Syncing')}</>:fresh&&!workerWarning?'✓ WF DATA OK':workerWarning?L('⚠ 识别异常','⚠ OCR ISSUE'):status.lastInventoryAt?L('⚠ 旧数据','⚠ OLD DATA'):L('等待游戏数据','WF data not ready')}</button><div className="syncPopover"><b>{detail}</b>{!fresh&&<small>{scanInfo.hint}</small>}{workerWarning&&<small role="alert">⚠ {workerDiag.label} · {workerDiag.hint}</small>}{status.lastReadAt&&<small>{L('最后同步：','Last sync: ')}{new Date(status.lastReadAt).toLocaleString(i18n.language)}</small>}{status.lastInventoryAt&&<small>{L('数据时间：','Data time: ')}{new Date(status.lastInventoryAt).toLocaleString(i18n.language)}</small>}{error&&<small role="alert">{error}</small>}<button disabled={!native||busy} onClick={()=>void sync()}>{busy?L('正在同步…','Syncing…'):L('立即同步','Sync now')}</button></div>{loading&&createPortal(<div className="gameLoadingShade"><section className="gameLoading" role="status" aria-live="polite"><span className="syncSpinner"/><b>{fetching?L('正在加载游戏数据…','Loading game data…'):L('等待同步游戏数据…','Waiting to sync game data…')}</b><small>{detail}</small><button onClick={()=>setDismissed(true)}>{L('继续浏览','Continue browsing')}</button></section></div>,document.body)}</div>;
 }
-export function RelicCapture(){const priceState=useMarketPrices();const {i18n}=useTranslation(),en=i18n.language.startsWith('en');const {status}=useCollector();const [items,setItems]=useState<Record<string,{name:string;zh:string;image:string}>>({});useEffect(()=>{let live=true;void fetchJsonCached<{items:{id:string;name:string;zh:string;image:string}[]}>('/catalog.json').then(c=>{if(live)setItems(Object.fromEntries(c.items.map(i=>[i.id,i])));}).catch(()=>{});return()=>{live=false;};},[]);const result=status.lastRelic;
-const [quotes,setQuotes]=useState<Record<string,Quote>>({});
-useEffect(()=>{if(!priceState.snapshot)return;const rows=priceState.snapshot.rows;setQuotes(old=>{const next={...old};for(const card of result?.cards??[]){if(!card.itemId)continue;const row=rows.find(r=>r.gameRef===card.itemId);if(row)next[card.itemId]={price:row.unitPrice,fetchedAt:row.priceFetchedAt??'',stale:!!row.stale};}return next;});},[priceState.snapshot,result?.capturedAt]);
-useEffect(()=>{if(!native||!result)return;let alive=true;void fetchJsonCached<{items:{rewards:{id:string;marketSlug?:string}[]}[]}>('/relic-catalog.json').then(async catalog=>{const slugs=new Map<string,string>();for(const relic of catalog.items)for(const reward of relic.rewards)if(reward.marketSlug)slugs.set(reward.id,reward.marketSlug);for(const id of new Set(result.cards.map(c=>c.itemId).filter((id):id is string=>!!id))){const slug=slugs.get(id);if(!slug)continue;try{const quote=await rewardQuote(slug);if(alive)setQuotes(old=>({...old,[id]:quote}));}catch{}}}).catch(()=>{});return()=>{alive=false;};},[result?.capturedAt]);
-return <section className="panel"><h2>{en?'Relic rewards':'遗物奖励'}</h2>{result?<><p className="muted">{new Date(result.capturedAt).toLocaleString(i18n.language)}</p><div className="rewardCards">{result.cards.map((c,n)=>{const i=c.itemId?items[c.itemId]:null;return <article key={n}>{i?.image&&<img src={i.image} alt=""/>}<h3>{i?(en?i.name:i.zh||i.name):c.text|| (en?'Unresolved':'未识别')}</h3>{c.itemId&&<p title={quotes[c.itemId]?.fetchedAt}>PC · 白金 {quotes[c.itemId]?.price??'—'}{quotes[c.itemId]?.stale?' · 旧行情':''}</p>}{!c.itemId&&<p className="muted">{en?'Unresolved':'未识别'}</p>}</article>;})}</div>{!result.cards.length&&<p>{en?'Reward names could not be resolved.':'本次奖励名称未能识别。'}</p>}</>:<p className="muted">{en?'Waiting for a fissure reward screen.':'等待裂缝奖励界面。'}</p>}</section>;}
+export function RelicCapture(){
+ const priceState=useMarketPrices();
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en');
+ const {status}=useCollector();
+ type CatalogEntry={id:string;name:string;zh:string;image:string;category?:string;recipe?:{parts:{itemId:string}[]};displayParts?:{itemId:string}[]};
+ const [items,setItems]=useState<Map<string,CatalogEntry>>(()=>new Map());
+ useEffect(()=>{let live=true;void fetchJsonCached<{items:CatalogEntry[]}>('/catalog.json').then(c=>{if(live)setItems(new Map(c.items.map(i=>[i.id,i])));}).catch(()=>{});return()=>{live=false;};},[]);
+ const describe=useMemo(()=>craftingNames(items,en),[items,en]);
+ const result=status.lastRelic;
+ const [quotes,setQuotes]=useState<Record<string,Quote>>({});
+ useEffect(()=>{if(!priceState.snapshot)return;const rows=priceState.snapshot.rows;setQuotes(old=>{const next={...old};for(const card of result?.cards??[]){if(!card.itemId)continue;const row=rows.find(r=>r.gameRef===card.itemId);if(row)next[card.itemId]={price:row.unitPrice,fetchedAt:row.priceFetchedAt??'',stale:!!row.stale};}return next;});},[priceState.snapshot,result?.capturedAt]);
+ useEffect(()=>{if(!native||!result)return;let alive=true;void fetchJsonCached<{items:{rewards:{id:string;marketSlug?:string}[]}[]}>('/relic-catalog.json').then(async catalog=>{const slugs=new Map<string,string>();for(const relic of catalog.items)for(const reward of relic.rewards)if(reward.marketSlug)slugs.set(reward.id,reward.marketSlug);for(const id of new Set(result.cards.map(c=>c.itemId).filter((id):id is string=>!!id))){const slug=slugs.get(id);if(!slug)continue;try{const quote=await rewardQuote(slug);if(alive)setQuotes(old=>({...old,[id]:quote}));}catch{}}}).catch(()=>{});return()=>{alive=false;};},[result?.capturedAt]);
+ return <section className="panel"><h2>{en?'Relic rewards':'遗物奖励'}</h2>{result?<><p className="muted">{new Date(result.capturedAt).toLocaleString(i18n.language)}</p><div className="rewardCards">{result.cards.map((c,n)=>{const i=c.itemId?items.get(c.itemId):null;const label=c.itemId?(exactItemName(c.itemId,en)??(i?describe(c.itemId):(c.text||(en?'Unresolved':'未识别')))):(c.text||(en?'Unresolved':'未识别'));return <article key={n}>{i?.image&&<img src={i.image} alt=""/>}<h3>{label}</h3>{c.itemId&&<p title={quotes[c.itemId]?.fetchedAt}>PC · {en?'Platinum':'白金'} {quotes[c.itemId]?.price??'—'}{quotes[c.itemId]?.stale?(en?' · Stale':' · 旧行情'):''}</p>}{!c.itemId&&<p className="muted">{en?'Unresolved':'未识别'}</p>}</article>;})}</div>{!result.cards.length&&<p>{en?'Reward names could not be resolved.':'本次奖励名称未能识别。'}</p>}</>:<p className="muted">{en?'Waiting for a fissure reward screen.':'等待裂缝奖励界面。'}</p>}</section>;
+}

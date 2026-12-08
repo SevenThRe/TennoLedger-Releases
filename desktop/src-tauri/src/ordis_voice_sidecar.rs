@@ -209,8 +209,94 @@ fn resolve_sherpa_components(components: Option<&str>) -> Vec<SherpaPackComponen
 
 fn is_symlink_path(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
+        .map(|m| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                m.file_type().is_symlink() || (m.file_attributes() & 0x400) != 0
+            }
+            #[cfg(not(windows))]
+            {
+                m.file_type().is_symlink()
+            }
+        })
         .unwrap_or(false)
+}
+
+fn write_manifest_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if is_symlink_path(path) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "refusing to write manifest through symlink",
+        ));
+    }
+    let parent = path.parent().ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", "manifest parent missing")
+    })?;
+    if is_symlink_path(parent) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "refusing to write manifest inside symlink directory",
+        ));
+    }
+    std::fs::create_dir_all(parent)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    let tmp = parent.join(format!(
+        ".pack-manifest-{}-{}.part",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let write_res: Result<(), std::io::Error> = (|| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        if path.exists() && is_symlink_path(path) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "symlink target",
+            ));
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            err,
+        ));
+    }
+    Ok(())
+}
+
+fn remove_voice_pack_dir_in(dir: &Path) -> Result<(), String> {
+    let pack_root = voice_packs_root(dir);
+    if is_symlink_path(&pack_root) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_REMOVE_FAILED",
+            "refusing to traverse symlink voice pack root",
+        ));
+    }
+    let sherpa_dir = pack_root.join("sherpa-onnx");
+    if is_symlink_path(&sherpa_dir) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_REMOVE_FAILED",
+            "refusing to remove symlink voice pack directory",
+        ));
+    }
+    if sherpa_dir.exists() {
+        std::fs::remove_dir_all(&sherpa_dir)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_REMOVE_FAILED", e))?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1797,9 +1883,9 @@ pub async fn ordis_voice_pack_download(
                     "bytes": written,
                     "installedAtMs": chrono::Utc::now().timestamp_millis(),
                 });
-                let _ = std::fs::write(
-                    pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
-                    serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
+                let _ = write_manifest_atomically(
+                    &pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
+                    &serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
                 );
                 return Ok(());
             }
@@ -1902,10 +1988,10 @@ pub async fn ordis_voice_pack_download(
                 "sttInstalled": is_sherpa_stt_model_ready(&sherpa_dir),
                 "installedAtMs": chrono::Utc::now().timestamp_millis(),
             });
-            let _ = std::fs::write(
-                pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
-                serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
-            );
+            write_manifest_atomically(
+                &pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
+                &serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
+            )?;
             Ok(())
         })();
 
@@ -1939,30 +2025,43 @@ pub async fn ordis_voice_pack_download(
 }
 
 #[tauri::command]
-pub fn ordis_voice_pack_remove(app: tauri::AppHandle) -> Result<VoicePackStatus, String> {
-    if VOICE_PACK_DOWNLOADING.load(Ordering::Acquire) {
+pub async fn ordis_voice_pack_remove(app: tauri::AppHandle) -> Result<VoicePackStatus, String> {
+    if VOICE_PACK_DOWNLOADING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return Err(crate::i18n_error::code("ORDIS_VOICE_PACK_BUSY"));
     }
+    struct RemoveLockGuard;
+    impl Drop for RemoveLockGuard {
+        fn drop(&mut self) {
+            VOICE_PACK_DOWNLOADING.store(false, Ordering::Release);
+        }
+    }
+    let lock_guard = RemoveLockGuard;
+
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
-    let pack_root = voice_packs_root(&dir);
-    let sherpa_dir = pack_root.join("sherpa-onnx");
-    if sherpa_dir.exists() {
-        let _ = std::fs::remove_dir_all(&sherpa_dir);
-    }
-    *voice_pack_error_slot()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = None;
-    VOICE_PACK_PROGRESS.store(0, Ordering::Release);
-    let exe = std::env::current_exe().ok();
     let res_dir = app.path().resource_dir().ok();
-    Ok(inspect_voice_pack_status_in_dir(
-        &dir,
-        exe.as_deref(),
-        res_dir.as_deref(),
-    ))
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock_guard;
+        remove_voice_pack_dir_in(&dir)?;
+        *voice_pack_error_slot()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+        let exe = std::env::current_exe().ok();
+        Ok(inspect_voice_pack_status_in_dir(
+            &dir,
+            exe.as_deref(),
+            res_dir.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_REMOVE_FAILED", e.to_string()))?
 }
 
 /// Convert frontend playback speed (`0.5..=2.0`, default `1.0`) to SAPI integer rate (`-10..=10`).
@@ -3178,5 +3277,20 @@ test.wav
         assert!(status.tts_installed);
         assert!(status.stt_installed);
         assert!(status.total_bytes >= 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn write_manifest_atomically_and_remove_voice_pack_work_cleanly() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tl-sherpa-manifest-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _guard = TempPathGuard(temp_dir.clone());
+        let manifest_path = voice_packs_root(&temp_dir).join(SHERPA_PACK_MANIFEST_REL_PATH);
+        write_manifest_atomically(&manifest_path, br#"{"packVersion":2}"#).unwrap();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), br#"{"packVersion":2}"#);
+        remove_voice_pack_dir_in(&temp_dir).unwrap();
+        assert!(!voice_packs_root(&temp_dir).join("sherpa-onnx").exists());
     }
 }

@@ -187,7 +187,7 @@ export default function ThemePreviewStage({
               <div className="themePreviewItem">
                 <img src="/reference/ui/prime.png" alt="" />
                 <div>
-                  <strong>{activeTab === 'relic' ? 'Neo G8 Radiant' : 'Gauss Prime Set'}</strong>
+                  <strong>{activeTab === 'relic' ? L('中纪 G8 光辉', 'Neo G8 Radiant') : L('高斯 Prime 套装', 'Gauss Prime Set')}</strong>
                   <small>
                     {activeTab === 'foundry'
                       ? L('铸造厂 · 部件齐备', 'Foundry · Ready to craft')

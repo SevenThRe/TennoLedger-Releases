@@ -476,10 +476,29 @@ fn current_tool_count(include_synced: bool) -> usize {
     merged_exposed_tools(include_synced).len()
 }
 
+fn register_pending_frontend_call(
+    req_id: String,
+    tx: mpsc::Sender<(String, bool)>,
+    shutdown_flag: &AtomicBool,
+) -> Result<(), String> {
+    let mut pending = pending_frontend_calls()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if shutdown_flag.load(Ordering::Acquire) {
+        return Err("Local MCP server stopped".into());
+    }
+    if pending.len() >= MAX_PENDING_FRONTEND_CALLS {
+        return Err("Too many concurrent MCP frontend tool calls".into());
+    }
+    pending.insert(req_id, tx);
+    Ok(())
+}
+
 fn execute_synced_frontend_tool(
     backend: &McpBackend,
     tool_name: &str,
     args: &serde_json::Value,
+    shutdown_flag: &AtomicBool,
 ) -> Option<Result<(String, bool), String>> {
     if !backend.supports_frontend_bridge() || !is_synced_readonly_tool(tool_name) {
         return None;
@@ -489,14 +508,8 @@ fn execute_synced_frontend_tool(
             let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
             let req_id = format!("mcp-fe-{}-{}", std::process::id(), seq);
             let (tx, rx) = mpsc::channel::<(String, bool)>();
-            {
-                let mut pending = pending_frontend_calls()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if pending.len() >= MAX_PENDING_FRONTEND_CALLS {
-                    return Some(Err("Too many concurrent MCP frontend tool calls".into()));
-                }
-                pending.insert(req_id.clone(), tx);
+            if let Err(err) = register_pending_frontend_call(req_id.clone(), tx, shutdown_flag) {
+                return Some(Err(err));
             }
             struct PendingCallGuard(String);
             impl Drop for PendingCallGuard {
@@ -686,7 +699,17 @@ fn jsonrpc_error(id: serde_json::Value, code: i64, message: &str) -> serde_json:
     })
 }
 
+#[cfg(test)]
 fn handle_jsonrpc_body(backend: &McpBackend, body: &[u8]) -> serde_json::Value {
+    let never_shutdown = AtomicBool::new(false);
+    handle_jsonrpc_body_with_shutdown(backend, body, &never_shutdown)
+}
+
+fn handle_jsonrpc_body_with_shutdown(
+    backend: &McpBackend,
+    body: &[u8],
+    shutdown_flag: &AtomicBool,
+) -> serde_json::Value {
     let parsed: serde_json::Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return jsonrpc_error(serde_json::Value::Null, -32700, "Parse error"),
@@ -758,7 +781,7 @@ fn handle_jsonrpc_body(backend: &McpBackend, body: &[u8]) -> serde_json::Value {
                         "isError": true
                     }),
                 ),
-                None => match execute_synced_frontend_tool(backend, tool_name, &arguments) {
+                None => match execute_synced_frontend_tool(backend, tool_name, &arguments, shutdown_flag) {
                     Some(Ok((content_text, is_error))) => jsonrpc_ok(
                         id,
                         serde_json::json!({
@@ -1223,7 +1246,7 @@ fn handle_http_connection_with_timeout(
         return;
     }
 
-    let response_json = handle_jsonrpc_body(backend, &body);
+    let response_json = handle_jsonrpc_body_with_shutdown(backend, &body, &shutdown_flag);
     let response_bytes = serde_json::to_vec(&response_json)
         .unwrap_or_else(|_| br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal error"}}"#.to_vec());
     write_http_response(&mut stream, "200 OK", &[], &response_bytes);
@@ -2211,12 +2234,53 @@ async fn send_mcp_jsonrpc(
         .map_err(McpRpcError::into_message)
 }
 
+async fn send_mcp_notification(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    bearer_key: Option<&str>,
+    session_id: Option<&str>,
+    method: &str,
+) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": method,
+    });
+    let mut req = client
+        .post(url.clone())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .json(&payload);
+    if let Some(key) = bearer_key {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
+    }
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+    let response = req.send().await.map_err(|e| {
+        crate::i18n_error::with_detail(
+            "MCP_CLIENT_REQUEST_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(crate::i18n_error::with_detail(
+            "MCP_CLIENT_REQUEST_FAILED",
+            format!("HTTP {}", status.as_u16()),
+        ));
+    }
+    Ok(())
+}
+
 async fn initialize_mcp_session(
     client: &reqwest::Client,
     url: &reqwest::Url,
     bearer_key: Option<&str>,
 ) -> Result<(serde_json::Value, Option<String>), String> {
-    send_mcp_jsonrpc(
+    let (init_result, session_id) = send_mcp_jsonrpc(
         client,
         url,
         bearer_key,
@@ -2232,7 +2296,16 @@ async fn initialize_mcp_session(
             }
         }),
     )
-    .await
+    .await?;
+    send_mcp_notification(
+        client,
+        url,
+        bearer_key,
+        session_id.as_deref(),
+        "notifications/initialized",
+    )
+    .await?;
+    Ok((init_result, session_id))
 }
 
 async fn discover_tools_with_pool(
@@ -2752,6 +2825,11 @@ mod tests {
                                 "serverInfo": { "name": "mock" }
                             }),
                         ),
+                        "notifications/initialized" => (
+                            "202 Accepted",
+                            Vec::new(),
+                            serde_json::json!({}),
+                        ),
                         "tools/call" if session.as_deref() == Some("sess-42") => (
                             "200 OK",
                             Vec::new(),
@@ -2773,7 +2851,7 @@ mod tests {
 
     #[test]
     fn call_tool_initializes_and_forwards_session_id() {
-        let (url, server) = spawn_session_mock_server(2);
+        let (url, server) = spawn_session_mock_server(3);
         let result = tauri::async_runtime::block_on(async {
             let client = build_loopback_test_client();
             call_tool_with_client(&client, &url, "remote_tool", serde_json::json!({}), None).await
@@ -2785,6 +2863,7 @@ mod tests {
             server.join().unwrap(),
             vec![
                 ("initialize".to_string(), None),
+                ("notifications/initialized".to_string(), Some("sess-42".to_string())),
                 ("tools/call".to_string(), Some("sess-42".to_string())),
             ]
         );
@@ -3386,7 +3465,7 @@ mod tests {
             let mut seen = Vec::new();
             let mut init_count = 0usize;
             let mut call_count = 0usize;
-            for _ in 0..9 {
+            for _ in 0..12 {
                 let (mut stream, _) = listener.accept().expect("mock accept failed");
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let _ = read_bounded_line(&mut reader, 4096);
@@ -3420,6 +3499,11 @@ mod tests {
                             }),
                         )
                     }
+                    "notifications/initialized" => (
+                        "202 Accepted",
+                        None,
+                        serde_json::json!({}),
+                    ),
                     "tools/call" => {
                         call_count += 1;
                         match (call_count, session.as_deref()) {
@@ -3494,13 +3578,16 @@ mod tests {
             seen,
             vec![
                 ("initialize".into(), None),
+                ("notifications/initialized".into(), Some("sess-1".into())),
                 ("tools/call".into(), Some("sess-1".into())),
                 ("tools/call".into(), Some("sess-1".into())),
                 ("tools/call".into(), Some("sess-1".into())),
                 ("initialize".into(), None),
+                ("notifications/initialized".into(), Some("sess-2".into())),
                 ("tools/call".into(), Some("sess-2".into())),
                 ("tools/call".into(), Some("sess-2".into())),
                 ("initialize".into(), None),
+                ("notifications/initialized".into(), Some("sess-3".into())),
                 ("tools/call".into(), Some("sess-3".into())),
             ]
         );
@@ -3523,7 +3610,7 @@ mod tests {
             assert!(resolved.iter().all(|a| a.ip().is_loopback()));
         }
 
-        let (url, server) = spawn_session_mock_server(2);
+        let (url, server) = spawn_session_mock_server(3);
         let pool = McpClientPool::new();
         let res = rt
             .block_on(async {
@@ -3629,7 +3716,7 @@ mod tests {
         let client = build_mcp_http_client_from_plan(&plan).expect("proxy client build failed");
 
         // Loopback 127.0.0.1 and localhost connect directly without hitting the proxy.
-        let (loopback_url, loopback_server) = spawn_session_mock_server(4);
+        let (loopback_url, loopback_server) = spawn_session_mock_server(6);
         let localhost_url = loopback_url.replace("127.0.0.1", "localhost");
         let pool = McpClientPool::new();
         rt.block_on(async {
@@ -3824,5 +3911,92 @@ mod tests {
         .collect();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].ip().to_string(), "198.18.0.42");
+    }
+
+    #[test]
+    fn mcp_client_sends_notifications_initialized_before_tools_list() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind failed");
+        let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let mut initialized_notified = false;
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept failed");
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let _ = read_bounded_line(&mut reader, 4096);
+                let mut len = 0usize;
+                while let Ok(Some(line)) = read_bounded_line(&mut reader, 4096) {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).unwrap();
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let method = req["method"].as_str().unwrap_or("");
+                match method {
+                    "initialize" => {
+                        let payload = serde_json::to_vec(&jsonrpc_ok(
+                            req["id"].clone(),
+                            serde_json::json!({
+                                "protocolVersion": MCP_PROTOCOL_VERSION,
+                                "serverInfo": { "name": "strict-mcp" }
+                            }),
+                        ))
+                        .unwrap();
+                        write_http_response(
+                            &mut stream,
+                            "200 OK",
+                            &[("Mcp-Session-Id", "strict-1")],
+                            &payload,
+                        );
+                    }
+                    "notifications/initialized" => {
+                        assert!(req.get("id").is_none());
+                        initialized_notified = true;
+                        write_http_response(&mut stream, "202 Accepted", &[], b"");
+                    }
+                    "tools/list" => {
+                        let resp = if initialized_notified {
+                            jsonrpc_ok(req["id"].clone(), serde_json::json!({ "tools": [] }))
+                        } else {
+                            jsonrpc_error(
+                                req["id"].clone(),
+                                -32600,
+                                "Received request before initialization was complete",
+                            )
+                        };
+                        let payload = serde_json::to_vec(&resp).unwrap();
+                        write_http_response(&mut stream, "200 OK", &[], &payload);
+                    }
+                    _ => write_http_response(&mut stream, "400 Bad Request", &[], b"{}"),
+                }
+            }
+            initialized_notified
+        });
+
+        let pool = McpClientPool::new();
+        let client = build_loopback_test_client();
+        let res = tauri::async_runtime::block_on(discover_tools_with_pool(&pool, &client, &url, None))
+            .expect("strict MCP discover_tools must succeed after notifications/initialized");
+        assert_eq!(res["serverName"], "strict-mcp");
+        assert!(server.join().unwrap());
+    }
+
+    #[test]
+    fn register_pending_frontend_call_rejects_immediately_after_shutdown() {
+        let shutdown = AtomicBool::new(true);
+        let (tx, _rx) = mpsc::channel();
+        let err = register_pending_frontend_call("mcp-fe-test-shutdown".into(), tx, &shutdown)
+            .unwrap_err();
+        assert_eq!(err, "Local MCP server stopped");
+        assert!(!pending_frontend_calls()
+            .lock()
+            .unwrap()
+            .contains_key("mcp-fe-test-shutdown"));
     }
 }

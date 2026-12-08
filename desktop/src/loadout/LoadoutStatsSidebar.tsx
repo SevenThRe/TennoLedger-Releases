@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { describeShard, shardColors } from '../archonModel.ts';
 import type { CritTierLabel } from '../assistant/combatMathModel.ts';
 import {
@@ -8,6 +8,12 @@ import {
 } from '../assistant/loadoutBuilderModel.ts';
 import type { ResolvedBuildLoadout } from '../assistant/loadoutModel.ts';
 import { MotionNumber } from '../MotionProvider.tsx';
+import {
+  shardEffectDefinitions,
+  shardEffectDescription,
+  shardEffectName,
+} from '../shardEffects.ts';
+import { fetchJsonCached } from '../staticDataCache.ts';
 
 export interface LoadoutStatsSidebarProps {
   resolved: ResolvedBuildLoadout;
@@ -107,6 +113,22 @@ export default function LoadoutStatsSidebar({
       ? resolved.equipment.name
       : '';
 
+  const [shardEffects, setShardEffects] = useState<Readonly<Record<string, string>>>({});
+  const hasShardSlots = (resolved.archonShardFrame?.slots?.length ?? 0) > 0;
+
+  useEffect(() => {
+    if (!hasShardSlots) return;
+    let active = true;
+    void fetchJsonCached<{ effects?: Record<string, string> }>('/shard-effects.json')
+      .then(data => {
+        if (active && data?.effects) setShardEffects(data.effects);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hasShardSlots]);
+
   const installedShards = useMemo(() => {
     const slots = resolved.archonShardFrame?.slots ?? [];
     return slots
@@ -115,16 +137,26 @@ export default function LoadoutStatsSidebar({
         if (!desc.installed) return null;
         const meta = shardColors.find(c => c.key === desc.color);
         const colorKey = desc.color ?? '';
+        const baseEffectId = desc.effectId
+          ? desc.effectId.replace(/^.*\/ArchonCrystalUpgrade/, '').replace(/Mythic$/, '')
+          : '';
+        const definition = baseEffectId
+          ? shardEffectDefinitions.find(d => d.id === baseEffectId)
+          : undefined;
+        const localizedEffect = desc.effectId
+          ? shardEffectDescription(desc.effectId, shardEffects[desc.effectId], en) ??
+            (definition ? shardEffectName(definition, en) : '')
+          : '';
         return {
           idx,
           tau: desc.tau,
           colorHex: SHARD_COLOR_HEX[colorKey] ?? '#c084fc',
           label: en ? (meta?.name || colorKey) : (meta?.zh || colorKey),
-          effect: desc.effectId ? desc.effectId.split('/').at(-1) ?? '' : '',
+          effect: localizedEffect,
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [resolved.archonShardFrame, en]);
+  }, [resolved.archonShardFrame, shardEffects, en]);
 
   const groupedRows = useMemo(() => {
     const order: LoadoutStatRow['section'][] = [

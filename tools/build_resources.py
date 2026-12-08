@@ -49,8 +49,8 @@ def main():
     paths.difference_update(ROOT / name for name in OBSOLETE_RESOURCES)
     if any(not p.is_file() for p in paths): raise SystemExit('Required build resource missing')
     # Only software data/images/fonts and the pinned notification dependency belong here.
-    forbidden = {'.sqlite3', '.db', '.key', '.pdb', '.exe', '.log', '.har', '.pcap', '.xml'}
-    if any(p.suffix.lower() in forbidden or p.suffix.lower() not in {'.png','.webp','.json','.svg','.woff2','.jpg','.txt','.gif','.ico','.dll','.md'} for p in paths): raise SystemExit('Unexpected private/generated resource type')
+    forbidden = {'.sqlite3', '.db', '.key', '.pdb', '.exe', '.log', '.har', '.pcap', '.xml', '.tmp'}
+    if any(p.suffix.lower() in forbidden or p.suffix.lower() not in {'.png','.webp','.json','.svg','.woff2','.jpg','.jpeg','.txt','.gif','.ico','.dll','.md'} for p in paths): raise SystemExit('Unexpected private/generated resource type')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(paths):

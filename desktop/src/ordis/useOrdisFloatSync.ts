@@ -317,6 +317,7 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
           if (disposed) return;
           perchedWindowRef.current = null;
           setIsPerchedOnWindow(false);
+          void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
           void invoke<OrdisWindowGeometryPayload>('ordis_float_geometry')
             .then(geo => {
               if (disposed) return;

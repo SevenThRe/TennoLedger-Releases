@@ -54,6 +54,26 @@ export default function AppActionProposalCard({
   );
 
   useEffect(() => {
+    setSelectedIds(Object.fromEntries(card.plan.operations.map(op => [op.opId, true])));
+    setPhase(card.executionPhase ?? 'idle');
+    setReceipts(card.executionReceipts ?? {});
+    setVerifiedPreviews({});
+    setExecuting(false);
+  }, [card.id]);
+
+  useEffect(() => {
+    if (card.executionPhase) {
+      setPhase(card.executionPhase);
+    }
+  }, [card.executionPhase]);
+
+  useEffect(() => {
+    if (card.executionReceipts && Object.keys(card.executionReceipts).length > 0) {
+      setReceipts(prev => ({ ...prev, ...card.executionReceipts }));
+    }
+  }, [card.executionReceipts]);
+
+  useEffect(() => {
     let alive = true;
     const targetOps = plan.operations.filter(
       op =>
@@ -88,15 +108,20 @@ export default function AppActionProposalCard({
     };
   }, [plan.operations, plan.accountScope, accountScope]);
 
+  const effectivePhase = card.executionPhase ?? phase;
+  const effectiveReceipts =
+    card.executionReceipts && Object.keys(card.executionReceipts).length > 0
+      ? { ...receipts, ...card.executionReceipts }
+      : receipts;
   const selectedOps = plan.operations.filter(op => selectedIds[op.opId]);
-  const locked = phase !== 'idle' || executing;
+  const locked = effectivePhase !== 'idle' || executing;
 
   const handleConfirm = async () => {
     if (locked || selectedOps.length === 0) return;
     setExecuting(true);
     const effectiveScope = plan.accountScope ?? accountScope;
     const capHooks = createAppCapabilitiesHooks({ accountScope: effectiveScope });
-    const nextReceipts: Record<string, AppActionExecutionReceipt> = { ...receipts };
+    const nextReceipts: Record<string, AppActionExecutionReceipt> = { ...effectiveReceipts };
     for (const op of selectedOps) {
       try {
         const res = await capHooks.executeAppProposalOp!(op);
@@ -133,7 +158,7 @@ export default function AppActionProposalCard({
   };
 
   const buildFollowUpPrompt = () => {
-    if (phase === 'cancelled') {
+    if (effectivePhase === 'cancelled') {
       return L(
         `我取消了操作方案「${plan.title}」（共 ${plan.operations.length} 项），请结合当前状态给出替代建议或下一步安排。`,
         `I cancelled the action proposal "${plan.title}" (${plan.operations.length} op(s)). Please suggest an alternative or next step.`,
@@ -143,7 +168,7 @@ export default function AppActionProposalCard({
     let failedCount = 0;
     const notes: string[] = [];
     for (const op of plan.operations) {
-      const r = receipts[op.opId];
+      const r = effectiveReceipts[op.opId];
       if (!r) continue;
       if (r.status === 'succeeded') {
         succeededCount += 1;
@@ -172,9 +197,9 @@ export default function AppActionProposalCard({
             <strong>{plan.title}</strong>
           </div>
           <span className="cmdPillMicro is-gold">
-            {phase === 'completed'
+            {effectivePhase === 'completed'
               ? L('已执行', 'Completed')
-              : phase === 'cancelled'
+              : effectivePhase === 'cancelled'
                 ? L('已取消', 'Cancelled')
                 : L('需确认执行', 'Confirm Required')}
           </span>
@@ -183,7 +208,7 @@ export default function AppActionProposalCard({
 
         <div className="cmdMarketPlanList">
           {plan.operations.map(op => {
-            const receipt = receipts[op.opId];
+            const receipt = effectiveReceipts[op.opId];
             const verifiedTargetId = resolveProposalTargetId(op);
             const showAntiSpoofTarget =
               Boolean(verifiedTargetId) &&
@@ -266,7 +291,7 @@ export default function AppActionProposalCard({
           })}
         </div>
 
-        {phase === 'idle' && (
+        {effectivePhase === 'idle' && (
           <div className="cmdBentoActions">
             <button
               type="button"
@@ -291,7 +316,7 @@ export default function AppActionProposalCard({
             </button>
           </div>
         )}
-        {(phase === 'completed' || phase === 'cancelled') && onAskFollowUp && (
+        {(effectivePhase === 'completed' || effectivePhase === 'cancelled') && onAskFollowUp && (
           <div className="cmdBentoActions">
             <button
               type="button"

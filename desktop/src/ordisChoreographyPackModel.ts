@@ -66,8 +66,8 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
     titleEn: 'Orokin Salutation',
     description: '优雅歪头致意 + 眨眼 + 轻微低头鞠躬，适合打招呼或感谢指挥官',
     descriptionEn: 'Graceful head tilt, blink, and gentle bow for greeting or thanking the Operator',
-    triggers: ['鞠躬', '行礼', '致敬', 'salute', 'bow'],
-    triggersEn: ['salute', 'bow'],
+    triggers: ['鞠躬', '行礼', '致敬', 'salute', 'take a bow', 'orokin bow'],
+    triggersEn: ['salute', 'take a bow', 'orokin bow'],
     caption: '指挥官，奥迪斯随时听候调遣！',
     captionEn: 'Operator, Ordis stands ready at your command!',
     steps: [
@@ -531,6 +531,24 @@ export function compileChoreographyClipToCue(
   };
 }
 
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesChoreographyPhrase(lowerText: string, rawPhrase: string | undefined): boolean {
+  if (!rawPhrase) return false;
+  const phrase = rawPhrase.trim().toLowerCase();
+  if (phrase.length < 2) return false;
+  const startsAscii = /^[a-z0-9]/.test(phrase);
+  const endsAscii = /[a-z0-9]$/.test(phrase);
+  if (startsAscii || endsAscii) {
+    const prefix = startsAscii ? '(?:^|[^a-z0-9])' : '';
+    const suffix = endsAscii ? '(?:$|[^a-z0-9])' : '';
+    return new RegExp(`${prefix}${escapeRegexLiteral(phrase)}${suffix}`).test(lowerText);
+  }
+  return lowerText.includes(phrase);
+}
+
 /**
  * Matches a user message against saved custom/built-in choreography clips by trigger phrase,
  * exact clip name, or `#clip-id` / `/play <id>` syntax.
@@ -543,8 +561,8 @@ export function matchChoreographyClipByText(
   const trimmed = userText.trim();
   const lower = trimmed.toLowerCase();
 
-  // Direct slash/hash invocation: `/play orokin-bow` or `#orokin-bow`
-  const direct = lower.match(/^(?:\/play|\/act|#)\s*([a-z0-9\u4e00-\u9fa5_-]+)$/i);
+  // Direct slash/hash invocation: `/play orokin-bow` or `#orokin-bow` (with optional trailing text)
+  const direct = lower.match(/^(?:\/play|\/act|#)\s*([a-z0-9\u4e00-\u9fa5_-]+)(?:$|\s)/i);
   if (direct && direct[1]) {
     const idTarget = direct[1].toLowerCase();
     const hit = clips.find(c => c.id.toLowerCase() === idTarget);
@@ -552,14 +570,14 @@ export function matchChoreographyClipByText(
   }
 
   for (const clip of clips) {
-    if (clip.name && lower.includes(clip.name.toLowerCase())) {
+    if (matchesChoreographyPhrase(lower, clip.name)) {
       return clip;
     }
-    if (clip.titleEn && lower.includes(clip.titleEn.toLowerCase())) {
+    if (matchesChoreographyPhrase(lower, clip.titleEn)) {
       return clip;
     }
     for (const trig of [...clip.triggers, ...(clip.triggersEn ?? [])]) {
-      if (trig.length >= 2 && lower.includes(trig.toLowerCase())) {
+      if (matchesChoreographyPhrase(lower, trig)) {
         return clip;
       }
     }

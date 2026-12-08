@@ -10,6 +10,7 @@ import {
   ASSISTANT_SAVED_KEY_SENTINEL,
   buildProfileKeySentinel,
   isLoopbackBaseUrl,
+  validateAssistantBaseUrl,
   type AssistantConfig,
 } from '../assistantConfigModel.ts';
 import type {
@@ -1316,7 +1317,11 @@ export async function fetchRemoteEmbedding(params: {
 
   const baseUrl = params.config.baseUrl.trim().replace(/\/+$/, '');
   if (!baseUrl) return null;
-  if (params.config.protocol === 'anthropic') return null;
+  if (params.config.protocol === 'anthropic' || params.config.protocol === 'google') return null;
+  const urlValidation = validateAssistantBaseUrl(baseUrl, {
+    allowPrivateNetwork: Boolean(params.config.allowPrivateNetwork),
+  });
+  if (!urlValidation.ok) return null;
   if (
     /(?:^|\/\/|\.)deepseek\.com(?:\/|$)/i.test(baseUrl) ||
     (params.config.presetId === 'deepseek' && !params.config.embeddingModelId?.trim())
@@ -1341,7 +1346,11 @@ export async function fetchRemoteEmbedding(params: {
     return null;
   }
 
-  const url = `${baseUrl}/embeddings`;
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+      ? Math.min(30_000, Math.max(500, Math.floor(params.timeoutMs)))
+      : 6000;
+  const url = `${urlValidation.normalizedUrl}/embeddings`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}),
@@ -1358,7 +1367,7 @@ export async function fetchRemoteEmbedding(params: {
           method: 'POST',
           headers,
           body,
-          timeoutMs: params.timeoutMs ?? 6000,
+          timeoutMs,
           proxyMode: params.config.proxyMode ?? 'auto',
           proxyUrl:
             params.config.proxyMode === 'custom' && params.config.proxyUrl?.trim()
@@ -1370,13 +1379,20 @@ export async function fetchRemoteEmbedding(params: {
       status = resp.status;
       responseText = resp.body;
     } else if (typeof fetch === 'function') {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers,
-        body,
-      });
-      status = resp.status;
-      responseText = await resp.text();
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers,
+          body,
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        status = resp.status;
+        responseText = await resp.text();
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
     } else {
       return null;
     }

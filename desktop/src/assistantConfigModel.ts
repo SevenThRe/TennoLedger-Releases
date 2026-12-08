@@ -965,7 +965,18 @@ function sanitizeProxyMode(raw: unknown): AssistantProxyMode | undefined {
 function sanitizeProxyUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().slice(0, 512);
-  return trimmed || undefined;
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      return undefined;
+    }
+  } catch {
+    if (/\/\/[^/@\s]+:[^/@\s]*@/.test(trimmed) || /\/\/[^/@\s]+@/.test(trimmed)) {
+      return undefined;
+    }
+  }
+  return trimmed;
 }
 
 function sanitizeNetworkPreferenceFields(
@@ -1676,7 +1687,12 @@ export function buildCustomRelaySwitchPatch(
 
 export function validateAssistantProxyUrl(raw: string):
   | { ok: true; normalizedUrl: string }
-  | { ok: false; code: 'empty' | 'invalid_url' | 'unsupported_scheme'; messageZh: string; messageEn: string } {
+  | {
+      ok: false;
+      code: 'empty' | 'invalid_url' | 'unsupported_scheme' | 'embedded_credentials';
+      messageZh: string;
+      messageEn: string;
+    } {
   const trimmed = raw.trim();
   if (!trimmed) {
     return {
@@ -1712,6 +1728,14 @@ export function validateAssistantProxyUrl(raw: string):
       code: 'unsupported_scheme',
       messageZh: '代理地址仅支持 http://、https://、socks5:// 或 socks5h://',
       messageEn: 'Proxy URL must use http://, https://, socks5://, or socks5h://',
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      code: 'embedded_credentials',
+      messageZh: '代理地址不能内嵌用户名或密码',
+      messageEn: 'Proxy URL must not contain embedded credentials',
     };
   }
   if (!parsed.hostname) {

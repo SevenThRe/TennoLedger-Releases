@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useReducer,useRef,useState} from 'react';
 import {AnimatePresence,m} from 'motion/react';
 import './farmRoutes.css';
 import {fetchJsonCached} from './staticDataCache';
@@ -115,6 +115,58 @@ const FILTER_TABS: readonly { id: WorkflowTargetFilter; zh: string; en: string; 
 
 const MAX_HISTORY = 40;
 
+type StarChartHistory = {
+  present: SavedStarChartState;
+  past: SavedStarChartState[];
+  future: SavedStarChartState[];
+};
+
+type StarChartHistoryAction =
+  | { type: 'reset'; state: SavedStarChartState }
+  | { type: 'replace'; updater: (prev: SavedStarChartState) => SavedStarChartState }
+  | { type: 'commit'; updater: (prev: SavedStarChartState) => SavedStarChartState }
+  | { type: 'undo' }
+  | { type: 'redo' };
+
+function starChartHistoryReducer(
+  history: StarChartHistory,
+  action: StarChartHistoryAction,
+): StarChartHistory {
+  if (action.type === 'reset') {
+    return { present: action.state, past: [], future: [] };
+  }
+  if (action.type === 'replace') {
+    const next = action.updater(history.present);
+    if (next === history.present) return history;
+    return { ...history, present: next };
+  }
+  if (action.type === 'commit') {
+    const next = action.updater(history.present);
+    if (next === history.present) return history;
+    return {
+      present: next,
+      past: [...history.past.slice(-(MAX_HISTORY - 1)), history.present],
+      future: [],
+    };
+  }
+  if (action.type === 'undo') {
+    if (history.past.length === 0) return history;
+    const previous = history.past[history.past.length - 1];
+    return {
+      present: { ...previous, viewMode: history.present.viewMode },
+      past: history.past.slice(0, -1),
+      future: [history.present, ...history.future.slice(0, MAX_HISTORY - 1)],
+    };
+  }
+  if (history.future.length === 0) return history;
+  const next = history.future[0];
+  return {
+    present: { ...next, viewMode: history.present.viewMode },
+    past: [...history.past.slice(-(MAX_HISTORY - 1)), history.present],
+    future: history.future.slice(1),
+  };
+}
+
 function loadSavedState(key: string): SavedStarChartState {
   try {
     const raw = localStorage.getItem(key);
@@ -214,9 +266,12 @@ export default function FarmRoutes({
   const locationName = useDropLocation(en);
   const motion = useMotionTier();
 
-  const [state, setState] = useState<SavedStarChartState>(() => loadSavedState(storageKey));
-  const [past, setPast] = useState<SavedStarChartState[]>([]);
-  const [future, setFuture] = useState<SavedStarChartState[]>([]);
+  const [history, dispatchHistory] = useReducer(
+    starChartHistoryReducer,
+    storageKey,
+    (key): StarChartHistory => ({ present: loadSavedState(key), past: [], future: [] }),
+  );
+  const { present: state, past, future } = history;
 
   const [workflowSidebarOpen, setWorkflowSidebarOpen] = useState(true);
   const [starChartPickerOpen, setStarChartPickerOpen] = useState(false);
@@ -244,7 +299,10 @@ export default function FarmRoutes({
   const [pushingTodo, setPushingTodo] = useState(false);
 
   const setViewMode = useCallback((mode: FarmViewMode) => {
-    setState(prev => (prev.viewMode === mode ? prev : { ...prev, viewMode: mode }));
+    dispatchHistory({
+      type: 'replace',
+      updater: prev => (prev.viewMode === mode ? prev : { ...prev, viewMode: mode }),
+    });
     setHoverPlanet(null);
     setHoverNode(null);
     setRightDrawer(null);
@@ -264,7 +322,10 @@ export default function FarmRoutes({
     (planetKey: string) => {
       const norm = normalizeStarChartPlanetKey(planetKey);
       if (!norm || !STAR_CHART_PLANET_BY_KEY.has(norm)) return;
-      setState(prev => ({ ...prev, viewMode: 'starchart' }));
+      dispatchHistory({
+        type: 'replace',
+        updater: prev => (prev.viewMode === 'starchart' ? prev : { ...prev, viewMode: 'starchart' }),
+      });
       setStarChartPickerOpen(false);
       setRightDrawer(null);
       setHoverPlanet(null);
@@ -313,9 +374,7 @@ export default function FarmRoutes({
   );
 
   useEffect(() => {
-    setState(loadSavedState(storageKey));
-    setPast([]);
-    setFuture([]);
+    dispatchHistory({ type: 'reset', state: loadSavedState(storageKey) });
     setFocusedGoalId(null);
     setActivePlanetKey(null);
     setSelectedNodeId(null);
@@ -337,13 +396,7 @@ export default function FarmRoutes({
   }, [state.selectedIds, onSelectedIdsChange]);
 
   const commitState = useCallback((updater: (prev: SavedStarChartState) => SavedStarChartState) => {
-    setState(prev => {
-      const next = updater(prev);
-      if (next === prev) return prev;
-      setPast(h => [...h.slice(-(MAX_HISTORY - 1)), prev]);
-      setFuture([]);
-      return next;
-    });
+    dispatchHistory({ type: 'commit', updater });
   }, []);
 
   useEffect(() => {
@@ -353,11 +406,12 @@ export default function FarmRoutes({
       onConsumeIncomingGoalIds?.();
       return;
     }
-    let addedCount = 0;
+    const existingSet = new Set(state.selectedIds);
+    const addedCount = uniqueIncoming.filter(id => !existingSet.has(id)).length;
     commitState(prev => {
       const existing = new Set(prev.selectedIds);
       const toAdd = uniqueIncoming.filter(id => !existing.has(id));
-      addedCount = toAdd.length;
+      if (!toAdd.length && prev.initialized) return prev;
       const merged = [...toAdd, ...prev.selectedIds];
       return {
         ...prev,
@@ -387,30 +441,14 @@ export default function FarmRoutes({
           : '已在刷取路线中定位该目标',
     );
     onConsumeIncomingGoalIds?.();
-  }, [incomingGoalIds, onConsumeIncomingGoalIds, commitState, catalog, en]);
+  }, [incomingGoalIds, onConsumeIncomingGoalIds, commitState, catalog, en, state.selectedIds]);
 
   const undo = useCallback(() => {
-    setPast(h => {
-      if (h.length === 0) return h;
-      const previous = h[h.length - 1];
-      setState(curr => {
-        setFuture(f => [curr, ...f.slice(0, MAX_HISTORY - 1)]);
-        return { ...previous, viewMode: curr.viewMode };
-      });
-      return h.slice(0, -1);
-    });
+    dispatchHistory({ type: 'undo' });
   }, []);
 
   const redo = useCallback(() => {
-    setFuture(f => {
-      if (f.length === 0) return f;
-      const next = f[0];
-      setState(curr => {
-        setPast(h => [...h.slice(-(MAX_HISTORY - 1)), curr]);
-        return { ...next, viewMode: curr.viewMode };
-      });
-      return f.slice(1);
-    });
+    dispatchHistory({ type: 'redo' });
   }, []);
 
   useEffect(() => {
@@ -502,8 +540,9 @@ export default function FarmRoutes({
         mods: catalog,
         relics: extra.relics,
         snapshot,
+        translateLocation: locationName,
       }),
-    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot],
+    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot, locationName],
   );
 
   const workflowCatalog = useMemo(
@@ -523,11 +562,13 @@ export default function FarmRoutes({
     const favIds = suggestAutoGoalIds(workflowCatalog, 'favorites', 8);
     const initialIds = favIds.length > 0 ? favIds : suggestAutoGoalIds(workflowCatalog, 'normal-frames', 3);
     if (initialIds.length > 0) {
-      setState(prev =>
-        prev.initialized
-          ? prev
-          : { ...prev, initialized: true, selectedIds: initialIds },
-      );
+      dispatchHistory({
+        type: 'replace',
+        updater: prev =>
+          prev.initialized
+            ? prev
+            : { ...prev, initialized: true, selectedIds: initialIds },
+      });
     }
   }, [loadingExtra, state.initialized, workflowCatalog]);
 
@@ -729,7 +770,30 @@ export default function FarmRoutes({
   };
 
   const applyPreset = (mode: 'favorites' | 'normal-frames' | 'weapons') => {
-    const ids = suggestAutoGoalIds(workflowCatalog, mode, mode === 'favorites' ? 12 : 4);
+    if (mode === 'normal-frames' || mode === 'weapons') {
+      const existing = new Set(state.selectedIds);
+      const ids = suggestAutoGoalIds(
+        workflowCatalog.filter(entry => !existing.has(entry.id)),
+        mode,
+        4,
+      );
+      if (!ids.length) return;
+      setFocusedGoalId(null);
+      setRightDrawer(null);
+      exitPlanet();
+      commitState(prev => {
+        const seen = new Set(prev.selectedIds);
+        const toAdd = ids.filter(id => !seen.has(id));
+        if (!toAdd.length) return prev;
+        return {
+          ...prev,
+          initialized: true,
+          selectedIds: [...prev.selectedIds, ...toAdd],
+        };
+      });
+      return;
+    }
+    const ids = suggestAutoGoalIds(workflowCatalog, mode, 12);
     if (!ids.length) return;
     setFocusedGoalId(null);
     setRightDrawer(null);
@@ -854,7 +918,11 @@ export default function FarmRoutes({
           .map(id => needByItemId.get(id))
           .filter((n): n is WorkflowNeedNode => Boolean(n && !n.checked));
         if (!uncompletedItems.length) continue;
-        const stopName = en ? stop.nameEn : stop.nameZh;
+        const stopName = en
+          ? stop.nameEn
+          : stop.kind === 'activity'
+            ? locationName(stop.nameEn)
+            : stop.nameZh;
         const topNodes = stop.missions
           .slice(0, 2)
           .map(m => (m.isPlanetPool ? L('星球资源', 'Resources') : locationName(m.nodeRaw).split('/').at(-1) || m.nodeRaw))
@@ -1305,7 +1373,7 @@ export default function FarmRoutes({
                       key={goal.id}
                       type="button"
                       className={'scSquadTile' + (focused ? ' is-focused' : '') + (goal.done ? ' is-done' : '')}
-                      title={`${displayName(goal.itemId)} (${goal.done ? L('已齐备', 'Done') : `${L('缺', 'Need')} ${goal.missingNeedIds.length}`})`}
+                      title={`${displayName(goal.itemId)} (${goal.done ? L('已齐备', 'Ready') : goal.waiting ? L('锻造中', 'Crafting') : `${L('缺', 'Need')} ${goal.missingNeedIds.length}`})`}
                       onClick={() => setFocusedGoalId(curr => (curr === goal.itemId ? null : goal.itemId))}
                     >
                       <span className="scSquadThumb">{artFor(goal.itemId)}</span>

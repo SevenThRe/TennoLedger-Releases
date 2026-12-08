@@ -21,6 +21,7 @@ import {
   normalizeChannel,
   normalizeVersion,
   parsePositiveInt,
+  sanitizeCatalogRecords,
   sha256Hex,
   signManifestPayload,
   verifyManifestSignature,
@@ -218,8 +219,9 @@ export function createRefpackServer(options = {}) {
         }
 
         const prev = latestByChannelStmt.get(channel);
-        const prevRecords = prev ? JSON.parse(prev.snapshotJson) : {};
-        const diff = computeCatalogDiff(prevRecords, records);
+        const prevRecords = prev ? sanitizeCatalogRecords(JSON.parse(prev.snapshotJson)) : {};
+        const cleanRecords = sanitizeCatalogRecords(records);
+        const diff = computeCatalogDiff(prevRecords, cleanRecords);
         const publishedAt = new Date(nowFn()).toISOString();
         const deltaJson = JSON.stringify(diff.patch);
         const deltaPath = `/api/v1/delta?channel=${encodeURIComponent(channel)}&from=${encodeURIComponent(prev?.version ?? '')}&to=${encodeURIComponent(version)}`;
@@ -229,7 +231,7 @@ export function createRefpackServer(options = {}) {
           version,
           fromVersion: prev?.version ?? null,
           source,
-          snapshotSha256: sha256Hex(records),
+          snapshotSha256: sha256Hex(cleanRecords),
           deltaSha256: diff.patchSha256,
           deltaByteSize: Buffer.byteLength(deltaJson, 'utf8'),
           counts: diff.counts,
@@ -243,7 +245,7 @@ export function createRefpackServer(options = {}) {
           version,
           prev?.version ?? null,
           manifest.source,
-          JSON.stringify(records),
+          JSON.stringify(cleanRecords),
           deltaJson,
           JSON.stringify(manifest),
           JSON.stringify(signature),

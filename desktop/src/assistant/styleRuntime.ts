@@ -73,6 +73,22 @@ function writeFallbackQuotes(
   }
 }
 
+function hashNormalizedQuote(normalized: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((i + 1) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (
+    (h1 >>> 0).toString(16).padStart(8, '0') +
+    (h2 >>> 0).toString(16).padStart(8, '0')
+  );
+}
+
 function materializeFallbackQuote(
   scope: string | null | undefined,
   input: StyleQuoteUpsertInput,
@@ -80,7 +96,8 @@ function materializeFallbackQuote(
   const now = Date.now();
   const cleanText = sanitizeStyleQuoteText(input.cleanText ?? input.rawText);
   const glitchSpan = input.glitchSpan !== undefined ? input.glitchSpan : extractGlitchSpan(cleanText);
-  const hash = normalizeQuoteForHash(cleanText).slice(0, 32);
+  const norm = normalizeQuoteForHash(cleanText);
+  const hash = hashNormalizedQuote(norm);
   return {
     id: input.id ?? `sq_${hash.slice(0, 12)}`,
     accountScope: input.source === 'seed' ? '__global__' : (scope ?? 'default'),

@@ -444,3 +444,31 @@ test('HTTP server aborts hanging upstream fetch and returns 504', async () => {
     await ctx.close();
   }
 });
+
+test('MemoryTtlCache cleans up temp files on rename failure and supports debounced async persistence', async () => {
+  const { mkdir, readdir } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'ordis-search-tmp-cleanup-'));
+  try {
+    const dirTarget = join(dir, 'occupied-dir');
+    await mkdir(dirTarget, { recursive: true });
+    const failingCache = new MemoryTtlCache(10_000, 4, { persistPath: dirTarget });
+    failingCache.set('k1', [{ url: 'https://overframe.gg/build/1' }], 100);
+    const savedAsync = await failingCache.saveToDiskAsync(100);
+    assert.equal(savedAsync, false);
+    const leftovers = (await readdir(dir)).filter(name => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+
+    const asyncFile = join(dir, 'debounced-cache.json');
+    const debounced = new MemoryTtlCache(10_000, 4, {
+      persistPath: asyncFile,
+      persistDebounceMs: 25,
+    });
+    debounced.set('k2', [{ url: 'https://overframe.gg/build/2' }], 200);
+    const flushed = await debounced.flushAsync(200);
+    assert.equal(flushed, true);
+    const reloaded = new MemoryTtlCache(10_000, 4, { persistPath: asyncFile, now: () => 250 });
+    assert.equal(reloaded.get('k2', 300)?.[0]?.url, 'https://overframe.gg/build/2');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

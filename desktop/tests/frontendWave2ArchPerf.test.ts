@@ -6,7 +6,6 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { JSDOM } from 'jsdom';
 import {
   buildCardActionReceipt,
   mergeActionReceiptIntoMemory,
@@ -30,7 +29,19 @@ import type { AssistantToolActivity } from '../src/assistantClient.ts';
 import { defaultOrdisVoicePrefs } from '../src/ordisVoiceModel.ts';
 
 const require = createRequire(new URL('../package.json', import.meta.url));
+const mountedRequire = createRequire(new URL('./mounted/package.json', import.meta.url));
 const { build: esbuildBuild } = require('esbuild');
+type JsdomCtor = new (html?: string, options?: Record<string, unknown>) => { window: any };
+let JSDOM: JsdomCtor | null = null;
+for (const req of [mountedRequire, require]) {
+  try {
+    const mod = req('jsdom') as { JSDOM?: JsdomCtor };
+    if (typeof mod?.JSDOM === 'function') {
+      JSDOM = mod.JSDOM;
+      break;
+    }
+  } catch {}
+}
 const SRC_DIR = fileURLToPath(new URL('../src/', import.meta.url));
 const PUBLIC_UI_DIR = fileURLToPath(new URL('../public/reference/ui/', import.meta.url));
 
@@ -93,6 +104,9 @@ function setNativeInputValue(win: Window, el: HTMLInputElement | HTMLTextAreaEle
 }
 
 function createDomEnv(url = 'http://localhost/') {
+  if (!JSDOM) {
+    throw new Error('jsdom is unavailable; run npm ci inside desktop/tests/mounted');
+  }
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url,
     pretendToBeVisual: true,
@@ -316,6 +330,7 @@ test('useOrdisChatRuntime batches stream flushes, upserts tool activity, and sta
         runs.length > 0 ? [{ action: 'query_inventory', atMs: 1 }] : [],
     },
     './loadoutRuntime.ts': { listSavedLoadouts: async () => [] },
+    './localDirectModel.ts': { runLocalDirectOrdisTurn: async () => null },
     './memoryModel.ts': {
       containsSensitiveSecret: () => false,
       formatEpisodeTimelineBlock: () => '',
@@ -852,6 +867,7 @@ test('OrdisAiSettings section="perception" mounts with zero unrelated hooks/fetc
                     export const native = true;
                     export const loadLedger = async () => { window.__calls.loadLedger++; return null; };
                     export const openReferenceUrl = async () => {};
+                    export const registerUiLangResolver = () => {};
                   `,
                 };
               case 'assistantClient':
@@ -965,6 +981,7 @@ test('OrdisAiSettings section="perception" mounts with zero unrelated hooks/fetc
                     export const probeExternalMcpServer = async () => ({ ok: true, tools: [] });
                     export const getLocalMcpClientConfigSnippet = () => '{}';
                     export const buildExternalMcpClientConfig = () => '{}';
+                    export const MCP_SERVERS_UPDATED_EVENT = 'ordis-mcp-servers-updated';
                   `,
                 };
               case 'AccountProvider':
@@ -993,9 +1010,15 @@ test('OrdisAiSettings section="perception" mounts with zero unrelated hooks/fetc
                   `,
                 };
               case 'react-i18next':
-                return { loader: 'js', contents: 'export const useTranslation = () => ({ i18n: { language: "en" }, t: k => k });' };
+                return {
+                  loader: 'js',
+                  contents: `
+                    export const useTranslation = () => ({ i18n: { language: "en" }, t: k => k });
+                    export const initReactI18next = { type: "3rdParty", init: () => {} };
+                  `,
+                };
               case 'core':
-                return { loader: 'js', contents: 'export const invoke = async () => null;' };
+                return { loader: 'js', contents: 'export const invoke = async () => null; export const isTauri = () => false;' };
               case 'event':
                 return {
                   loader: 'js',

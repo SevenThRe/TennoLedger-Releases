@@ -55,7 +55,7 @@ def collect_sources(public_dir: Path) -> list[tuple[str, Path, int]]:
 
 
 def _is_pack_up_to_date(output: Path, entries: list[tuple[str, Path, int]]) -> bool:
-    """Fast structural check: skips rebuilding when existing pack matches exact paths & sizes and is newer."""
+    """Verify existing pack matches exact paths, sizes, and payload bytes."""
     if not output.is_file() or output.is_symlink():
         return False
     try:
@@ -89,7 +89,21 @@ def _is_pack_up_to_date(output: Path, entries: list[tuple[str, Path, int]]) -> b
                 if stored_rel != rel or offset != expected_offset or length != size:
                     return False
                 expected_offset += size
-            return pos == index_len and output.stat().st_size == expected_offset
+            if pos != index_len or output.stat().st_size != expected_offset:
+                return False
+            for _, src_path, size in entries:
+                remaining = size
+                with src_path.open("rb") as src_fh:
+                    while remaining > 0:
+                        chunk_size = min(1024 * 1024, remaining)
+                        src_chunk = src_fh.read(chunk_size)
+                        pack_chunk = fh.read(chunk_size)
+                        if len(src_chunk) != chunk_size or src_chunk != pack_chunk:
+                            return False
+                        remaining -= chunk_size
+                    if src_fh.read(1):
+                        return False
+            return True
     except Exception:
         return False
 

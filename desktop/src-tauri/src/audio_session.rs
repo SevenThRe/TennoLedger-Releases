@@ -17,13 +17,21 @@ struct DuckState {
 }
 
 impl DuckState {
-    /// Volume to apply to one Warframe session, or None to leave it alone.
     fn session_target(&mut self, pid: u32, duck: bool, current: f32) -> Option<f32> {
         if duck {
-            let orig = *self.saved.entry(pid).or_insert(current);
+            let safe_current = if current.is_finite() {
+                current.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let orig = *self.saved.entry(pid).or_insert(safe_current);
             Some(compute_ducked_volume(orig))
         } else {
-            self.saved.get(&pid).map(|v| v.clamp(0.0, 1.0))
+            self.saved
+                .get(&pid)
+                .copied()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
         }
     }
 
@@ -32,11 +40,40 @@ impl DuckState {
             if touched {
                 self.ducked = true;
             }
-        } else {
+        } else if touched {
             self.saved.clear();
             self.ducked = false;
         }
     }
+
+    fn clear_after_process_exit(&mut self) {
+        self.saved.clear();
+        self.ducked = false;
+    }
+}
+
+fn is_self_or_descendant(pid: u32, root_pid: u32, parents: &HashMap<u32, u32>) -> bool {
+    if pid == 0 || root_pid == 0 {
+        return false;
+    }
+    let mut cur = pid;
+    let mut visited = HashSet::new();
+    for _ in 0..16 {
+        if cur == root_pid {
+            return true;
+        }
+        if !visited.insert(cur) {
+            break;
+        }
+        let Some(&parent) = parents.get(&cur) else {
+            break;
+        };
+        if parent == 0 || parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    false
 }
 
 static DUCK_STATE: OnceLock<Mutex<DuckState>> = OnceLock::new();
@@ -137,6 +174,10 @@ impl MediaBeatTracker {
     const MAX_INTERVAL_HISTORY: usize = 8;
 
     pub fn step(&mut self, peak: f32, now_ms: u64) -> (bool, u16) {
+        if now_ms < self.last_onset_ms {
+            self.last_onset_ms = 0;
+            self.intervals_ms.clear();
+        }
         let clamped = if peak.is_finite() {
             peak.clamp(0.0, 1.0)
         } else {
@@ -187,10 +228,24 @@ impl MediaBeatTracker {
     }
 }
 
-static BEAT_TRACKER: OnceLock<Mutex<MediaBeatTracker>> = OnceLock::new();
+static MONOTONIC_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
 
-fn beat_tracker() -> &'static Mutex<MediaBeatTracker> {
-    BEAT_TRACKER.get_or_init(|| Mutex::new(MediaBeatTracker::default()))
+fn monotonic_now_ms() -> u64 {
+    MONOTONIC_EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+static MEDIA_ENV_BEAT_TRACKER: OnceLock<Mutex<MediaBeatTracker>> = OnceLock::new();
+static PULSE_BEAT_TRACKER: OnceLock<Mutex<MediaBeatTracker>> = OnceLock::new();
+
+fn media_env_beat_tracker() -> &'static Mutex<MediaBeatTracker> {
+    MEDIA_ENV_BEAT_TRACKER.get_or_init(|| Mutex::new(MediaBeatTracker::default()))
+}
+
+fn pulse_beat_tracker() -> &'static Mutex<MediaBeatTracker> {
+    PULSE_BEAT_TRACKER.get_or_init(|| Mutex::new(MediaBeatTracker::default()))
 }
 
 pub fn sanitize_media_title(raw: &str, app_name: &str) -> Option<String> {
@@ -244,8 +299,8 @@ mod win_wasapi {
     use windows::core::Interface;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eConsole, eRender, AudioSessionStateActive,
-        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-        MMDeviceEnumerator,
+        IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+        ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -269,7 +324,7 @@ mod win_wasapi {
         }
     }
 
-    fn process_map() -> HashMap<u32, String> {
+    fn process_map() -> HashMap<u32, (String, u32)> {
         type Handle = *mut c_void;
         #[repr(C)]
         struct Entry {
@@ -303,7 +358,7 @@ mod win_wasapi {
             while ok != 0 {
                 let len = entry.exe.iter().position(|c| *c == 0).unwrap_or(260);
                 let name = String::from_utf16_lossy(&entry.exe[..len]);
-                map.insert(entry.pid, name);
+                map.insert(entry.pid, (name, entry.parent));
                 ok = Process32NextW(snap, &mut entry);
             }
             CloseHandle(snap);
@@ -311,15 +366,59 @@ mod win_wasapi {
         map
     }
 
-    fn warframe_pids(procs: &HashMap<u32, String>) -> HashSet<u32> {
+    fn warframe_pids(procs: &HashMap<u32, (String, u32)>) -> HashSet<u32> {
         procs
             .iter()
-            .filter(|(_, name)| {
+            .filter(|(_, (name, _))| {
                 name.eq_ignore_ascii_case("Warframe.x64.exe")
                     || name.eq_ignore_ascii_case("Warframe.exe")
             })
             .map(|(pid, _)| *pid)
             .collect()
+    }
+
+    unsafe fn apply_duck_on_device(
+        device: &IMMDevice,
+        wf_pids: &HashSet<u32>,
+        duck: bool,
+        state: &mut DuckState,
+    ) -> bool {
+        let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+            return false;
+        };
+        let Ok(session_enum) = manager.GetSessionEnumerator() else {
+            return false;
+        };
+        let count = session_enum.GetCount().unwrap_or(0);
+        let mut touched = false;
+        for i in 0..count {
+            let Ok(ctrl) = session_enum.GetSession(i) else {
+                continue;
+            };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let Ok(pid) = ctrl2.GetProcessId() else {
+                continue;
+            };
+            if !wf_pids.contains(&pid) {
+                continue;
+            }
+            let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                continue;
+            };
+            let current = if duck {
+                vol.GetMasterVolume().unwrap_or(1.0)
+            } else {
+                1.0
+            };
+            if let Some(target) = state.session_target(pid, duck, current) {
+                if vol.SetMasterVolume(target, std::ptr::null()).is_ok() {
+                    touched = true;
+                }
+            }
+        }
+        touched
     }
 
     pub fn duck_warframe(duck: bool) -> Result<bool, String> {
@@ -332,7 +431,7 @@ mod win_wasapi {
         let wf_pids = warframe_pids(&process_map());
         if wf_pids.is_empty() {
             if !duck {
-                state.finish(false, false);
+                state.clear_after_process_exit();
             }
             return Ok(false);
         }
@@ -341,42 +440,26 @@ mod win_wasapi {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|e| e.to_string())?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(|e| e.to_string())?;
-            let manager: IAudioSessionManager2 = device
-                .Activate(CLSCTX_ALL, None)
-                .map_err(|e| e.to_string())?;
-            let session_enum = manager.GetSessionEnumerator().map_err(|e| e.to_string())?;
-            let count = session_enum.GetCount().map_err(|e| e.to_string())?;
-
             let mut touched = false;
 
-            for i in 0..count {
-                let Ok(ctrl) = session_enum.GetSession(i) else {
-                    continue;
-                };
-                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
-                    continue;
-                };
-                let Ok(pid) = ctrl2.GetProcessId() else {
-                    continue;
-                };
-                if !wf_pids.contains(&pid) {
-                    continue;
+            if duck {
+                let device = enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .map_err(|e| e.to_string())?;
+                touched = apply_duck_on_device(&device, &wf_pids, true, &mut state);
+            } else if let Ok(collection) =
+                enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            {
+                let dev_count = collection.GetCount().unwrap_or(0);
+                for idx in 0..dev_count {
+                    if let Ok(device) = collection.Item(idx) {
+                        if apply_duck_on_device(&device, &wf_pids, false, &mut state) {
+                            touched = true;
+                        }
+                    }
                 }
-                let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
-                    continue;
-                };
-                let current = if duck {
-                    vol.GetMasterVolume().unwrap_or(1.0)
-                } else {
-                    1.0
-                };
-                if let Some(target) = state.session_target(pid, duck, current) {
-                    let _ = vol.SetMasterVolume(target, std::ptr::null());
-                    touched = true;
-                }
+            } else if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                touched = apply_duck_on_device(&device, &wf_pids, false, &mut state);
             }
 
             state.finish(duck, touched);
@@ -387,6 +470,10 @@ mod win_wasapi {
     pub fn is_voice_chat_active() -> Result<bool, String> {
         let _com = ComGuard::enter();
         let procs = process_map();
+        let parents: HashMap<u32, u32> = procs
+            .iter()
+            .map(|(&pid, (_, parent))| (pid, *parent))
+            .collect();
         let self_pid = std::process::id();
 
         unsafe {
@@ -394,7 +481,6 @@ mod win_wasapi {
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|e| e.to_string())?;
 
-            // 1. Check active microphone capture sessions (Communications & Console endpoints).
             for role in [eCommunications, eConsole] {
                 let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, role) else {
                     continue;
@@ -420,23 +506,20 @@ mod win_wasapi {
                         continue;
                     };
                     let pid = ctrl2.GetProcessId().unwrap_or(0);
-                    if pid == 0 || pid == self_pid {
+                    if pid == 0 || is_self_or_descendant(pid, self_pid, &parents) {
                         continue;
                     }
-                    if let Some(name) = procs.get(&pid) {
+                    if let Some((name, _)) = procs.get(&pid) {
                         if is_known_vc_process_name(name) {
                             return Ok(true);
                         }
                     }
-                    // Any active non-self process capturing on the default Communications mic counts.
                     if role == eCommunications {
                         return Ok(true);
                     }
                 }
             }
 
-            // 2. Also check active communications render sessions from known VC apps
-            // (e.g., user is listening to Discord voice channel on push-to-talk).
             if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eCommunications) {
                 if let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
                     if let Ok(session_enum) = manager.GetSessionEnumerator() {
@@ -452,8 +535,8 @@ mod win_wasapi {
                                 continue;
                             };
                             let pid = ctrl2.GetProcessId().unwrap_or(0);
-                            if pid != 0 && pid != self_pid {
-                                if let Some(name) = procs.get(&pid) {
+                            if pid != 0 && !is_self_or_descendant(pid, self_pid, &parents) {
+                                if let Some((name, _)) = procs.get(&pid) {
                                     if is_known_vc_process_name(name) {
                                         return Ok(true);
                                     }
@@ -630,7 +713,7 @@ mod win_wasapi {
                         if pid == 0 || pid == self_pid {
                             continue;
                         }
-                        let Some(exe_name) = procs.get(&pid) else {
+                        let Some((exe_name, _)) = procs.get(&pid) else {
                             continue;
                         };
 
@@ -682,12 +765,9 @@ mod win_wasapi {
                 }
             }
 
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
+            let now_ms = monotonic_now_ms();
             let (beat_onset, bpm_estimate) = if media_playing {
-                beat_tracker()
+                media_env_beat_tracker()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .step(audio_peak, now_ms)
@@ -708,11 +788,8 @@ mod win_wasapi {
 
     pub fn sample_beat_pulse() -> (f32, bool, u16) {
         let peak = system_render_peak();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let (onset, bpm) = beat_tracker()
+        let now_ms = monotonic_now_ms();
+        let (onset, bpm) = pulse_beat_tracker()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .step(peak, now_ms);
@@ -885,5 +962,36 @@ mod tests {
             (115..=125).contains(&last_bpm),
             "expected ~120 BPM estimate, got {last_bpm}"
         );
+    }
+
+    #[test]
+    fn duck_state_keeps_saved_volume_on_zero_touch_sanitizes_nan_and_excludes_descendants() {
+        let mut s = DuckState::default();
+        s.session_target(7, true, 0.8);
+        s.finish(true, true);
+        s.finish(false, false);
+        assert!(s.ducked);
+        assert!(s.saved.contains_key(&7));
+        s.finish(false, true);
+        assert!(!s.ducked);
+        assert!(s.saved.is_empty());
+
+        let mut ns = DuckState::default();
+        ns.session_target(8, true, f32::NAN);
+        assert!(ns.session_target(8, false, 1.0).unwrap().is_finite());
+
+        let mut tracker = MediaBeatTracker::default();
+        assert!(tracker.step(0.60, 10_000).0);
+        let _ = tracker.step(0.05, 10_150);
+        let _ = tracker.step(0.01, 1_000);
+        assert!(tracker.step(0.85, 1_500).0);
+
+        let mut parents = HashMap::new();
+        parents.insert(2000, 1000);
+        parents.insert(3000, 2000);
+        parents.insert(4000, 999);
+        assert!(is_self_or_descendant(1000, 1000, &parents));
+        assert!(is_self_or_descendant(3000, 1000, &parents));
+        assert!(!is_self_or_descendant(4000, 1000, &parents));
     }
 }

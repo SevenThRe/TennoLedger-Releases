@@ -148,14 +148,15 @@ function findResonantMemory(
   memories: readonly OrdisMemoryEntry[] | undefined,
 ): OrdisMemoryEntry | null {
   if (!memories || memories.length === 0) return null;
+  const active = memories.filter(m => !m.supersededBy);
+  if (active.length === 0) return null;
   const terms = extractSearchTerms(candidate);
   if (terms.length === 0) {
-    return memories.find(m => m.pinned) ?? memories[0] ?? null;
+    return active.find(m => m.pinned) ?? active[0] ?? null;
   }
   let best: OrdisMemoryEntry | null = null;
   let bestScore = 0;
-  for (const mem of memories) {
-    if (mem.supersededBy) continue;
+  for (const mem of active) {
     const hay = mem.content.toLowerCase();
     let score = 0;
     for (const term of terms) {

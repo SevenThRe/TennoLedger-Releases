@@ -2193,11 +2193,13 @@ export function buildTodayRecommendation(options: {
   };
 
   if (highValueReward) {
-    const rewardNode = localizeNodeName(undefined, highValueReward.node, worldNodes, en);
-    pushClause(`先拿高价值奖励（${rewardNode}）`, `Grab the high-value reward at ${rewardNode}`);
+    const rewardNodeZh = localizeNodeName(highValueReward.nodeId, highValueReward.node, worldNodes, false);
+    const rewardNodeEn = localizeNodeName(highValueReward.nodeId, highValueReward.node, worldNodes, true);
+    pushClause(`先拿高价值奖励（${rewardNodeZh}）`, `Grab the high-value reward at ${rewardNodeEn}`);
   } else if (liveHighArby) {
-    const arbyNode = localizeNodeName(liveHighArby.nodeId, liveHighArby.node, worldNodes, en);
-    pushClause(`刷当前 ${liveHighArby.rating} 级仲裁（${arbyNode}）`, `Run ${liveHighArby.rating}-tier Arbitration (${arbyNode})`);
+    const arbyNodeZh = localizeNodeName(liveHighArby.nodeId, liveHighArby.node, worldNodes, false);
+    const arbyNodeEn = localizeNodeName(liveHighArby.nodeId, liveHighArby.node, worldNodes, true);
+    pushClause(`刷当前 ${liveHighArby.rating} 级仲裁（${arbyNodeZh}）`, `Run ${liveHighArby.rating}-tier Arbitration (${arbyNodeEn})`);
   }
 
   if (prefs.includeDailyInSummary && unfinishedDaily.length > 0) {

@@ -451,9 +451,21 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
           ? ''
           : ttsProvider === 'gemini_tts'
             ? GEMINI_API_DEFAULT_BASE_URL
-            : ttsProvider === 'windows_sapi'
+            : ttsProvider === 'openai_tts'
+              ? 'https://api.siliconflow.cn/v1'
+              : ttsProvider === 'windows_sapi'
+                ? ''
+                : 'http://127.0.0.1:8080';
+    const defaultTtsModelForProvider =
+      ttsProvider === 'gemini_tts'
+        ? GEMINI_TTS_DEFAULT_MODEL
+        : ttsProvider === 'sherpa_onnx_local'
+          ? SHERPA_OFFLINE_TTS_DEFAULT_MODEL
+          : ttsProvider === 'ordis_voice_local'
+            ? 'cloned_enhance'
+            : ttsProvider === 'windows_sapi' || ttsProvider === 'fish_speech_local'
               ? ''
-              : 'http://127.0.0.1:8080';
+              : base.ttsModel;
     const sttProvider: OrdisSttProvider =
       typeof rec.sttProvider === 'string' && VALID_STT_PROVIDERS.has(rec.sttProvider)
         ? (rec.sttProvider as OrdisSttProvider)
@@ -502,7 +514,7 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
       ttsModel:
         typeof rec.ttsModel === 'string' && rec.ttsModel.trim()
           ? rec.ttsModel.trim().slice(0, 120)
-          : base.ttsModel,
+          : defaultTtsModelForProvider,
       ttsVoice: migratedFromLegacyTts
         ? ''
         : typeof rec.ttsVoice === 'string'
@@ -2082,6 +2094,7 @@ export function isLikelyOrdisSelfEcho(params: {
   systemOutputPeak?: number;
   nowMs: number;
   echoWindowMs?: number;
+  wakePhrases?: readonly string[];
 }): { isEcho: boolean; similarity: number; novelCommandText: string } {
   const normTranscript = normalizeSpeechEchoText(params.transcript);
   if (!normTranscript) {
@@ -2101,7 +2114,10 @@ export function isLikelyOrdisSelfEcho(params: {
         (safeNow - u.endedAtMs <= echoWindowMs && safeNow >= u.startedAtMs - 1000)),
   );
 
-  const wake = findWakePhraseInTranscript(params.transcript);
+  const wake = findWakePhraseInTranscript(
+    params.transcript,
+    params.wakePhrases ?? DEFAULT_ORDIS_WAKE_PHRASES,
+  );
 
   if (activeWindow.length === 0) {
     return {

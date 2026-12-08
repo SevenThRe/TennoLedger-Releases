@@ -3,10 +3,10 @@ const prefix='/Lotus/Upgrades/Invigorations/ArchonCrystalUpgrades/ArchonCrystalU
 const damageNames:Record<string,string>={BLAST:'Blast',EXPLOSION:'Blast',CORROSIVE:'Corrosive',ELECTRICITY:'Electricity',FIRE:'Heat',HEAT:'Heat',FREEZE:'Cold',GAS:'Gas',IMPACT:'Impact',MAGNETIC:'Magnetic',POISON:'Toxin',TOXIN:'Toxin',PUNCTURE:'Puncture',RADIATION:'Radiation',RADIANT:'Void',SENTIENT:'Tau',SLASH:'Slash',VIRAL:'Viral',VOID:'Void',TAU:'Tau',TRUE:'True damage'};
 /** Normalize catalog text using the corrections verified in the 3.0.4 reference. */
 export function shardEffectDescription(id:string,raw:unknown,en=true):string|null{
+ const effect=id.startsWith(prefix)?id.slice(prefix.length):'';
+ if(!en)return effect?shardEffectDescriptionsZh[effect]??null:null;
  if(typeof raw!=='string'||!raw.trim())return null;
  let text=raw;
- const effect=id.startsWith(prefix)?id.slice(prefix.length):'';
- if(!en)return shardEffectDescriptionsZh[effect]??null;
  if(/^WarframeToxinHeal(?:Mythic)?$/.test(effect))text=text.replace('Health on damaging enemies with <DT_TOXIN>','Health whenever enemies take damage from a <DT_TOXIN> Status Effect');
  if(effect==='WarframeCritDamageBoostMythic')text=text.replace(/^\+37%(?=\s)/,'+37.5%');
  if(/^WarframeBlastProc(?:Mythic)?$/.test(effect))text=text.replaceAll('Shields on inflicting <DT_BLAST>','Shields per enemy killed with <DT_BLAST> Damage');

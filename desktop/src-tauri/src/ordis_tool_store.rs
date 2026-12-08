@@ -747,17 +747,36 @@ impl OrdisToolStore {
     pub fn delete_tool(&self, scope: Option<&str>, id_or_name: &str) -> Result<bool, String> {
         let safe_key = validate_identifier(id_or_name, MAX_ID_LEN, "ORDIS_TOOL_IDENTIFIER_INVALID")?;
         let safe_scope = sanitize_scope(scope)?;
-        let conn = self
+        let mut conn = self
             .db
             .lock()
             .map_err(|_| crate::i18n_error::code("ORDIS_TOOL_DB_LOCK_FAILED"))?;
-        let changed = conn
+        let tx = conn
+            .transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_TX_FAILED", e))?;
+        let target_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM ordis_custom_tools
+                 WHERE account_scope = ?1 AND (id = ?2 OR tool_name = ?2)
+                 ORDER BY CASE WHEN id = ?2 THEN 0 ELSE 1 END
+                 LIMIT 1",
+                params![&safe_scope, &safe_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_READ_FAILED", e))?;
+        let Some(id) = target_id else {
+            return Ok(false);
+        };
+        let changed = tx
             .execute(
                 "DELETE FROM ordis_custom_tools
-                 WHERE account_scope = ?1 AND (id = ?2 OR tool_name = ?2)",
-                params![safe_scope, safe_key],
+                 WHERE account_scope = ?1 AND id = ?2",
+                params![&safe_scope, &id],
             )
             .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_WRITE_FAILED", e))?;
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_TX_FAILED", e))?;
         Ok(changed > 0)
     }
 
@@ -1117,17 +1136,36 @@ impl OrdisToolStore {
         let safe_key =
             validate_identifier(id_or_name, MAX_ID_LEN, "ORDIS_WATCHER_IDENTIFIER_INVALID")?;
         let safe_scope = sanitize_scope(scope)?;
-        let conn = self
+        let mut conn = self
             .db
             .lock()
             .map_err(|_| crate::i18n_error::code("ORDIS_TOOL_DB_LOCK_FAILED"))?;
-        let changed = conn
+        let tx = conn
+            .transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_TX_FAILED", e))?;
+        let target_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM ordis_standing_watchers
+                 WHERE account_scope = ?1 AND (id = ?2 OR watcher_name = ?2)
+                 ORDER BY CASE WHEN id = ?2 THEN 0 ELSE 1 END
+                 LIMIT 1",
+                params![&safe_scope, &safe_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_READ_FAILED", e))?;
+        let Some(id) = target_id else {
+            return Ok(false);
+        };
+        let changed = tx
             .execute(
                 "DELETE FROM ordis_standing_watchers
-                 WHERE account_scope = ?1 AND (id = ?2 OR watcher_name = ?2)",
-                params![safe_scope, safe_key],
+                 WHERE account_scope = ?1 AND id = ?2",
+                params![&safe_scope, &id],
             )
             .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_WRITE_FAILED", e))?;
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_TX_FAILED", e))?;
         Ok(changed > 0)
     }
 
@@ -1989,5 +2027,63 @@ mod tests {
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_tool_and_watcher_delete_at_most_one_row_preferring_id() {
+        let store = OrdisToolStore::open(Path::new(":memory:")).unwrap();
+        let make_tool = |id: &str, name: &str| OrdisCustomToolUpsertInput {
+            id: id.to_string(),
+            tool_name: name.to_string(),
+            title_zh: name.to_string(),
+            title_en: name.to_string(),
+            description: "desc".to_string(),
+            input_schema_json: "{}".to_string(),
+            sandbox_code: "return { ok: true };".to_string(),
+            verification_cases_json: "[]".to_string(),
+            sdk_version: "2.1".to_string(),
+            version: 1,
+            enabled: true,
+            pinned_to_palette: false,
+            created_by_model: String::new(),
+            last_verify_status: "unverified".to_string(),
+            last_verify_report_json: String::new(),
+            last_verified_at_ms: 0,
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        store.upsert_tool(Some("acc"), &make_tool("alpha", "tool_one")).unwrap();
+        store.upsert_tool(Some("acc"), &make_tool("tool_two", "alpha")).unwrap();
+        assert!(store.delete_tool(Some("acc"), "alpha").unwrap());
+        let left_tools = store.list_tools(Some("acc")).unwrap();
+        assert_eq!(left_tools.len(), 1);
+        assert_eq!(left_tools[0].id, "tool_two");
+
+        let make_watcher = |id: &str, name: &str| OrdisStandingWatcherUpsertInput {
+            id: id.to_string(),
+            watcher_name: name.to_string(),
+            title_zh: name.to_string(),
+            title_en: name.to_string(),
+            description: "desc".to_string(),
+            trigger_events_json: r#"["world_cycle"]"#.to_string(),
+            condition_code: "return { triggered: false };".to_string(),
+            verification_cases_json: "[]".to_string(),
+            cooldown_ms: 60_000,
+            enabled: true,
+            sdk_version: "2.1".to_string(),
+            created_by_model: String::new(),
+            last_verify_status: "unverified".to_string(),
+            last_evaluated_at_ms: 0,
+            last_triggered_at_ms: 0,
+            last_trigger_summary: String::new(),
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        store.upsert_watcher(Some("acc"), &make_watcher("beta", "watch_one")).unwrap();
+        store.upsert_watcher(Some("acc"), &make_watcher("watch_two", "beta")).unwrap();
+        assert!(store.delete_watcher(Some("acc"), "beta").unwrap());
+        let left_watchers = store.list_watchers(Some("acc")).unwrap();
+        assert_eq!(left_watchers.len(), 1);
+        assert_eq!(left_watchers[0].id, "watch_two");
     }
 }

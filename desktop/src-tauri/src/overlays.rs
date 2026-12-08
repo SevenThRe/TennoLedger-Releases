@@ -562,6 +562,44 @@ impl Service {
             }
         });
     }
+    fn flush_pending_positions(
+        &self,
+        db: &crate::store::Store,
+        drained_positions: BTreeMap<String, [i32; 2]>,
+    ) {
+        if drained_positions.is_empty() {
+            return;
+        }
+        let committed_positions = {
+            let mut prefs = self
+                .preferences
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut next = prefs.clone();
+            let mut updated = Vec::new();
+            for (kind, offset) in drained_positions {
+                if next.positions.get(&kind).copied() != Some(offset) {
+                    next.positions.insert(kind.clone(), offset);
+                    updated.push((kind, offset));
+                }
+            }
+            if !updated.is_empty() && next.validate().is_ok() && persist_preferences(&db.db, &next).is_ok() {
+                *prefs = next;
+                updated
+            } else {
+                Vec::new()
+            }
+        };
+        if !committed_positions.is_empty() {
+            if let Ok(mut layouts) = self.applied_layouts.lock() {
+                for (kind, offset) in committed_positions {
+                    if let Some(layout) = layouts.get_mut(&kind) {
+                        layout.custom_offset = Some(offset);
+                    }
+                }
+            }
+        }
+    }
     pub fn start(self: &Arc<Self>, app: tauri::AppHandle) {
         let service = Arc::clone(self);
         std::thread::spawn(move || {
@@ -578,32 +616,8 @@ impl Service {
                     std::mem::take(&mut *pending)
                 };
                 if !drained_positions.is_empty() {
-                    let mut next = service
-                        .preferences
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    let mut changed = false;
-                    for (kind, offset) in drained_positions {
-                        if next.positions.get(&kind).copied() != Some(offset) {
-                            next.positions.insert(kind.clone(), offset);
-                            if let Ok(mut layouts) = service.applied_layouts.lock() {
-                                if let Some(layout) = layouts.get_mut(&kind) {
-                                    layout.custom_offset = Some(offset);
-                                }
-                            }
-                            changed = true;
-                        }
-                    }
-                    if changed && next.validate().is_ok() {
-                        if let Ok(db) = app.state::<AppState>().0.lock() {
-                            if persist_preferences(&db.db, &next).is_ok() {
-                                *service
-                                    .preferences
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner()) = next;
-                            }
-                        }
+                    if let Ok(db) = app.state::<AppState>().0.lock() {
+                        service.flush_pending_positions(&db, drained_positions);
                     }
                 }
                 let has_content = !service
@@ -1025,74 +1039,105 @@ pub fn overlay_preferences(service: tauri::State<Arc<Service>>) -> Preferences {
         .clone()
 }
 #[tauri::command]
-pub fn overlay_set_preferences(
+pub async fn overlay_set_preferences(
     preferences: Preferences,
-    state: tauri::State<AppState>,
-    service: tauri::State<Arc<Service>>,
+    app: tauri::AppHandle,
 ) -> Result<Preferences, String> {
-    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    persist_preferences(&db.db, &preferences)?;
-    *service.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = preferences.clone();
-    Ok(preferences)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = app.state::<Arc<Service>>();
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        persist_preferences(&db.db, &preferences)?;
+        *service
+            .preferences
+            .lock()
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = preferences.clone();
+        Ok(preferences)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("OVERLAY_TASK_FAILED"))?
 }
 #[tauri::command]
-pub fn overlay_content(
+pub async fn overlay_content(
     window: tauri::WebviewWindow,
-    state: tauri::State<AppState>,
-    service: tauri::State<Arc<Service>>,
+    app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let kind = window
         .label()
         .strip_prefix("overlay-")
         .filter(|kind| KINDS.contains(kind))
-        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?;
-    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
-    let c = service
-        .content
-        .lock()
-        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
-        .get(kind)
-        .filter(|c| c.scope == scope)
-        .cloned();
-    let preferences = service
-        .preferences
-        .lock()
-        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
-        .clone();
-    let game = crate::world_notify::game_foreground();
-    let active = preferences.allows(kind)
-        && (game == Some(true) || game.is_some() && window.is_focused().unwrap_or(false))
-        && c.as_ref().is_some_and(|c| {
-            !c.preview
-                && c.created.elapsed()
-                    < lifetime(kind,&preferences)
-        });
-    Ok(
-        json!({"expiresInMs":c.as_ref().map(|c|lifetime(kind,&preferences).saturating_sub(c.created.elapsed()).as_millis() as u64),"kind":kind,"active":active,"visible":window.is_visible().unwrap_or(false),"preferences":preferences,"payload":c.as_ref().map(|c|&c.payload),"preview":c.as_ref().is_some_and(|c|c.preview)}),
-    )
+        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?
+        .to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = app.state::<Arc<Service>>();
+        let scope = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?
+            .active_scope()?;
+        let c = service
+            .content
+            .lock()
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
+            .get(&kind)
+            .filter(|c| c.scope == scope)
+            .cloned();
+        let preferences = service
+            .preferences
+            .lock()
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
+            .clone();
+        let game = crate::world_notify::game_foreground();
+        let active = preferences.allows(&kind)
+            && (game == Some(true) || game.is_some() && window.is_focused().unwrap_or(false))
+            && c.as_ref().is_some_and(|c| {
+                !c.preview && c.created.elapsed() < lifetime(&kind, &preferences)
+            });
+        Ok(
+            json!({"expiresInMs":c.as_ref().map(|c|lifetime(&kind,&preferences).saturating_sub(c.created.elapsed()).as_millis() as u64),"kind":kind,"active":active,"visible":window.is_visible().unwrap_or(false),"preferences":preferences,"payload":c.as_ref().map(|c|&c.payload),"preview":c.as_ref().is_some_and(|c|c.preview)}),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("OVERLAY_TASK_FAILED"))?
 }
 #[tauri::command]
-pub fn overlay_touch(
+pub async fn overlay_touch(
     window: tauri::WebviewWindow,
-    state: tauri::State<AppState>,
-    service: tauri::State<Arc<Service>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     let kind = window
         .label()
         .strip_prefix("overlay-")
         .filter(|kind| KINDS.contains(kind))
-        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?;
-    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
-    if let Some(content) = service
-        .content
-        .lock()
-        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
-        .get_mut(kind)
-        .filter(|c| c.scope == scope)
-    {
-        if !matches!(kind,"game-notification"|"relic-rewards"|"relic-recommendations"){content.created = Instant::now();}
-    }
-    Ok(())
+        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?
+        .to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = app.state::<Arc<Service>>();
+        let scope = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?
+            .active_scope()?;
+        if let Some(content) = service
+            .content
+            .lock()
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
+            .get_mut(&kind)
+            .filter(|c| c.scope == scope)
+        {
+            if !matches!(
+                kind.as_str(),
+                "game-notification" | "relic-rewards" | "relic-recommendations"
+            ) {
+                content.created = Instant::now();
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("OVERLAY_TASK_FAILED"))?
 }
 #[tauri::command]
 pub fn overlay_close(
@@ -1135,19 +1180,30 @@ pub fn overlay_status(service: tauri::State<Arc<Service>>) -> BTreeMap<String, S
         .clone()
 }
 #[tauri::command]
-pub fn overlay_preview(
+pub async fn overlay_preview(
     kind: String,
     app: tauri::AppHandle,
-    state: tauri::State<AppState>,
-    service: tauri::State<Arc<Service>>,
 ) -> Result<(), String> {
-    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
-    let samples: Value = serde_json::from_str(include_str!("../../public/qa/overlay-preview.json"))
-        .map_err(|e| e.to_string())?;
-    let mut payload = samples.get(&kind).cloned().ok_or_else(|| crate::i18n_error::code("OVERLAY_UNKNOWN"))?;
-    payload["accountScope"] = json!(scope);
-    payload["capturedAt"] = json!(chrono::Utc::now().to_rfc3339());
-    service.show(&app, &kind, payload, true)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = app.state::<Arc<Service>>();
+        let scope = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?
+            .active_scope()?;
+        let samples: Value = serde_json::from_str(include_str!("../../public/qa/overlay-preview.json"))
+            .map_err(|e| e.to_string())?;
+        let mut payload = samples
+            .get(&kind)
+            .cloned()
+            .ok_or_else(|| crate::i18n_error::code("OVERLAY_UNKNOWN"))?;
+        payload["accountScope"] = json!(scope);
+        payload["capturedAt"] = json!(chrono::Utc::now().to_rfc3339());
+        service.show(&app, &kind, payload, true)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("OVERLAY_TASK_FAILED"))?
 }
 #[cfg(test)]
 mod tests {
@@ -1421,5 +1477,26 @@ mod tests {
         );
         service.close_relic_selection_state_at(t0 + Duration::from_secs(5));
         assert!(service.content.lock().unwrap().contains_key("relic-recommendations"));
+    }
+
+    #[test]
+    fn flush_pending_positions_preserves_concurrent_preference_edits() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let service = Service::new(&store.db).unwrap();
+        let mut user_prefs = Preferences::default();
+        user_prefs.enabled = false;
+        persist_preferences(&store.db, &user_prefs).unwrap();
+        *service.preferences.lock().unwrap() = user_prefs;
+
+        let mut drained = BTreeMap::new();
+        drained.insert("relic-rewards".to_string(), [100, 120]);
+        service.flush_pending_positions(&store, drained);
+
+        let live = service.preferences.lock().unwrap().clone();
+        assert!(!live.enabled);
+        assert_eq!(live.positions.get("relic-rewards").copied(), Some([100, 120]));
+        let stored = read(&store.db).unwrap();
+        assert!(!stored.enabled);
+        assert_eq!(stored.positions.get("relic-rewards").copied(), Some([100, 120]));
     }
 }

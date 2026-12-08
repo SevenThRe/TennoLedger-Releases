@@ -104,10 +104,10 @@ pub fn complete_with_table(value: &Value, account: &mut MasteryAccount, table: &
                 unknown_missions += 1;
                 continue;
             };
-            let (Some(completes), Some(tier)) = (
-                Some(n(&row["Completes"]).unwrap_or(0)),
-                Some(n(&row["Tier"]).unwrap_or(0)),
-            ) else {
+            let parse_opt = |v: &Value| if v.is_null() { Some(0) } else { n(v) };
+            let (Some(completes), Some(tier)) =
+                (parse_opt(&row["Completes"]), parse_opt(&row["Tier"]))
+            else {
                 missions_valid = false;
                 unknown_missions += 1;
                 continue;
@@ -417,5 +417,25 @@ mod tests {
             &mut a,
         );
         assert!(a.total_xp.is_none());
+    }
+
+    #[test]
+    fn malformed_mission_completes_or_tier_flags_unknown_mission_record() {
+        let raw = json!({
+            "XPInfo": [],
+            "Missions": [{"Tag": "SolNode1", "Completes": "corrupt", "Tier": "corrupt"}]
+        });
+        let mut a = account();
+        complete(&raw, &mut a);
+        assert_eq!(a.coverage.as_ref().unwrap().unknown_mission_records, 1);
+        assert!(a.total_xp.is_none());
+
+        let missing_fields = json!({
+            "XPInfo": [],
+            "Missions": [{"Tag": "SolNode1"}]
+        });
+        let mut b = account();
+        complete(&missing_fields, &mut b);
+        assert_eq!(b.coverage.as_ref().unwrap().unknown_mission_records, 0);
     }
 }

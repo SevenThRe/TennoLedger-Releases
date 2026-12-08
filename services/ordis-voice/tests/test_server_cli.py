@@ -548,3 +548,49 @@ def test_server_rejects_request_body_over_64kib_with_413() -> None:
     assert resp.status_code == 413
     assert resp.headers.get("access-control-allow-origin") == "http://tauri.localhost"
     assert "65536" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_server_reports_accurate_per_request_cache_header_under_concurrency() -> None:
+    import asyncio
+    from httpx import ASGITransport, AsyncClient
+
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, auth_token="test-token-123", max_concurrent=2)
+
+    async with app.router.lifespan_context(app):
+        pipeline = app.state.pipeline
+        await pipeline.synthesize_wav("Operator, cached line.")
+
+        orig_synth = pipeline.backend.synthesize
+
+        async def slow_synth(*args, **kwargs):
+            await asyncio.sleep(0.08)
+            return await orig_synth(*args, **kwargs)
+
+        pipeline.backend.synthesize = slow_synth
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"Authorization": "Bearer test-token-123"}
+
+            async def req_miss():
+                return await client.post(
+                    "/api/synthesize",
+                    json={"text": "Brand new uncached line."},
+                    headers=headers,
+                )
+
+            async def req_hit():
+                await asyncio.sleep(0.02)
+                return await client.post(
+                    "/api/synthesize",
+                    json={"text": "Operator, cached line."},
+                    headers=headers,
+                )
+
+            resp_miss, resp_hit = await asyncio.gather(req_miss(), req_hit())
+            assert resp_miss.status_code == 200
+            assert resp_hit.status_code == 200
+            assert resp_miss.headers.get("X-Ordis-Cache") == "MISS"
+            assert resp_hit.headers.get("X-Ordis-Cache") == "HIT"

@@ -618,7 +618,10 @@ export default function ModLoadoutBuilder({
     }
 
     if (dragData.kind === 'riven') {
-      const rivenId = dragData.riven.id;
+      const activeId = String(active.id);
+      const rivenId =
+        dragData.riven.id?.trim() ||
+        (activeId.startsWith('riven:') ? activeId.slice(6) : '');
       if (rivenId) {
         equipRivenIntoSlot(rivenId, targetSlotIndex, false);
       }
@@ -730,7 +733,7 @@ export default function ModLoadoutBuilder({
 
   const handleImportSubmit = (text: string) => {
     if (text.startsWith('TLB1:')) {
-      const decoded = decodeLoadoutShareCode(text, staticData?.catalog ?? []);
+      const decoded = decodeLoadoutShareCode(text, staticData?.catalog ?? [], en);
       if (decoded) {
         setDraft(decoded);
         setDirty(true);

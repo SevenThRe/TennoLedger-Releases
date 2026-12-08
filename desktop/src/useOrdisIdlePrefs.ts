@@ -12,6 +12,7 @@ import {
   ORDIS_IDLE_CHATTER_TRIGGER_EVENT,
   ORDIS_IDLE_PREFS_EVENT,
   ORDIS_IDLE_PREFS_KEY,
+  applyOrdisIdlePrefsPatch,
   defaultOrdisIdlePrefs,
   isOrdisNotificationTakeoverActive,
   normalizeOrdisIdlePrefs,
@@ -122,14 +123,7 @@ export function useOrdisIdlePrefs() {
 
   const update = useCallback((patch: Partial<OrdisIdleChatterPreferences>) => {
     const current = readOrdisIdlePrefs();
-    const merged: Partial<OrdisIdleChatterPreferences> = {
-      ...current,
-      ...patch,
-    };
-    if (patch.chatterIntervalMinutes !== undefined && patch.frequency === undefined) {
-      delete merged.frequency;
-    }
-    const next = writeOrdisIdlePrefs(normalizeOrdisIdlePrefs(merged));
+    const next = writeOrdisIdlePrefs(applyOrdisIdlePrefsPatch(current, patch));
     setPrefs(next);
   }, []);
 

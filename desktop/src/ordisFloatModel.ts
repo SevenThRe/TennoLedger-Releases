@@ -86,8 +86,9 @@ const BUBBLE_VERT_EXT = 210;
 const QUICK_REPLY_SIDE_EXT = 320;
 const QUICK_REPLY_VERT_EXT = 324;
 const MENU_W = 240;
-const MENU_H = 396;
+const MENU_H = 472;
 const MENU_GAP = 10;
+export const ORDIS_FLOAT_MAX_WINDOW_PHYS_SIZE = 8192;
 export const ORDIS_CHAT_COMPACT_W = 364;
 export const ORDIS_CHAT_COMPACT_H = 168;
 export const ORDIS_CHAT_EXPANDED_W = 380;
@@ -130,7 +131,7 @@ export function pickMonitorForPoint(
   for (const m of monitors) {
     const right = m.x + m.width;
     const bottom = m.y + m.height;
-    if (px >= m.x && px <= right && py >= m.y && py <= bottom) {
+    if (px >= m.x && px < right && py >= m.y && py < bottom) {
       return m;
     }
     const cx = clampNum(px, m.x, right);
@@ -333,22 +334,32 @@ export function computeOrdisFloatWindowFrame(
   let windowY: number;
 
   if (input.hasRegionSnip && !input.dragging) {
-    windowLogicalW = Math.min(
+    const rawLogicalW = Math.min(
       monitorLogicalW,
       Math.max(
         Math.min(monitorLogicalW, REGION_SNIP_MIN_W),
         Math.round(monitorLogicalW * REGION_SNIP_WORK_AREA_RATIO),
       ),
     );
-    windowLogicalH = Math.min(
+    const rawLogicalH = Math.min(
       monitorLogicalH,
       Math.max(
         Math.min(monitorLogicalH, REGION_SNIP_MIN_H),
         Math.round(monitorLogicalH * REGION_SNIP_WORK_AREA_RATIO),
       ),
     );
-    windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
-    windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
+    windowPhysW = Math.min(
+      monitor.width,
+      ORDIS_FLOAT_MAX_WINDOW_PHYS_SIZE,
+      Math.round(rawLogicalW * scale),
+    );
+    windowPhysH = Math.min(
+      monitor.height,
+      ORDIS_FLOAT_MAX_WINDOW_PHYS_SIZE,
+      Math.round(rawLogicalH * scale),
+    );
+    windowLogicalW = Math.round(windowPhysW / scale);
+    windowLogicalH = Math.round(windowPhysH / scale);
     const centeredX = monitor.x + Math.round((monitor.width - windowPhysW) / 2);
     const centeredY = monitor.y + Math.round((monitor.height - windowPhysH) / 2);
     windowX = Math.round(
@@ -358,16 +369,26 @@ export function computeOrdisFloatWindowFrame(
       clampNum(centeredY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
     );
   } else {
-    windowLogicalW = Math.min(
+    const rawLogicalW = Math.min(
       monitorLogicalW,
       Math.max(petSize + compactPad * 2, petSize + padLeft + padRight),
     );
-    windowLogicalH = Math.min(
+    const rawLogicalH = Math.min(
       monitorLogicalH,
       Math.max(petSize + compactPad * 2, petSize + padTop + padBottom),
     );
-    windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
-    windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
+    windowPhysW = Math.min(
+      monitor.width,
+      ORDIS_FLOAT_MAX_WINDOW_PHYS_SIZE,
+      Math.round(rawLogicalW * scale),
+    );
+    windowPhysH = Math.min(
+      monitor.height,
+      ORDIS_FLOAT_MAX_WINDOW_PHYS_SIZE,
+      Math.round(rawLogicalH * scale),
+    );
+    windowLogicalW = Math.round(windowPhysW / scale);
+    windowLogicalH = Math.round(windowPhysH / scale);
     const desiredWinX = Math.round(petX - padLeft * scale);
     const desiredWinY = Math.round(petY - padTop * scale);
     windowX = Math.round(

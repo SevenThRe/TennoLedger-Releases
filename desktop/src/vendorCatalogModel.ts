@@ -294,18 +294,32 @@ export function resolveValenceWeaponStatus(
  const effectiveMaxRank=maxRank>0?maxRank:40;
  const mastered=rank!==null&&rank>=effectiveMaxRank;
 
- const seen=new Set<string>();
- const bonuses:VendorProgenitorBonus[]=[];
+ const maxByPair=new Map<string,{element:string;percent:number;count:number}>();
  const sourceBonuses=snapshot?.progenitorBonuses;
  if(sourceBonuses){
   for(const id of ids){
-   for(const entry of sourceBonuses[id]??[]){
+   const list=sourceBonuses[id];
+   if(!list?.length)continue;
+   const bucketCounts=new Map<string,{element:string;percent:number;count:number}>();
+   for(const entry of list){
     if(!entry||typeof entry.element!=='string'||typeof entry.percent!=='number'||!Number.isFinite(entry.percent))continue;
-    const key=`${id}:${entry.element}:${entry.percent}`;
-    if(seen.has(key))continue;
-    seen.add(key);
-    bonuses.push({element:entry.element,percent:entry.percent});
+    const key=`${entry.element}:${entry.percent}`;
+    const existing=bucketCounts.get(key);
+    if(existing)existing.count++;
+    else bucketCounts.set(key,{element:entry.element,percent:entry.percent,count:1});
    }
+   for(const [key,entry] of bucketCounts){
+    const prev=maxByPair.get(key);
+    if(!prev||entry.count>prev.count){
+     maxByPair.set(key,{element:entry.element,percent:entry.percent,count:entry.count});
+    }
+   }
+  }
+ }
+ const bonuses:VendorProgenitorBonus[]=[];
+ for(const entry of maxByPair.values()){
+  for(let i=0;i<entry.count;i++){
+   bonuses.push({element:entry.element,percent:entry.percent});
   }
  }
  bonuses.sort((a,b)=>b.percent-a.percent||a.element.localeCompare(b.element));

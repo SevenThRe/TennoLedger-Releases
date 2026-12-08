@@ -38,14 +38,16 @@ createRoot(document.getElementById('root')).render(<App/>);`,
   {
    name:'local-boundaries',
    setup(b){
-    b.onResolve({filter:/^(\.\/MarketAccount|\.\/api|@tauri-apps\/api\/core)$/},a=>({path:a.path,namespace:'mock'}));
+    b.onResolve({filter:/^(\.\/MarketAccount|\.\/api|@tauri-apps\/api\/core|@tauri-apps\/api\/event)$/},a=>({path:a.path,namespace:'mock'}));
     b.onLoad({filter:/.*/,namespace:'mock'},a=>({
      loader:'js',
      contents:a.path==='./api'
       ?'export const native=true;'
       :a.path==='./MarketAccount'
        ?'export const useMarketSession=()=>window.session;export const sessionChanged=()=>{};'
-       :'export const invoke=(...args)=>window.mockInvoke(...args);',
+       :a.path==='@tauri-apps/api/event'
+        ?'export const listen=async()=>()=>{};export const emit=async()=>{};'
+        :'export const invoke=(...args)=>window.mockInvoke(...args);export const isTauri=()=>false;',
     }));
    },
   },

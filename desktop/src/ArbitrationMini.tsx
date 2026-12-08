@@ -122,7 +122,7 @@ export default function ArbitrationMini({
  const last=run?.droneTimes.at(-1);
  const ended=!!run&&run.status!=='recording';
  const intervalKind=run?.intervals.at(-1)?.kind;
- const nodeLabel=run?(en?(run.node||nodes[run.nodeId]?.name||run.nodeId):(run.node||nodes[run.nodeId]?.zh||run.nodeId)):L('等待进入仲裁','Waiting for Arbitration');
+ const nodeLabel=run?(en?(nodes[run.nodeId]?.name||run.node||run.nodeId):(nodes[run.nodeId]?.zh||run.node||run.nodeId)):L('等待进入仲裁','Waiting for Arbitration');
  const status=miniStatusBadge(run,clock,captureCode,en);
  const collapsedSummary=run?`${nodeLabel} · ${durationLabel(missionSeconds(run,clock))}`:status.label;
 

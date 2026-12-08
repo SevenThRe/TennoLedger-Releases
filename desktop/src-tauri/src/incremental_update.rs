@@ -368,55 +368,62 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
 #[tauri::command]pub async fn incremental_download(app:tauri::AppHandle)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||{
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;let p=guard.as_mut().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_CHECK_FIRST"))?;
  p.downloaded=false;no_links(&p.stage)?;fs::create_dir_all(&p.stage).map_err(|e|e.to_string())?;
- let http=chunk_client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
- let mut active_mirror=p.mirror;
- let emit_progress=|done:u64,all:u64|{
-  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
- };
- for f in &p.changed{
-  let before=hash(&target(&p.root,&f.path)?)?;
-  let primary_url=active_mirror.archive_url(&p.manifest.version);
-  let fallback=active_mirror.alternate();
-  let fallback_url=fallback.archive_url(&p.manifest.version);
-  let gz_tmp=p.stage.join(".download.gz");
-  let used_fallback=download_entry_parallel_to_file(
-   &http,
-   &primary_url,
-   &fallback_url,
-   f,
-   p.manifest.archive_size,
-   PARALLEL_CHUNK_SIZE,
-   &gz_tmp,
-   downloaded,
-   total,
-   &emit_progress,
-  );
-  let used_fallback=match used_fallback{
-   Ok(flag)=>flag,
-   Err(err)=>{let _=fs::remove_file(&gz_tmp);return Err(err);}
+ let download_res:Result<(),String>=(||{
+  let http=chunk_client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
+  let mut active_mirror=p.mirror;
+  let emit_progress=|done:u64,all:u64|{
+   let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
   };
-  if used_fallback{active_mirror=fallback;}
+  for f in &p.changed{
+   let before=hash(&target(&p.root,&f.path)?)?;
+   let primary_url=active_mirror.archive_url(&p.manifest.version);
+   let fallback=active_mirror.alternate();
+   let fallback_url=fallback.archive_url(&p.manifest.version);
+   let gz_tmp=p.stage.join(".download.gz");
+   let used_fallback=download_entry_parallel_to_file(
+    &http,
+    &primary_url,
+    &fallback_url,
+    f,
+    p.manifest.archive_size,
+    PARALLEL_CHUNK_SIZE,
+    &gz_tmp,
+    downloaded,
+    total,
+    &emit_progress,
+   );
+   let used_fallback=match used_fallback{
+    Ok(flag)=>flag,
+    Err(err)=>{let _=fs::remove_file(&gz_tmp);return Err(err);}
+   };
+   if used_fallback{active_mirror=fallback;}
 
-  let started=Instant::now();
-  let dest=target(&p.stage.join("files"),&f.path)?;fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;
-  let decompress_res=(||->Result<u64,String>{
-   let gz_file=fs::File::open(&gz_tmp).map_err(|e|e.to_string())?;
-   let mut output=fs::File::create(&dest).map_err(|e|e.to_string())?;
-   let mut decoder=flate2::read::GzDecoder::new(BufReader::with_capacity(256*1024,gz_file));
-   let written=std::io::copy(&mut decoder.by_ref().take(f.size+1),&mut output).map_err(|e|e.to_string())?;
-   output.sync_all().map_err(|e|e.to_string())?;
-   Ok(written)
-  })();
-  let _=fs::remove_file(&gz_tmp);
-  let written=decompress_res?;
-  if written!=f.size||hash(&dest)?.as_deref()!=Some(f.sha256.as_str()){return Err(diagnostics::failure("archive","hash",started,None,vec![]));}
-  changes.push(Change{path:f.path.clone(),sha256:f.sha256.clone(),size:f.size,before});downloaded+=f.compressed_size;
-  emit_progress(downloaded,total);
+   let started=Instant::now();
+   let dest=target(&p.stage.join("files"),&f.path)?;fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;
+   let decompress_res=(||->Result<u64,String>{
+    let gz_file=fs::File::open(&gz_tmp).map_err(|e|e.to_string())?;
+    let mut output=fs::File::create(&dest).map_err(|e|e.to_string())?;
+    let mut decoder=flate2::read::GzDecoder::new(BufReader::with_capacity(256*1024,gz_file));
+    let written=std::io::copy(&mut decoder.by_ref().take(f.size+1),&mut output).map_err(|e|e.to_string())?;
+    output.sync_all().map_err(|e|e.to_string())?;
+    Ok(written)
+   })();
+   let _=fs::remove_file(&gz_tmp);
+   let written=decompress_res?;
+   if written!=f.size||hash(&dest)?.as_deref()!=Some(f.sha256.as_str()){return Err(diagnostics::failure("archive","hash",started,None,vec![]));}
+   changes.push(Change{path:f.path.clone(),sha256:f.sha256.clone(),size:f.size,before});downloaded+=f.compressed_size;
+   emit_progress(downloaded,total);
+  }
+  p.mirror=active_mirror;
+  let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
+  let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"portable":crate::portable::is_portable(),"files":changes,"remove":remove});
+  fs::write(p.stage.join("plan.json"),serde_json::to_vec(&plan).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+  Ok(())
+ })();
+ if let Err(err)=download_res{
+  if no_links(&p.stage).is_ok(){let _=fs::remove_dir_all(&p.stage);}
+  return Err(err);
  }
- p.mirror=active_mirror;
- let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
- let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"portable":crate::portable::is_portable(),"files":changes,"remove":remove});
- fs::write(p.stage.join("plan.json"),serde_json::to_vec(&plan).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
  p.downloaded=true;Ok(())
 }).await.map_err(|e|e.to_string())?}
 #[tauri::command]pub fn incremental_install(app:tauri::AppHandle)->Result<(),String>{

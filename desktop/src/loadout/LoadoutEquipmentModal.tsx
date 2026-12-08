@@ -1,6 +1,6 @@
 import { Download, Search, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MOTION_DURATIONS, MOTION_SPRINGS } from '../motionModel.ts';
 import { useMotion } from '../MotionProvider.tsx';
@@ -8,6 +8,8 @@ import { useEscapeHandler } from '../escapeStack.ts';
 import { useFocusTrap } from '../useFocusTrap.ts';
 import { searchText } from '../searchText.ts';
 import type { LoadoutCatalogItem } from '../assistant/loadoutModel.ts';
+
+const EQUIP_PAGE_SIZE = 80;
 
 const EQUIP_CATEGORY_GROUPS: readonly {
   id: string;
@@ -57,6 +59,7 @@ export function LoadoutEquipmentModal({
   const modalRef = useRef<HTMLDivElement>(null);
   const [catFilter, setCatFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(EQUIP_PAGE_SIZE);
 
   useFocusTrap(open, modalRef, { autoFocus: false, restoreFocus: true });
   useEscapeHandler(open, () => {
@@ -64,20 +67,27 @@ export function LoadoutEquipmentModal({
     return true;
   });
 
-  const filtered = useMemo(() => {
+  useEffect(() => {
+    setVisibleLimit(EQUIP_PAGE_SIZE);
+  }, [catFilter, query, open]);
+
+  const allFiltered = useMemo(() => {
     const group = EQUIP_CATEGORY_GROUPS.find(g => g.id === catFilter);
     const cats = group?.cats ?? [];
     const q = query.trim();
-    return equipmentList
-      .filter(item => {
-        if (cats.length > 0 && !cats.includes((item.category ?? '').toLowerCase())) {
-          return false;
-        }
-        if (!q) return true;
-        return searchText(q, item.name, item.zh ?? '');
-      })
-      .slice(0, 80);
+    return equipmentList.filter(item => {
+      if (cats.length > 0 && !cats.includes((item.category ?? '').toLowerCase())) {
+        return false;
+      }
+      if (!q) return true;
+      return searchText(q, item.name, item.zh ?? '');
+    });
   }, [equipmentList, catFilter, query]);
+
+  const filtered = useMemo(
+    () => allFiltered.slice(0, visibleLimit),
+    [allFiltered, visibleLimit],
+  );
 
   if (typeof document === 'undefined') return null;
 
@@ -109,7 +119,14 @@ export function LoadoutEquipmentModal({
               transition={reduced ? { duration: MOTION_DURATIONS.t1Fade } : MOTION_SPRINGS.panel}
             >
               <div className="mlbModalHead">
-                <h3>{L('选择装备', 'Select Equipment')}</h3>
+                <h3>
+                  {L('选择装备', 'Select Equipment')}{' '}
+                  <small className="mlbTrayCount">
+                    ({allFiltered.length > filtered.length
+                      ? `${filtered.length} / ${allFiltered.length}`
+                      : allFiltered.length})
+                  </small>
+                </h3>
                 <button
                   type="button"
                   className="mlbIconBtn"
@@ -179,6 +196,35 @@ export function LoadoutEquipmentModal({
                     </button>
                   );
                 })}
+                {allFiltered.length > filtered.length && (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      display: 'flex',
+                      justifyContent: 'center',
+                      gap: 8,
+                      padding: '4px 0',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="mlbBtn is-compact"
+                      onClick={() => setVisibleLimit(prev => prev + EQUIP_PAGE_SIZE)}
+                    >
+                      {L(
+                        `加载更多 (${filtered.length} / ${allFiltered.length})`,
+                        `Show more (${filtered.length} / ${allFiltered.length})`,
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="mlbBtn is-compact is-ghost"
+                      onClick={() => setVisibleLimit(allFiltered.length)}
+                    >
+                      {L(`显示全部 (${allFiltered.length})`, `Show all (${allFiltered.length})`)}
+                    </button>
+                  </div>
+                )}
                 {filtered.length === 0 && (
                   <div className="mlbEmptyState">{L('未找到匹配装备', 'No matching equipment')}</div>
                 )}

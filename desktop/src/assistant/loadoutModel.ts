@@ -64,6 +64,7 @@ export type LoadoutCatalogItem = {
     baseDrain?: number;
     fusionLimit?: number;
     compatName?: string;
+    isExilus?: boolean;
     levelStats?: readonly { stats?: readonly string[] }[];
     levelStatsZh?: readonly { stats?: readonly string[] }[];
     cardImage?: string;
@@ -429,9 +430,197 @@ export function computeSlotDrain(params: {
     };
   }
   return {
-    effectiveDrain: isBonusSlot ? Math.round(raw * 0.8) : Math.round(raw * 1.25),
+    effectiveDrain: isBonusSlot ? Math.floor(raw * 0.8) : Math.round(raw * 1.25),
     match: 'mismatch',
   };
+}
+
+const EXILUS_MOD_NAMES = new Set<string>([
+  'acrobat',
+  'aerial ace',
+  'aero vantage',
+  'agility drift',
+  'air recon',
+  "amar's anguish",
+  'ammo drum',
+  'antitoxin',
+  'armored acrobatics',
+  'arrow mutation',
+  'aviator',
+  'battering maneuver',
+  "boreal's anguish",
+  'broad eye',
+  'cautious shot',
+  'coaction drift',
+  'controlled slide',
+  'cunning drift',
+  'diamond skin',
+  'dispatch overdrive',
+  'eagle eye',
+  'eject magazine',
+  'endurance drift',
+  'enemy sense',
+  'energizing shot',
+  'escape velocity',
+  'fatal acceleration',
+  'firewalker',
+  'flame repellent',
+  'focused defense',
+  'fomorian accelerant',
+  'handspring',
+  'hawk eye',
+  'heavy impact',
+  'hush',
+  'hysterical assault',
+  'ice spring',
+  'insulation',
+  'intruder',
+  'ironclad flight',
+  'kinetic diversion',
+  'lethal momentum',
+  'lightning dash',
+  'lightning rod',
+  'lock and load',
+  'maglev',
+  'master thief',
+  "mesa's waltz",
+  'mobilize',
+  'motus signal',
+  "nira's anguish",
+  'overview',
+  'pain threshold',
+  'parry',
+  'patagium',
+  'peculiar audience',
+  'peculiar bloom',
+  'peculiar growth',
+  'piercing step',
+  'pistol ammo mutation',
+  'power drift',
+  'preparation',
+  'primed arrow mutation',
+  'primed pistol ammo mutation',
+  'primed rifle ammo mutation',
+  'primed shotgun ammo mutation',
+  'primed sniper ammo mutation',
+  'primed sure footed',
+  'proton pulse',
+  'reflex draw',
+  'rending turn',
+  'retribution',
+  'rifle ammo mutation',
+  'ruinous extension',
+  'rush',
+  'shell compression',
+  'shock absorbers',
+  'shotgun ammo mutation',
+  'silent battery',
+  'sinister reach',
+  'sniper ammo mutation',
+  'soft hands',
+  'speed drift',
+  'stabilizer',
+  'steady hands',
+  'stealth drift',
+  'streamlined form',
+  'suppress',
+  'sure footed',
+  'tactical reload',
+  'target acquired',
+  'terminal velocity',
+  "thief's wit",
+  'toxic flight',
+  'trick mag',
+  'twitch',
+  'vigilante pursuit',
+  'vigilante supplies',
+  'warm coat',
+  'whirlwind',
+]);
+
+export function isExilusMod(item: Pick<LoadoutCatalogItem, 'id' | 'name' | 'mod'>): boolean {
+  if (item.mod?.isExilus === true) return true;
+  if (item.mod?.isExilus === false) return false;
+  const name = (item.name ?? '').trim().toLowerCase().replace(/[’`]/g, "'");
+  if (EXILUS_MOD_NAMES.has(name)) return true;
+  const id = item.id ?? '';
+  if (/Exilus|OrokinChallengeMod|AmmoMutation|ParkourTwoMod/i.test(id)) return true;
+  return false;
+}
+
+const PRIMARY_SHOTGUN_FAMILIES = new Set<string>([
+  'arca plasmor',
+  'astilla',
+  'bassocyst',
+  'boar',
+  'bubonico',
+  'cedo',
+  'convectrix',
+  'corinth',
+  'drakgoon',
+  'exergis',
+  'felarx',
+  'hek',
+  'kohm',
+  'phage',
+  'phantasma',
+  'rauta',
+  'sobek',
+  'steflos',
+  'strun',
+  'tigris',
+]);
+
+const PRIMARY_BOW_FAMILIES = new Set<string>([
+  'attica',
+  'bramma',
+  'cernos',
+  'cinta',
+  'daikyu',
+  'dread',
+  'evensong',
+  'lenz',
+  'nagantaka',
+  'nataruk',
+  'nunchasa',
+  'paris',
+  'zhuge',
+]);
+
+const PRIMARY_SNIPER_FAMILIES = new Set<string>([
+  'komorex',
+  'lanka',
+  'perigale',
+  'rubico',
+  'snipetron',
+  'sporothrix',
+  'vectis',
+  'vulkar',
+]);
+
+const WEAPON_VARIANT_TOKEN_RE =
+  /(?:^|\s)(?:mk1-|prime|kuva|tenet|prisma|vandal|wraith|coda|incarnon|dex|vaykor|telos|synoid|secura|rakta|sancti|mara|mutalist|carmine|ceti|proboscis)(?=\s|$)/gi;
+
+export function classifyPrimaryWeaponSubtype(
+  equipment: Pick<LoadoutCatalogItem, 'name'> & { id?: string },
+): 'shotgun' | 'bow' | 'sniper' | 'rifle' {
+  const id = equipment.id ?? '';
+  const normalizedBase = (equipment.name ?? '')
+    .toLowerCase()
+    .replace(WEAPON_VARIANT_TOKEN_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (PRIMARY_SHOTGUN_FAMILIES.has(normalizedBase) || /shotgun/i.test(id) || /\bshotgun\b/i.test(normalizedBase)) {
+    return 'shotgun';
+  }
+  if (PRIMARY_BOW_FAMILIES.has(normalizedBase) || /\/bows\//i.test(id)) {
+    return 'bow';
+  }
+  if (PRIMARY_SNIPER_FAMILIES.has(normalizedBase) || /sniper/i.test(id)) {
+    return 'sniper';
+  }
+  return 'rifle';
 }
 
 const MELEE_WEAPON_CLASS_COMPATS = new Set([
@@ -482,7 +671,7 @@ export function isNonEquippableCatalogMod(modItem: Pick<LoadoutCatalogItem, 'id'
 
 export function isModCompatibleWithEquipment(
   modItem: LoadoutCatalogItem,
-  equipment: Pick<LoadoutCatalogItem, 'name' | 'zh' | 'category'>,
+  equipment: Pick<LoadoutCatalogItem, 'name' | 'zh' | 'category'> & { id?: string },
   slotKind: LoadoutSlotKind,
 ): boolean {
   if (slotKind === 'arcane') {
@@ -526,6 +715,8 @@ export function isModCompatibleWithEquipment(
     return compat === 'claws' || compat === 'posture';
   }
 
+  if (slotKind === 'exilus' && !isExilusMod(modItem)) return false;
+
   if (!compat) return false;
   if (compat === 'any') return true;
 
@@ -538,7 +729,15 @@ export function isModCompatibleWithEquipment(
     return compat === 'warframe';
   }
   if (eqCat === 'primary') {
-    return ['primary', 'rifle', 'shotgun', 'bow', 'sniper', 'assault rifle', 'launcher', 'beam'].includes(compat);
+    if (compat === 'primary') return true;
+    const subtype = classifyPrimaryWeaponSubtype(equipment);
+    if (compat === 'shotgun') return subtype === 'shotgun';
+    if (compat === 'bow') return subtype === 'bow';
+    if (compat === 'sniper') return subtype === 'sniper';
+    if (['rifle', 'assault rifle', 'launcher', 'beam'].includes(compat)) {
+      return subtype !== 'shotgun';
+    }
+    return false;
   }
   if (eqCat === 'secondary') {
     return ['secondary', 'pistol', 'tome', 'dual pistols'].includes(compat);
@@ -2320,6 +2519,7 @@ export function encodeLoadoutShareCode(draft: LoadoutDraft): string {
 export function decodeLoadoutShareCode(
   rawCode: string,
   catalog: readonly LoadoutCatalogItem[],
+  en = false,
 ): LoadoutDraft | null {
   const trimmed = rawCode.trim();
   const match = trimmed.match(/TLB1:[A-Za-z0-9_-]+/);
@@ -2353,15 +2553,18 @@ export function decodeLoadoutShareCode(
         }
       }
     }
+    const eqLabel = en ? eq?.name || eq?.zh : eq?.zh || eq?.name;
     return {
       title:
         typeof parsed.n === 'string' && parsed.n.trim()
           ? parsed.n.trim().slice(0, 80)
-          : `${eq?.zh || eq?.name || 'Imported'} 配卡`,
+          : en
+            ? `${eqLabel || 'Imported'} Build`
+            : `${eqLabel || '导入'} 配卡`,
       equipmentId: parsed.eq.trim(),
-      equipmentName: eq?.zh || eq?.name,
+      equipmentName: eqLabel,
       hasCatalystOrReactor: parsed.o !== 0,
-      sourceLabel: '分享码导入',
+      sourceLabel: en ? 'Share code import' : '分享码导入',
       slots,
     };
   } catch {

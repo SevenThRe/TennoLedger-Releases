@@ -2,6 +2,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { computeCapacityBarState } from '../assistant/loadoutBuilderModel.ts';
 import type { ModPolarity, ResolvedBuildLoadout } from '../assistant/loadoutModel.ts';
+import { useEscapeHandler } from '../escapeStack.ts';
 import { MOTION_DURATIONS } from '../motionModel.ts';
 import { MotionNumber, useMotion } from '../MotionProvider.tsx';
 import {
@@ -51,6 +52,11 @@ export default function LoadoutModCanvas({
     setOpenPolaritySlotIndex(null);
   }, [editMode, resolved.equipment.id]);
 
+  useEscapeHandler(openPolaritySlotIndex !== null, () => {
+    setOpenPolaritySlotIndex(null);
+    return true;
+  });
+
   useEffect(() => {
     if (openPolaritySlotIndex === null) return;
     const handleOutside = (e: MouseEvent) => {
@@ -58,14 +64,9 @@ export default function LoadoutModCanvas({
       if (target?.closest('.mlbPolPopover') || target?.closest('.mlbPolBtn')) return;
       setOpenPolaritySlotIndex(null);
     };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenPolaritySlotIndex(null);
-    };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
     };
   }, [openPolaritySlotIndex]);
 

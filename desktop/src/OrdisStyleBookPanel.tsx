@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
   Eye,
@@ -27,7 +27,12 @@ import {
   analyzeRepliesStyleDrift,
   type StyleDriftSummary,
   type StyleReflectionRecord,
+  type StyleReplySample,
 } from './assistant/styleReflectionModel';
+import {
+  listAssistantSessions,
+  loadAssistantSession,
+} from './assistant/sessionRuntime';
 import {
   configureSubtitleObserver,
   deleteStyleQuote,
@@ -99,8 +104,18 @@ export function OrdisStyleBookPanel({
   const [probing, setProbing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [driftSummary, setDriftSummary] = useState<StyleDriftSummary | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const [list, status, refl] = await Promise.all([
       listStyleQuotes({
         accountScope,
@@ -116,6 +131,7 @@ export function OrdisStyleBookPanel({
         limit: 6,
       }).catch(() => [] as StyleReflectionRecord[]),
     ]);
+    if (!mountedRef.current || loadSeqRef.current !== seq) return;
     setQuotes(list);
     setObserverStatus(status);
     setReflections(refl);
@@ -166,6 +182,7 @@ export function OrdisStyleBookPanel({
         lang,
         accountScope,
       });
+      if (!mountedRef.current) return;
       setObserverStatus(nextStatus);
       const prevOverride = await loadStyleProfileOverride(accountScope, styleProfileId, lang);
       await saveStyleProfileOverride(accountScope, {
@@ -179,10 +196,11 @@ export function OrdisStyleBookPanel({
         antiSlopJson:
           prevOverride?.antiSlopJson ??
           JSON.stringify(en ? baseProfile.antiSlopForbiddenEn : baseProfile.antiSlopForbiddenZh),
-        enableStyleRag: baseProfile.enableStyleRag,
+        enableStyleRag: prevOverride?.enableStyleRag ?? baseProfile.enableStyleRag,
         observerEnabled: Boolean(nextStatus?.enabled),
         observerSpeaker: baseProfile.observerSpeaker ?? 'ordis',
       });
+      if (!mountedRef.current) return;
       setFeedback(
         nextStatus?.enabled
           ? L(
@@ -192,9 +210,9 @@ export function OrdisStyleBookPanel({
           : L('已关闭游戏内字幕观测。', 'In-game subtitle observer disabled.'),
       );
     } catch (err) {
-      setFeedback(localizeBackendError(err, lang));
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -296,26 +314,64 @@ export function OrdisStyleBookPanel({
   };
 
   const handleRunDriftCheck = async () => {
-    const summary = analyzeRepliesStyleDrift({
-      quotes,
-      replies: [],
-      lang,
-      profile: baseProfile,
-    });
-    setDriftSummary(summary);
-    if (native) {
-      await saveStyleReflection(accountScope, {
-        styleProfileId,
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const sessions = await listAssistantSessions(accountScope).catch(() => []);
+      const replies: StyleReplySample[] = [];
+      for (const s of sessions.slice(0, 4)) {
+        if (replies.length >= 16) break;
+        const detail = await loadAssistantSession(accountScope, s.id).catch(() => null);
+        if (!detail || !Array.isArray(detail.messages)) continue;
+        let lastUserPrompt = '';
+        for (const msg of detail.messages) {
+          if (msg.role === 'user') {
+            lastUserPrompt = msg.content.trim();
+          } else if (msg.role === 'assistant' && !msg.error && msg.content.trim()) {
+            replies.push({
+              id: msg.id,
+              userPrompt: lastUserPrompt,
+              assistantReply: msg.content.trim(),
+            });
+            if (replies.length >= 16) break;
+          }
+        }
+      }
+      if (!mountedRef.current) return;
+      const summary = analyzeRepliesStyleDrift({
+        quotes,
+        replies,
         lang,
-        styleDnaVersion: baseProfile.styleDnaVersion,
-        observedQuoteCount: counts.observed,
-        evaluatedReplyCount: summary.evaluatedReplyCount,
-        metricsJson: JSON.stringify(summary),
-        aiSlopFindingsJson: JSON.stringify(summary.topAiSlopPhrases),
-        proposedRulesJson: JSON.stringify(summary.recommendedAdjustments),
-        status: 'draft',
+        profile: baseProfile,
       });
-      await loadAll();
+      setDriftSummary(summary);
+      if (summary.evaluatedReplyCount === 0) {
+        setFeedback(
+          L(
+            '当前账号暂无近期助手回复可供体检，已跳过空草稿写入。',
+            'No recent assistant replies found for this account; skipped empty reflection draft.',
+          ),
+        );
+        return;
+      }
+      if (native) {
+        await saveStyleReflection(accountScope, {
+          styleProfileId,
+          lang,
+          styleDnaVersion: baseProfile.styleDnaVersion,
+          observedQuoteCount: counts.observed,
+          evaluatedReplyCount: summary.evaluatedReplyCount,
+          metricsJson: JSON.stringify(summary),
+          aiSlopFindingsJson: JSON.stringify(summary.topAiSlopPhrases),
+          proposedRulesJson: JSON.stringify(summary.recommendedAdjustments),
+          status: 'draft',
+        });
+        await loadAll();
+      }
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 

@@ -210,8 +210,61 @@ test('HTTP server ingests WFM orders & rivens into SQLite WAL and serves summari
     assert.equal(evalRes.ok, true);
     assert.equal(evalRes.valuation.matchedAuctions, 3);
     assert.equal(evalRes.valuation.grade, 'S+');
+
+    const badUri = await fetch(`${ctx.baseUrl}/api/v1/items/%E0%A4%A/summary`);
+    assert.equal(badUri.status, 400);
+    const badCandlesUri = await fetch(`${ctx.baseUrl}/api/v1/items/%E0%A4%A/candles`);
+    assert.equal(badCandlesUri.status, 400);
   } finally {
     await ctx.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('aggregateOhlcvCandles strips wash-trade spikes from high/close and evaluateRiven deduplicates stats & normalizes WFM slugs', () => {
+  const ts = Date.UTC(2026, 0, 1, 12, 0, 0);
+  const ticks = [100, 102, 101, 100, 101, 99999].map((price, idx) => ({
+    ts: new Date(ts + idx * 1000).toISOString(),
+    price,
+    volume: 1,
+  }));
+  const candles = aggregateOhlcvCandles(ticks, '30d', ts + 60_000);
+  assert.equal(candles.length, 1);
+  assert.equal(candles[0].open, 100);
+  assert.equal(candles[0].high, 102);
+  assert.equal(candles[0].low, 100);
+  assert.equal(candles[0].close, 101);
+  assert.equal(candles[0].median, 101);
+  assert.equal(candles[0].outliersRemoved, 1);
+
+  const dup = evaluateRiven({
+    weapon: 'torid',
+    positives: ['multishot', 'multishot', 'multishot'],
+    negative: 'zoom',
+    disposition: 1.5,
+  });
+  const single = evaluateRiven({
+    weapon: 'torid',
+    positives: ['multishot'],
+    negative: 'zoom',
+    disposition: 1.5,
+  });
+  assert.equal(dup.synergyScore, single.synergyScore);
+  assert.notEqual(dup.grade, 'S+');
+
+  const wfmSlugs = evaluateRiven({
+    weapon: 'mara_detron',
+    positives: ['base_damage_/_melee_damage', 'toxin_damage', 'fire_rate_/_attack_speed'],
+    negative: 'impact_damage',
+    disposition: 1.5,
+  });
+  const shortSlugs = evaluateRiven({
+    weapon: 'mara_detron',
+    positives: ['damage', 'toxin', 'fire_rate'],
+    negative: 'impact',
+    disposition: 1.5,
+  });
+  assert.equal(wfmSlugs.grade, shortSlugs.grade);
+  assert.equal(wfmSlugs.synergyScore, shortSlugs.synergyScore);
+  assert.equal(wfmSlugs.breakdown.negativeAssessment, 'harmless_boost');
 });

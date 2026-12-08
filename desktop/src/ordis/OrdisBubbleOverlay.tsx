@@ -38,7 +38,12 @@ export type OrdisBubbleOverlayProps = {
   onBubblePauseChange: (paused: boolean) => void;
   onDismissBubble: () => void;
   onOpenQuickAsk: (fromBubble?: BubbleState | null) => void;
-  onOpenAssistant: (tab?: 'copilot' | 'todo' | 'routine') => void;
+  onOpenAssistant: (
+    tab?: 'copilot' | 'todo' | 'routine',
+    prompt?: string,
+    autoSend?: boolean,
+    sessionId?: string,
+  ) => void;
 };
 
 export function OrdisBubbleOverlay(props: OrdisBubbleOverlayProps) {
@@ -97,6 +102,11 @@ export function OrdisBubbleOverlay(props: OrdisBubbleOverlayProps) {
         below={bubbleBelow}
         onDismiss={onDismissReaction}
         onPauseChange={onReactionPauseChange}
+        onOpenPrompt={
+          isDesktopMode
+            ? (prompt, autoSend) => onOpenAssistant('copilot', prompt, autoSend)
+            : undefined
+        }
       />
 
       <AnimatePresence>
@@ -299,6 +309,7 @@ export function OrdisBubbleOverlay(props: OrdisBubbleOverlayProps) {
                 {foundryPreviewItems.length === 1 && singleNotice ? (
                   <span
                     className="ordisFoundryThumb"
+                    style={{ position: 'relative' }}
                     title={L(singleNotice.nameZh || singleNotice.nameEn, singleNotice.nameEn)}
                   >
                     <Artwork
@@ -309,6 +320,17 @@ export function OrdisBubbleOverlay(props: OrdisBubbleOverlayProps) {
                         imageUrl: singleNotice.imageUrl,
                       }}
                     />
+                    {foundryOverflowCount > 0 && (
+                      <span
+                        className="ordisFoundryFanOverflow"
+                        title={L(
+                          `另有 ${foundryOverflowCount} 件已完工`,
+                          `+${foundryOverflowCount} more ready`,
+                        )}
+                      >
+                        +{foundryOverflowCount}
+                      </span>
+                    )}
                   </span>
                 ) : (
                   <div

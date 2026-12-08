@@ -613,13 +613,26 @@ export function deriveWorkflowActionsFromToolRuns(
   return [...counts.entries()].map(([action, count]) => ({ action, count }));
 }
 
+function hashProceduralSegment(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `u_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 function normalizeProceduralKey(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return '';
+  const ascii = trimmed
     .replace(/[^a-z0-9_:-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40);
+  if (ascii && /[a-z0-9]/.test(ascii)) {
+    return ascii;
+  }
+  return hashProceduralSegment(trimmed);
 }
 
 function analyzeProceduralHabitSignals(input: LocalHabitTelemetryInput): ProceduralHabitSignal[] {
@@ -707,14 +720,19 @@ function analyzeProceduralHabitSignals(input: LocalHabitTelemetryInput): Procedu
       .slice(0, 2);
     for (const sub of topSubs) {
       const keySlug = normalizeProceduralKey(`${sub.from}_${sub.to}`);
-      const fromEn = sanitizeAsciiEn(sub.from) || sub.from;
-      const toEn = sanitizeAsciiEn(sub.to) || sub.to;
+      const fromAscii = sanitizeAsciiEn(sub.from);
+      const toAscii = sanitizeAsciiEn(sub.to);
+      const fromEn = fromAscii || sub.from;
+      const toEn = toAscii || sub.to;
       out.push({
         key: `mod_sub:${keySlug}`,
         topicKey: `proc:mod_sub:${normalizeProceduralKey(sub.from)}`,
         category: 'playstyle',
         ruleZh: `配卡替换习惯：常将 ${sub.from} 替换为 ${sub.to}`,
-        ruleEn: sanitizeAsciiEn(`Mod substitution habit: frequently swaps ${fromEn} for ${toEn}`),
+        ruleEn:
+          fromAscii && toAscii
+            ? sanitizeAsciiEn(`Mod substitution habit: frequently swaps ${fromEn} for ${toEn}`)
+            : `Mod substitution habit: frequently swaps "${fromEn}" for "${toEn}"`,
         importance: 3,
         confidence: clampConfidence(0.64 + Math.min(0.3, sub.count * 0.08)),
         evidenceCount: sub.count,

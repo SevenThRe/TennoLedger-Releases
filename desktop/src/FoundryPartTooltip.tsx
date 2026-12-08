@@ -15,6 +15,7 @@ import {
  type RawPartDrop,
 } from './foundryPartAcquisitionModel';
 import {openInventoryTrade} from './inventoryTrade';
+import {isBarePartName,itemName,qualifyPartWithParent} from './itemNames';
 import type {Sources} from './masteryModel';
 import type {OpenWorldZone} from './miningCatalogModel';
 import {popoverMotionProps,useMotion} from './MotionProvider';
@@ -625,11 +626,16 @@ export default function FoundryPartTooltip({
           className="foundryPartSecondaryBtn is-wfm"
           onClick={()=>{
            onDismiss();
+           const partWithId=target.partItem?{...target.partItem,id:target.partId}:undefined;
+           const rawEnglishName=partWithId?itemName(partWithId,true):target.partName;
+           const englishName=partWithId&&isBarePartName(rawEnglishName)&&target.parentItem
+            ?qualifyPartWithParent(target.partId,partWithId,target.parentItem,()=>rawEnglishName,undefined,true)
+            :rawEnglishName;
            openInventoryTrade({
             id:target.partId,
             slug:target.tradeSlug!,
             name:target.partName,
-            englishName:target.partItem?.name??target.partName,
+            englishName,
            });
           }}
          >

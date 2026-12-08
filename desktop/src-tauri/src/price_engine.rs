@@ -1957,6 +1957,8 @@ impl PriceEngine {
             seeded = true;
         }
         let client = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(3))
             .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
@@ -1983,6 +1985,9 @@ impl PriceEngine {
     pub fn request(&self, slug: &str, platform: &str) -> Result<(), String> {
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
             return Err("Invalid platform".into());
+        }
+        if !valid_catalog_slug(slug) {
+            return Err("Invalid market slug".into());
         }
         let db = self.db.lock().map_err(err)?;
         let exists: bool = db
@@ -2029,6 +2034,9 @@ impl PriceEngine {
                 )
                 .map_err(err)?;
             for slug in slugs {
+                if !valid_catalog_slug(slug) {
+                    continue;
+                }
                 let exists: bool = check
                     .query_row([slug.as_str()], |r| r.get(0))
                     .map_err(err)?;
@@ -2266,6 +2274,8 @@ impl PriceEngine {
         let cache = PRICE_CLIENT_CACHE.get_or_init(|| Mutex::new(None));
         crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
             builder
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(8))
                 .connect_timeout(Duration::from_secs(3))
                 .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
@@ -2273,6 +2283,9 @@ impl PriceEngine {
         .unwrap_or_else(|_| self.client.clone())
     }
     fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
+        if !valid_catalog_slug(slug) {
+            return Err("Invalid market slug".into());
+        }
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
             return Err("Price engine stopped".into());
         }
@@ -2288,7 +2301,7 @@ impl PriceEngine {
                 .headers()
                 .get("Retry-After")
                 .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.parse().ok())
+                .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(60);
             crate::wm_rate::backoff(retry);
             return Err(format!("HTTP 429; retry after {retry}s"));
@@ -2386,24 +2399,35 @@ impl PriceEngine {
                 .headers()
                 .get("Retry-After")
                 .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.parse().ok())
+                .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(60);
             crate::wm_rate::backoff(retry);
             return Err(format!("HTTP 429; retry after {retry}s"));
         }
         let response = response.error_for_status().map_err(err)?;
         let body: Value = read_bounded_json(response)?;
+        if body.get("error").is_some_and(|v| !v.is_null()) {
+            return Err("WM error response".into());
+        }
         let rows = body["data"]
             .as_array()
             .filter(|r| r.len() > 100)
             .ok_or("Invalid WM catalog")?;
+        let mut validated = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(slug) = valid_catalog_row(row) {
+                validated.push((slug, row.to_string()));
+            }
+        }
+        if validated.len() <= 100 {
+            return Err("Invalid WM catalog".into());
+        }
         let mut db = self.db.lock().map_err(err)?;
         let tx = db.transaction().map_err(err)?;
-        for row in rows {
-            let slug = row["slug"].as_str().ok_or("Missing slug")?;
+        for (slug, payload) in validated {
             tx.execute(
                 "INSERT OR REPLACE INTO price_catalog VALUES(?1,?2)",
-                params![slug, row.to_string()],
+                params![slug, payload],
             )
             .map_err(err)?;
         }
@@ -2552,5 +2576,57 @@ impl PriceEngine {
         q["stale"] = json!(!age.is_some_and(|a| (0..=900).contains(&a)));
         q["error"] = json!(error);
         Ok(q)
+    }
+}
+
+fn valid_catalog_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 100
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn valid_catalog_row(row: &Value) -> Option<&str> {
+    let slug = row.get("slug").and_then(Value::as_str)?;
+    if !valid_catalog_slug(slug) {
+        return None;
+    }
+    if !row.get("i18n").is_some_and(Value::is_object) {
+        return None;
+    }
+    Some(slug)
+}
+
+#[cfg(test)]
+mod catalog_validation_tests {
+    use super::*;
+
+    #[test]
+    fn request_rejects_path_traversal_slugs_even_if_present_in_catalog() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-price-slug-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("prices.sqlite3");
+        let service = PriceEngine::open(&db_path).unwrap();
+        service
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO price_catalog VALUES('../evil','{\"slug\":\"../evil\",\"i18n\":{}}')",
+                [],
+            )
+            .unwrap();
+        assert!(service.request("../evil", "pc").is_err());
+        assert!(service.request("bad?query=1", "pc").is_err());
+        assert!(valid_catalog_row(&json!({"slug": "serration", "i18n": {"en": {}}})).is_some());
+        assert!(valid_catalog_row(&json!({"slug": "serration"})).is_none());
+        assert!(valid_catalog_row(&json!({"slug": "../evil", "i18n": {}})).is_none());
+        drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

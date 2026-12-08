@@ -435,3 +435,12 @@ def test_stateful_pitch_shifter_chunk_invariance_and_pitch_drop() -> None:
     freqs = np.fft.rfftfreq(tail.size, 1.0 / sr)
     peak_hz = float(freqs[int(np.argmax(np.abs(np.fft.rfft(tail))))])
     assert 155.0 <= peak_hz <= 195.0
+
+
+def test_match_rms_sanitizes_nan_without_poisoning_buffer() -> None:
+    audio = np.full(1000, 0.25, dtype=np.float32)
+    audio[500] = np.nan
+    out = match_rms(AudioBuffer(samples=audio, sample_rate=24000), target_rms_db=-16.0)
+    assert int(np.isnan(out.samples).sum()) == 0
+    assert np.all(np.isfinite(out.samples))
+    assert float(np.max(np.abs(out.samples))) > 0.05

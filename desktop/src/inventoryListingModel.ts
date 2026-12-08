@@ -17,6 +17,7 @@ export function listingParts(parts:readonly ListingPart[]):ListingPart[]{
  return [...counts].sort(([a],[b])=>a.localeCompare(b)).map(([id,quantity])=>({id,quantity}));
 }
 const SUPPLY_WALL_MIN_QUANTITY=3;
+const AUTO_DEVIATION_WARNING='售价偏离参考价 / Price deviates from reference';
 function trimUpperListingOutliers(offers:ListingOffer[]):ListingOffer[]{
  const out=[...offers];
  if(out.length<=1)return out;
@@ -49,7 +50,7 @@ export function listingPrice(quote:ListingQuote|undefined,o:ListingOptions,now:n
  const price=Math.max(o.minimum,Math.min(o.maximum,Math.round(o.percent?base*(1+o.offset/100):base+o.offset)));
  if(quote.fallbackOnline)warnings.push('暂无游戏中卖家，已参考在线卖家报价 / No in-game sellers; referenced online sellers');
  if(rawOffers.length<3)warnings.push('报价少于 3 名卖家 / Fewer than 3 sellers');
- if(Math.abs(price-reference)>o.deviationPlat||Math.abs(price-reference)/reference*100>o.deviationPercent)warnings.push('售价偏离参考价 / Price deviates from reference');
+ if(Math.abs(price-reference)>o.deviationPlat||Math.abs(price-reference)/reference*100>o.deviationPercent)warnings.push(AUTO_DEVIATION_WARNING);
  return {price,reference,warnings,reason:''};
 }
 /** All set and part rows draw from one ledger. Unknown stock never means zero. */
@@ -85,7 +86,7 @@ export function allocateListings(candidates:readonly ListingCandidate[],stock:Re
   if(c.maxAdditional!=null&&(!validQuantity(c.maxAdditional)||c.maxAdditional===0))reason='已有订单达到数量上限 / Existing order at quantity limit';
   if(c.blockedReason)reason=c.blockedReason;
   if(selection&&!selection.has(c.id))reason='未选择 / Not selected';
-  if(edit){if(!Number.isSafeInteger(edit.quantity)||edit.quantity<1||edit.quantity>quantity||!Number.isSafeInteger(edit.price)||edit.price<options.minimum||edit.price>options.maximum)reason='手动数量或价格超出范围 / Invalid override';else {quantity=edit.quantity;price=edit.price;if(q.reference!==null&&(Math.abs(price-q.reference)>options.deviationPlat||Math.abs(price-q.reference)/q.reference*100>options.deviationPercent))warnings.push('手动售价偏离参考价 / Manual price deviation');}}
+  if(edit){if(!Number.isSafeInteger(edit.quantity)||edit.quantity<1||edit.quantity>quantity||!Number.isSafeInteger(edit.price)||edit.price<options.minimum||edit.price>options.maximum)reason='手动数量或价格超出范围 / Invalid override';else {quantity=edit.quantity;price=edit.price;warnings=warnings.filter(w=>w!==AUTO_DEVIATION_WARNING);if(q.reference!==null&&(Math.abs(price-q.reference)>options.deviationPlat||Math.abs(price-q.reference)/q.reference*100>options.deviationPercent))warnings.push('手动售价偏离参考价 / Manual price deviation');}}
   if(accepted>=options.maxOrders&&!reason)reason='已达本次数量限制 / Order limit reached';
   if(reason||price===null)quantity=0;
   if(quantity){accepted++;for(const p of c.parts)left[p.id]!-=p.quantity*quantity;}

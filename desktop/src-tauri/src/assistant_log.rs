@@ -63,36 +63,73 @@ impl AgentLogStore {
         bytes.push(b'\n');
 
         let current_size = std::fs::metadata(self.file(0)).map(|m| m.len()).unwrap_or(0);
+        let mut truncate_active = false;
         if current_size.saturating_add(bytes.len() as u64) > self.limit {
             if self.file(2).exists() {
                 let _ = std::fs::remove_file(self.file(2));
             }
             for n in (0..2).rev() {
                 if self.file(n).exists() {
-                    let _ = std::fs::rename(self.file(n), self.file(n + 1));
+                    if std::fs::rename(self.file(n), self.file(n + 1)).is_err() {
+                        let _ = std::fs::remove_file(self.file(n + 1));
+                        let _ = std::fs::rename(self.file(n), self.file(n + 1));
+                    }
                 }
+            }
+            if std::fs::metadata(self.file(0))
+                .map(|m| m.len())
+                .unwrap_or(0)
+                .saturating_add(bytes.len() as u64)
+                > self.limit
+            {
+                truncate_active = true;
             }
         }
 
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.file(0))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true);
+        if truncate_active {
+            opts.truncate(true);
+        } else {
+            opts.append(true);
+        }
+        let mut f = opts.open(self.file(0))?;
         f.write_all(&bytes)?;
         f.flush()
     }
 
     fn tail(&self, limit: usize) -> Vec<Value> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
         let cap = limit.clamp(1, MAX_TAIL_ENTRIES);
         let mut rows = Vec::new();
         for n in (0..3).rev() {
-            let Ok(bytes) = std::fs::read(self.file(n)) else {
+            let Ok(mut file) = std::fs::File::open(self.file(n)) else {
                 continue;
             };
-            if bytes.len() as u64 > self.limit + 65_536 {
+            let Ok(len) = file.metadata().map(|m| m.len()) else {
+                continue;
+            };
+            let max_read = self.limit.max(65_536);
+            let mut seeked = false;
+            if len > max_read {
+                if file.seek(SeekFrom::Start(len - max_read)).is_err() {
+                    continue;
+                }
+                seeked = true;
+            }
+            let mut bytes = Vec::new();
+            if file.take(max_read + 65_536).read_to_end(&mut bytes).is_err() {
                 continue;
             }
-            for line in bytes.split(|b| *b == b'\n') {
+            let mut slice = bytes.as_slice();
+            if seeked {
+                if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
+                    slice = &slice[pos + 1..];
+                } else {
+                    continue;
+                }
+            }
+            for line in slice.split(|b| *b == b'\n') {
                 if line.is_empty() || line.len() > MAX_LINE_BYTES + 2048 {
                     continue;
                 }
@@ -260,6 +297,28 @@ mod tests {
         let rows = store.tail(20);
         assert!(rows.iter().any(|r| r["turnId"] == "turn-7"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_reads_latest_entries_from_oversized_active_log() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-agent-log-oversize-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = AgentLogStore::new(dir.clone(), 4096).expect("create log store");
+        let mut payload = Vec::new();
+        for i in 0..1200 {
+            let line = format!("{{\"turnId\":\"old-{i}\",\"pad\":\"{}\"}}\n", "x".repeat(60));
+            payload.extend_from_slice(line.as_bytes());
+        }
+        payload.extend_from_slice(b"{\"turnId\":\"latest\"}\n");
+        std::fs::write(store.file(0), &payload).unwrap();
+        assert!(payload.len() as u64 > 4096 + 65_536);
+
+        let rows = store.tail(10);
+        assert!(rows.iter().any(|r| r["turnId"] == "latest"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

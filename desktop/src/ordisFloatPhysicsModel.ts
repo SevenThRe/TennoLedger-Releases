@@ -4,7 +4,7 @@
  *   - Drag-release throw/fling inertia with exponential damping and screen-edge bounce
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
-import type { ScreenMonitorWorkArea } from './ordisFloatModel.ts';
+import { pickMonitorForPoint, type ScreenMonitorWorkArea } from './ordisFloatModel.ts';
 import type { OrdisEyeLook, OrdisFacing } from './ordisModel.ts';
 
 export type OrdisFlingBounds = {
@@ -146,7 +146,8 @@ export function createOrdisFlingState(
   let safeVx = Number.isFinite(vx) ? vx : 0;
   let safeVy = Number.isFinite(vy) ? vy : 0;
   const speed = Math.hypot(safeVx, safeVy);
-  const cap = Math.max(1, maxSpeed);
+  const safeMaxSpeed = Number.isFinite(maxSpeed) ? maxSpeed : DEFAULT_FLING_MAX_SPEED;
+  const cap = Math.max(1, safeMaxSpeed);
   if (speed > cap) {
     const scale = cap / speed;
     safeVx *= scale;
@@ -183,7 +184,13 @@ export function stepOrdisFling(
   const dtFrames = clamp(Number.isFinite(dtMs) ? dtMs / 16 : 1, 0.2, 2.5);
   const frictionBase = clamp(options?.frictionPerFrame ?? DEFAULT_FLING_FRICTION_PER_FRAME, 0.7, 0.99);
   const restitution = clamp(options?.restitution ?? DEFAULT_FLING_RESTITUTION, 0.1, 0.95);
-  const stopSpeed = Math.max(0.05, options?.stopSpeed ?? DEFAULT_FLING_STOP_SPEED);
+  const rawStopSpeed = options?.stopSpeed;
+  const stopSpeed = Math.max(
+    0.05,
+    typeof rawStopSpeed === 'number' && Number.isFinite(rawStopSpeed)
+      ? rawStopSpeed
+      : DEFAULT_FLING_STOP_SPEED,
+  );
 
   const minX = Math.min(bounds.minX, bounds.maxX);
   const maxX = Math.max(bounds.minX, bounds.maxX);
@@ -264,14 +271,12 @@ export function computeDesktopFlingBounds(
   marginLogical = 8,
 ): { bounds: OrdisFlingBounds; scaleFactor: number } | null {
   if (!monitors.length) return null;
-  const match =
-    monitors.find(
-      m =>
-        petX >= m.x &&
-        petX <= m.x + m.width &&
-        petY >= m.y &&
-        petY <= m.y + m.height,
-    ) ?? monitors[0];
+  const probeScale =
+    Number.isFinite(monitors[0].scaleFactor) && monitors[0].scaleFactor > 0
+      ? monitors[0].scaleFactor
+      : 1;
+  const halfPet = (petSizeLogical * probeScale) / 2;
+  const match = pickMonitorForPoint(petX + halfPet, petY + halfPet, monitors);
   const scale = Number.isFinite(match.scaleFactor) && match.scaleFactor > 0 ? match.scaleFactor : 1;
   const petPhys = Math.round(petSizeLogical * scale);
   const padPhys = Math.round(marginLogical * scale);
@@ -327,6 +332,7 @@ export function findWindowPerchTarget(
   petSizePhys: number,
   windows: readonly DesktopWindowRect[],
   snapThresholdPhys = 56,
+  monitors?: readonly ScreenMonitorWorkArea[],
 ): WindowPerchTarget | null {
   if (
     !Number.isFinite(petX) ||
@@ -342,6 +348,7 @@ export function findWindowPerchTarget(
   const petCenterX = petX + petSizePhys / 2;
   const petBottomY = petY + petSizePhys;
   let best: WindowPerchTarget | null = null;
+  const minHeadroom = Math.round(petSizePhys * 0.5);
 
   for (const win of windows) {
     if (
@@ -354,8 +361,16 @@ export function findWindowPerchTarget(
     ) {
       continue;
     }
-    // Skip maximized/top-flush windows with no room above their titlebar.
-    if (win.y < Math.round(petSizePhys * 0.5)) continue;
+    if (monitors && monitors.length > 0) {
+      const mon = pickMonitorForPoint(
+        win.x + win.width / 2,
+        win.y + Math.min(win.height / 2, 40),
+        monitors,
+      );
+      if (win.y - mon.y < minHeadroom) continue;
+    } else if (win.y >= 0 && win.y < minHeadroom) {
+      continue;
+    }
 
     const horizMargin = petSizePhys * 0.25;
     if (petCenterX < win.x - horizMargin || petCenterX > win.x + win.width + horizMargin) {
@@ -495,6 +510,7 @@ export type PerchedWalkParams = {
   nowMs: number;
   dtSec: number;
   seed: number;
+  scaleFactor?: number;
   pauseMinMs?: number;
   pauseMaxMs?: number;
 };
@@ -518,10 +534,17 @@ function seededUnit(seed: number, salt: number): number {
 export function stepPerchedTitlebarWalk(params: PerchedWalkParams): PerchedWalkState {
   const safeWinWidth = Number.isFinite(params.windowWidth) ? params.windowWidth : 0;
   const safePetSize = Number.isFinite(params.petSize) && params.petSize > 0 ? params.petSize : 96;
-  const minOffsetX = PERCHED_TITLEBAR_LEFT_MARGIN;
+  const safeScale =
+    typeof params.scaleFactor === 'number' &&
+    Number.isFinite(params.scaleFactor) &&
+    params.scaleFactor > 0
+      ? params.scaleFactor
+      : 1;
+  const minOffsetX = Math.round(PERCHED_TITLEBAR_LEFT_MARGIN * safeScale);
+  const captionClearance = Math.round(PERCHED_TITLEBAR_CAPTION_CLEARANCE * safeScale);
   const maxOffsetX = Math.max(
-    24,
-    safeWinWidth - safePetSize - PERCHED_TITLEBAR_CAPTION_CLEARANCE,
+    minOffsetX + Math.round(8 * safeScale),
+    safeWinWidth - safePetSize - captionClearance,
   );
   const midOffsetX = (minOffsetX + maxOffsetX) / 2;
   const clampedCurrent = clamp(
@@ -544,7 +567,7 @@ export function stepPerchedTitlebarWalk(params: PerchedWalkParams): PerchedWalkS
       : Math.max(pauseMinMs, PERCHED_PAUSE_MAX_MS);
 
   const span = maxOffsetX - minOffsetX;
-  if (span < 12) {
+  if (span < Math.round(12 * safeScale)) {
     return {
       offsetX: round2(clampedCurrent),
       targetOffsetX: null,
@@ -572,7 +595,7 @@ export function stepPerchedTitlebarWalk(params: PerchedWalkParams): PerchedWalkS
       };
     }
     let candidate = minOffsetX + seededUnit(params.seed, 1.37) * span;
-    if (Math.abs(candidate - clampedCurrent) < Math.min(36, span * 0.3)) {
+    if (Math.abs(candidate - clampedCurrent) < Math.min(36 * safeScale, span * 0.3)) {
       const subUnit = seededUnit(params.seed, 3.91);
       candidate =
         clampedCurrent <= midOffsetX
@@ -593,7 +616,7 @@ export function stepPerchedTitlebarWalk(params: PerchedWalkParams): PerchedWalkS
   }
 
   const delta = activeTarget - clampedCurrent;
-  const stepPx = PERCHED_WALK_SPEED_PX_PER_SEC * safeDtSec;
+  const stepPx = PERCHED_WALK_SPEED_PX_PER_SEC * safeScale * safeDtSec;
   if (Math.abs(delta) <= Math.max(0.4, stepPx)) {
     const pauseMs = Math.round(
       pauseMinMs + seededUnit(params.seed, 7.13) * (pauseMaxMs - pauseMinMs),

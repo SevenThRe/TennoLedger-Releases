@@ -42,6 +42,58 @@ export interface LoadoutModTrayProps {
 
 const TRAY_PAGE_SIZE = 60;
 
+const RIVEN_VARIANT_RE =
+  /\b(prime|kuva|tenet|prisma|vandal|wraith|coda|incarnon|dex|vaykor|telos|synoid|secura|rakta|sancti|mara|mutalist|carmine|ceti|umbra)\b/g;
+
+export function normalizeRivenWeaponBase(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\bmk1-/g, '')
+    .replace(RIVEN_VARIANT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function resolveRivenKey(riven: Pick<Riven, 'id'>, fallbackIndex: number): string {
+  return riven.id?.trim() ? riven.id : `riven-${fallbackIndex}`;
+}
+
+export function doesRivenMatchEquipment(
+  riven: Pick<Riven, 'veiled' | 'weaponName' | 'weaponSlug' | 'name' | 'weaponPreviews'>,
+  equipment: { id?: string; name: string; zh?: string },
+): boolean {
+  if (riven.veiled) return false;
+  if (
+    equipment.id &&
+    riven.weaponPreviews?.some(preview => preview.weaponId === equipment.id)
+  ) {
+    return true;
+  }
+  const eqBase = normalizeRivenWeaponBase(equipment.name);
+  const eqZh = normalizeRivenWeaponBase(equipment.zh ?? '');
+
+  const candidates: string[] = [];
+  if (riven.weaponName?.trim()) candidates.push(riven.weaponName);
+  if (riven.weaponSlug?.trim()) candidates.push(riven.weaponSlug);
+  if (riven.weaponPreviews?.length) {
+    for (const preview of riven.weaponPreviews) {
+      if (preview.weaponName?.trim()) candidates.push(preview.weaponName);
+    }
+  }
+  if (candidates.length === 0 && riven.name?.trim()) {
+    candidates.push(riven.name);
+  }
+
+  for (const candidate of candidates) {
+    const targetNorm = normalizeRivenWeaponBase(candidate);
+    if (targetNorm.length < 2) continue;
+    if (eqBase.length >= 2 && targetNorm === eqBase) return true;
+    if (eqZh.length >= 2 && targetNorm === eqZh) return true;
+  }
+  return false;
+}
+
 const TRAY_POLARITY_FILTERS: readonly (ModPolarity | 'all')[] = [
   'all',
   'madurai',
@@ -289,19 +341,15 @@ export default function LoadoutModTray({
   const ownedMatchingRivens = useMemo(() => {
     const allRivens = inventory?.rivens ?? [];
     if (allRivens.length === 0) return [];
-    const eqName = resolvedEquipment.name.toLowerCase();
-    const eqZh = (resolvedEquipment.zh ?? '').toLowerCase();
-    const baseToken = eqName
-      .replace(/\b(prime|kuva|tenet|prisma|vandal|wraith|coda|incarnon|dex|mk1-)\b/g, '')
-      .trim();
-    return allRivens.filter(rv => {
-      const target = `${rv.weaponName ?? ''} ${rv.name ?? ''}`.toLowerCase();
-      if (!target.trim()) return false;
-      if (baseToken.length >= 3 && target.includes(baseToken)) return true;
-      if (eqZh.length >= 2 && target.includes(eqZh)) return true;
-      return false;
-    });
-  }, [inventory?.rivens, resolvedEquipment.name, resolvedEquipment.zh]);
+    const matched: { riven: Riven; rivenId: string }[] = [];
+    for (let idx = 0; idx < allRivens.length; idx += 1) {
+      const rv = allRivens[idx];
+      if (doesRivenMatchEquipment(rv, resolvedEquipment)) {
+        matched.push({ riven: rv, rivenId: resolveRivenKey(rv, idx) });
+      }
+    }
+    return matched;
+  }, [inventory?.rivens, resolvedEquipment]);
 
   const hasPosture = useMemo(
     () => resolved.slots.some(s => s.slotKind === 'posture'),
@@ -355,7 +403,7 @@ export default function LoadoutModTray({
     if (tab !== 'riven') return [];
     const q = query.trim();
     if (!q) return ownedMatchingRivens;
-    return ownedMatchingRivens.filter(rv =>
+    return ownedMatchingRivens.filter(({ riven: rv }) =>
       searchText(
         q,
         rv.weaponName ?? '',
@@ -555,19 +603,16 @@ export default function LoadoutModTray({
             <p className="mlbTrayEmpty">{L('当前武器暂无匹配的已拥有紫卡', 'No matching owned Rivens for this weapon')}</p>
           ) : (
             <div className="mlbTrayGrid">
-              {filteredRivens.map((rv, idx) => {
-                const rivenId = rv.id || `riven-${idx}`;
-                return (
-                  <DraggableTrayRivenCard
-                    key={rivenId}
-                    riven={rv}
-                    rivenId={rivenId}
-                    equipped={equippedRivenIds.has(rivenId)}
-                    en={en}
-                    onEquipRiven={onEquipRiven}
-                  />
-                );
-              })}
+              {filteredRivens.map(({ riven: rv, rivenId }) => (
+                <DraggableTrayRivenCard
+                  key={rivenId}
+                  riven={rv}
+                  rivenId={rivenId}
+                  equipped={equippedRivenIds.has(rivenId)}
+                  en={en}
+                  onEquipRiven={onEquipRiven}
+                />
+              ))}
             </div>
           )
         ) : trayResult.items.length === 0 ? (

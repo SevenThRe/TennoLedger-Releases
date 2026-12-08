@@ -286,6 +286,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
   const wingTurnTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastHeadPatInteractAtRef = useRef(0);
   const lastPartPokeAtRef = useRef(0);
+  const lastNonDragTapRef = useRef({ atMs: 0, x: 0, y: 0 });
 
   const animateDesktopPetGlide = useCallback(
     (targetX: number, targetY: number, durationMs = 240) => {
@@ -462,6 +463,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         nowMs: Date.now(),
         dtSec,
         seed: behaviorSeedRef.current + Math.trunc(nowPerf / 1000),
+        scaleFactor: scale,
         pauseMinMs,
         pauseMaxMs,
       });
@@ -779,6 +781,52 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
     }, HOVER_LEAVE_GRACE_MS);
   }, [hoverChipEnterTimerRef, hoverLeaveTimerRef, setHoverChipArmed, setHovered]);
 
+  const cancelActiveDragSession = useCallback(() => {
+    const session = dragSessionRef.current;
+    if (!session) return;
+    dragSessionRef.current = null;
+    dragPollInFlightRef.current = false;
+    clearTimeout(dragDecayTimerRef.current);
+    setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+    setFlightVelocity(null);
+    if (session.moved) {
+      setDragging(false);
+      setDragPos(null);
+    }
+    if (isDesktopMode) {
+      window.requestAnimationFrame(() => syncDesktopHitRegionsRef.current?.(true));
+    }
+  }, [
+    dragSessionRef,
+    isDesktopMode,
+    setDragInertia,
+    setDragPos,
+    setDragging,
+    setFlightVelocity,
+    syncDesktopHitRegionsRef,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onGlobalCancel = () => {
+      cancelActiveDragSession();
+    };
+    const onGlobalPointerUp = (ev: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (session && session.pointerId === ev.pointerId) {
+        cancelActiveDragSession();
+      }
+    };
+    window.addEventListener('blur', onGlobalCancel);
+    window.addEventListener('pointerup', onGlobalPointerUp);
+    window.addEventListener('pointercancel', onGlobalPointerUp);
+    return () => {
+      window.removeEventListener('blur', onGlobalCancel);
+      window.removeEventListener('pointerup', onGlobalPointerUp);
+      window.removeEventListener('pointercancel', onGlobalPointerUp);
+    };
+  }, [cancelActiveDragSession, dragSessionRef]);
+
   const handlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0) return;
@@ -786,6 +834,13 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       cancelAutonomousMove();
       wakeIfDozing();
       setMenuPos(null);
+      if (typeof e.currentTarget.setPointerCapture === 'function') {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer events
+        }
+      }
       if (isDesktopMode) {
         const dpr =
           Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
@@ -1023,7 +1078,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-      if (isDesktopMode && !session.moved) {
+      if (isDesktopMode && (!session.moved || cancelled)) {
         window.requestAnimationFrame(() => syncDesktopHitRegionsRef.current?.(true));
       }
 
@@ -1072,6 +1127,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
                         petSizePhys,
                         windowsList,
                         Math.round(56 * scale),
+                        desktopMonitorsRef.current,
                       );
                       if (perch) {
                         const matchedWin = perch.rect;
@@ -1316,9 +1372,20 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         return;
       }
 
-      if (cancelled) return;
+      if (cancelled) {
+        lastNonDragTapRef.current.atMs = 0;
+        return;
+      }
 
-      if (e.detail >= 2) {
+      const nowTapMs = performance.now();
+      const prevTap = lastNonDragTapRef.current;
+      const isDoubleTap =
+        e.detail >= 2 ||
+        (prevTap.atMs > 0 &&
+          nowTapMs - prevTap.atMs <= 340 &&
+          Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) <= 10);
+      if (isDoubleTap) {
+        lastNonDragTapRef.current.atMs = 0;
         clearTimeout(clickTimerRef.current);
         if (quickAskTextRef.current.trim().length === 0) {
           setQuickAskDiscardConfirm(false);
@@ -1329,6 +1396,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         }
         return;
       }
+      lastNonDragTapRef.current = { atMs: nowTapMs, x: e.clientX, y: e.clientY };
 
       clearTimeout(clickTimerRef.current);
       if (Date.now() - lastHeadPatInteractAtRef.current < 400) {
@@ -1383,9 +1451,6 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
 
   const handlePartInteract = useCallback(
     (zone: OrdisBodyZone, gesture: 'poke' | 'headpat') => {
-      if (gesture === 'poke' && lastPointerUpDetailRef.current < 2) {
-        return;
-      }
       lastInteractionAtRef.current = Date.now();
       wakeIfDozing();
       const activePet = ordisAppearanceRef.current;

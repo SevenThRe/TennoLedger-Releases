@@ -98,9 +98,20 @@ export function canonicalJson(value) {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(',')}]`;
+    return `[${value
+      .map(item =>
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? 'null'
+          : canonicalJson(item),
+      )
+      .join(',')}]`;
   }
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value)
+    .filter(k => {
+      const v = value[k];
+      return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol';
+    })
+    .sort();
   return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
 }
 

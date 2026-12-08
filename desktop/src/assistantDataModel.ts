@@ -72,6 +72,42 @@ import { vendorGroup, vendorId, type VendorItem } from './vendorCatalogModel.ts'
 import type { WikiLanguage } from './wiki.ts';
 import { countdown, type VoidTrader } from './worldModel.ts';
 
+function resolveCatalogOwned(
+  item: Pick<AssistantCatalogItem, 'id' | 'category'>,
+  inventory: AssistantInventorySnapshot | null | undefined,
+  invKnown: boolean,
+): number | null {
+  if (!invKnown || !inventory) return null;
+  const normalizedCat = normalizeCatalogCategory(item.category);
+  if (normalizedCat === 'mod' || normalizedCat === 'arcane') {
+    const rankMap = inventory.upgradeCountsByRank?.[item.id];
+    if (rankMap && typeof rankMap === 'object') {
+      let total = 0;
+      for (const value of Object.values(rankMap)) {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+          total += value;
+        }
+      }
+      return total;
+    }
+  }
+  const count = inventory.counts?.[item.id];
+  return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : 0;
+}
+
+function compareNullableNumber(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  sortDir: 1 | -1,
+): number {
+  const aValid = typeof a === 'number' && Number.isFinite(a);
+  const bValid = typeof b === 'number' && Number.isFinite(b);
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return sortDir * (a - b);
+}
+
 export const AYA_ITEM_ID = '/Lotus/Types/Items/MiscItems/SchismKey';
 export const VOID_TRACES_ITEM_ID = '/Lotus/Types/Items/MiscItems/VoidTearDrop';
 export const STELA_ITEM_ID = stelaId;
@@ -2148,7 +2184,7 @@ export function queryAssistantData(
 
       const filtered = pool
         .map(item => {
-          const owned = invKnown ? (ctx.inventory?.counts?.[item.id] ?? 0) : null;
+          const owned = resolveCatalogOwned(item, ctx.inventory, invKnown);
           const mastered = isMastered(item, ctx.inventory);
           const favorite = favoriteSet.has(item.id);
           const slug = ctx.tradableSlugs?.[item.id] ?? null;
@@ -2173,8 +2209,8 @@ export function queryAssistantData(
       if (input.sortBy) {
         const key = input.sortBy.toLowerCase();
         filtered.sort((a, b) => {
-          if (key === 'price') return sortDir * ((a.price ?? -1) - (b.price ?? -1));
-          if (key === 'owned') return sortDir * ((a.owned ?? -1) - (b.owned ?? -1));
+          if (key === 'price') return compareNullableNumber(a.price, b.price, sortDir);
+          if (key === 'owned') return compareNullableNumber(a.owned, b.owned, sortDir);
           return sortDir * a.item.name.localeCompare(b.item.name);
         });
       }
@@ -2279,7 +2315,7 @@ export function queryAssistantData(
 
       const sortKey = (input.sortBy ?? 'owned').toLowerCase();
       rows.sort((a, b) => {
-        if (sortKey === 'price') return sortDir * ((a.price ?? -1) - (b.price ?? -1));
+        if (sortKey === 'price') return compareNullableNumber(a.price, b.price, sortDir);
         if (sortKey === 'name') return sortDir * a.name.localeCompare(b.name);
         return sortDir * (a.owned - b.owned) || a.name.localeCompare(b.name);
       });
@@ -2638,8 +2674,8 @@ export function queryAssistantData(
       const sortKey = (input.sortBy ?? 'plat_per_ducat').toLowerCase();
       filtered.sort((a, b) => {
         if (sortKey === 'ducats') return sortDir * (a.ducats - b.ducats);
-        if (sortKey === 'price') return sortDir * ((a.marketPrice ?? -1) - (b.marketPrice ?? -1));
-        return sortDir * ((a.platPer100Ducats ?? -1) - (b.platPer100Ducats ?? -1));
+        if (sortKey === 'price') return compareNullableNumber(a.marketPrice, b.marketPrice, sortDir);
+        return compareNullableNumber(a.platPer100Ducats, b.platPer100Ducats, sortDir);
       });
       return {
         dataset: 'baro',
@@ -2753,9 +2789,9 @@ export function queryAssistantData(
 
       const sortKey = (input.sortBy ?? 'platinum').toLowerCase();
       rows.sort((a, b) => {
-        if (sortKey === 'owned') return sortDir * ((a.ownedTotal ?? -1) - (b.ownedTotal ?? -1));
+        if (sortKey === 'owned') return compareNullableNumber(a.ownedTotal, b.ownedTotal, sortDir);
         if (sortKey === 'name') return sortDir * a.base.localeCompare(b.base, undefined, { numeric: true });
-        return sortDir * ((a.radsharePlat ?? -1) - (b.radsharePlat ?? -1));
+        return compareNullableNumber(a.radsharePlat, b.radsharePlat, sortDir);
       });
 
       return {
@@ -2792,7 +2828,7 @@ export function queryAssistantData(
           ...(item.category ? { category: item.category } : {}),
           slug,
           price,
-          owned: invKnown ? (ctx.inventory?.counts?.[item.id] ?? 0) : null,
+          owned: resolveCatalogOwned(item, ctx.inventory, invKnown),
         });
       }
 
@@ -2826,7 +2862,7 @@ export function queryAssistantData(
       const sortKey = (input.sortBy ?? 'price').toLowerCase();
       filtered.sort((a, b) => {
         if (sortKey === 'name') return sortDir * a.name.localeCompare(b.name);
-        if (sortKey === 'owned') return sortDir * ((a.owned ?? -1) - (b.owned ?? -1));
+        if (sortKey === 'owned') return compareNullableNumber(a.owned, b.owned, sortDir);
         return sortDir * (a.price - b.price);
       });
 
@@ -2949,14 +2985,14 @@ export function queryAssistantData(
       };
       const sortKey = (input.sortBy ?? 'grade').toLowerCase();
       filtered.sort((a, b) => {
-        if (sortKey === 'disposition') return sortDir * ((a.disposition ?? -1) - (b.disposition ?? -1));
-        if (sortKey === 'perfectness') return sortDir * ((a.perfectness ?? -1) - (b.perfectness ?? -1));
+        if (sortKey === 'disposition') return compareNullableNumber(a.disposition, b.disposition, sortDir);
+        if (sortKey === 'perfectness') return compareNullableNumber(a.perfectness, b.perfectness, sortDir);
         if (sortKey === 'rerolls') return sortDir * (a.rerolls - b.rerolls);
         if (sortKey === 'mastery') return sortDir * (a.masteryLevel - b.masteryLevel);
         if (sortKey === 'name') return sortDir * (a.weaponName ?? a.name).localeCompare(b.weaponName ?? b.name);
         return (
           sortDir * (gradeRank[a.grade] - gradeRank[b.grade]) ||
-          sortDir * ((a.perfectness ?? -1) - (b.perfectness ?? -1))
+          compareNullableNumber(a.perfectness, b.perfectness, sortDir)
         );
       });
 
@@ -3115,12 +3151,12 @@ export function queryAssistantData(
       const sortKey = (input.sortBy ?? 'owned').toLowerCase();
       filtered.sort((a, b) => {
         if (sortKey === 'duplicates') {
-          return sortDir * ((a.looseUnranked ?? -1) - (b.looseUnranked ?? -1));
+          return compareNullableNumber(a.looseUnranked, b.looseUnranked, sortDir);
         }
         if (sortKey === 'name') return sortDir * a.name.localeCompare(b.name);
         return (
           Number(b.favorite) - Number(a.favorite) ||
-          sortDir * ((a.owned ?? -1) - (b.owned ?? -1)) ||
+          compareNullableNumber(a.owned, b.owned, sortDir) ||
           a.name.localeCompare(b.name)
         );
       });
@@ -3188,6 +3224,7 @@ export function queryAssistantData(
           : explicitSinceMs ?? daysSinceMs;
 
       const statusSide = (where.status ?? '').trim().toLowerCase();
+      const ledgerSortKey = (input.sortBy ?? 'ts').trim().toLowerCase();
       const trades = ledger.data.trades
         .map(t => {
           const cat = catalogById.get(t.itemId);
@@ -3209,7 +3246,18 @@ export function queryAssistantData(
           }
           return true;
         })
-        .sort((a, b) => b.ts.localeCompare(a.ts));
+        .sort((a, b) => {
+          if (ledgerSortKey === 'platinum' || ledgerSortKey === 'price') {
+            return sortDir * (a.platinum - b.platinum) || b.ts.localeCompare(a.ts);
+          }
+          if (ledgerSortKey === 'quantity' || ledgerSortKey === 'qty') {
+            return sortDir * (a.quantity - b.quantity) || b.ts.localeCompare(a.ts);
+          }
+          if (ledgerSortKey === 'name') {
+            return sortDir * a.name.localeCompare(b.name) || b.ts.localeCompare(a.ts);
+          }
+          return sortDir * a.ts.localeCompare(b.ts);
+        });
 
       let filteredRevenue = 0;
       let filteredExpenses = 0;
@@ -3248,13 +3296,15 @@ export function queryAssistantData(
         }
       }
 
+      const hasQueryFilter = (input.queries ?? []).some(q => q.trim().length > 0);
       const hasDateOrSideFilter =
         effectiveSinceMs !== null ||
         explicitUntilMs !== null ||
         Boolean(where.category) ||
         statusSide === 'sale' ||
         statusSide === 'purchase' ||
-        Boolean(input.itemId);
+        Boolean(input.itemId) ||
+        hasQueryFilter;
 
       const topProfitableItems = (
         hasDateOrSideFilter

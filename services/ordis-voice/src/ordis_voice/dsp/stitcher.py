@@ -40,14 +40,15 @@ def trim_silence(
         return AudioBuffer(samples=np.empty(0, dtype=np.float32), sample_rate=buf.sample_rate)
 
     threshold = 10.0 ** (float(threshold_db) / 20.0)
-    above = np.flatnonzero(np.abs(buf.samples) > threshold)
+    clean = np.nan_to_num(buf.samples, nan=0.0, posinf=0.0, neginf=0.0)
+    above = np.flatnonzero(np.abs(clean) > threshold)
     if above.size == 0:
         return AudioBuffer(samples=np.empty(0, dtype=np.float32), sample_rate=buf.sample_rate)
 
     pad_samples = max(0, round(max(0.0, pad_ms) * buf.sample_rate / 1000.0))
     start = max(0, int(above[0]) - pad_samples)
     end = min(buf.num_samples, int(above[-1]) + 1 + pad_samples)
-    return AudioBuffer(samples=buf.samples[start:end].copy(), sample_rate=buf.sample_rate)
+    return AudioBuffer(samples=np.ascontiguousarray(clean[start:end], dtype=np.float32), sample_rate=buf.sample_rate)
 
 
 def match_rms(
@@ -59,10 +60,18 @@ def match_rms(
     if buf.num_samples == 0:
         return AudioBuffer(samples=np.empty(0, dtype=np.float32), sample_rate=buf.sample_rate)
 
-    x = buf.samples.astype(np.float64, copy=False)
+    x = np.nan_to_num(
+        buf.samples.astype(np.float64, copy=False),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
     rms = float(np.sqrt(np.mean(np.square(x))))
-    if rms <= 1e-12:
-        return AudioBuffer(samples=buf.samples.copy(), sample_rate=buf.sample_rate)
+    if not math.isfinite(rms) or rms <= 1e-12:
+        return AudioBuffer(
+            samples=np.ascontiguousarray(x, dtype=np.float32),
+            sample_rate=buf.sample_rate,
+        )
 
     current_db = 20.0 * math.log10(rms)
     gain_db = min(float(target_rms_db) - current_db, float(max_gain_db))

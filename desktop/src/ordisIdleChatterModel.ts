@@ -196,6 +196,22 @@ export function parseOrdisIdlePrefs(raw: string | null | undefined): OrdisIdleCh
   }
 }
 
+export function applyOrdisIdlePrefsPatch(
+  current: OrdisIdleChatterPreferences,
+  patch: Partial<OrdisIdleChatterPreferences>,
+): OrdisIdleChatterPreferences {
+  const merged: Partial<OrdisIdleChatterPreferences> = {
+    ...current,
+    ...patch,
+  };
+  if (patch.chatterIntervalMinutes !== undefined && patch.frequency === undefined) {
+    delete merged.frequency;
+  } else if (patch.frequency !== undefined && patch.chatterIntervalMinutes === undefined) {
+    delete merged.chatterIntervalMinutes;
+  }
+  return normalizeOrdisIdlePrefs(merged);
+}
+
 export function serializeOrdisIdlePrefs(prefs: OrdisIdleChatterPreferences): string {
   return JSON.stringify(normalizeOrdisIdlePrefs(prefs));
 }
@@ -1311,6 +1327,7 @@ function buildCategoryCandidates(
 export function pickOrdisIdleChatter(
   input: PickOrdisIdleChatterInput,
 ): OrdisIdleChatterItem | null {
+  if (input.prefs?.enabled === false) return null;
   const { en, context, recentIds = [], seed = 0, forceCategory } = input;
   const appearance = parseCompanionAppearance(input.appearance ?? DEFAULT_COMPANION_APPEARANCE);
   const schedule: readonly OrdisIdleCategory[] = forceCategory
@@ -2505,7 +2522,9 @@ export function formatOrdisWorldNotice(
   en: boolean,
 ): OrdisWorldAlertItem {
   const normalizedKind = (notice.kind ?? '').trim().toLowerCase() || 'default';
-  const meta = WORLD_NOTICE_KIND_META[normalizedKind] ?? DEFAULT_ALERT_META;
+  const meta = Object.hasOwn(WORLD_NOTICE_KIND_META, normalizedKind)
+    ? WORLD_NOTICE_KIND_META[normalizedKind]
+    : DEFAULT_ALERT_META;
   const tag = en ? meta.enTag : meta.zhTag;
   const title = (notice.title ?? '').trim() || tag;
   const body = (notice.body ?? '').trim();

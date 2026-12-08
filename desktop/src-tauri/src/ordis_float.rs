@@ -9,7 +9,7 @@ use tauri::{Emitter, Manager};
 pub const ORDIS_WINDOW_LABEL: &str = "ordis-float";
 const DEFAULT_COMPACT_LOGICAL_SIZE: f64 = 162.0;
 const MIN_WINDOW_PHYS_SIZE: u32 = 64;
-const MAX_WINDOW_PHYS_SIZE: u32 = 2400;
+const MAX_WINDOW_PHYS_SIZE: u32 = 8192;
 const DEFAULT_EDGE_MARGIN_LOGICAL: f64 = 16.0;
 const MIN_DESKTOP_WINDOW_WIDTH: i32 = 200;
 const MIN_DESKTOP_WINDOW_HEIGHT: i32 = 120;
@@ -209,6 +209,7 @@ fn notify_click_through_timer_sync() {
 
 pub fn clear_float_hwnd() {
     ORDIS_FLOAT_HWND.store(0, Ordering::SeqCst);
+    PERCHED_TARGET_HWND.store(0, Ordering::SeqCst);
     reset_click_through_state();
     #[cfg(windows)]
     notify_click_through_timer_sync();
@@ -3101,8 +3102,10 @@ mod tests {
         assert!(!should_poll_click_through_now());
 
         CAPTURE_ALL_ACTIVE.store(false, Ordering::SeqCst);
+        PERCHED_TARGET_HWND.store(0x1234, Ordering::SeqCst);
         clear_float_hwnd();
         assert_eq!(ORDIS_FLOAT_HWND.load(Ordering::Acquire), 0);
+        assert_eq!(PERCHED_TARGET_HWND.load(Ordering::Acquire), 0);
         assert!(!should_poll_click_through_now());
 
         ORDIS_FLOAT_HWND.store(prev_hwnd, Ordering::SeqCst);

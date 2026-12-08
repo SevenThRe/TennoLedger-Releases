@@ -306,7 +306,7 @@ function isUrgentWindow(expiresAt: string | null, nowMs: number): boolean {
 function triggerAssetSrc(trigger: TodoTrigger): string {
   switch (trigger.kind) {
     case 'cycle':
-      if (trigger.cycleId === 'cetus') return '/reference/ui/earth.png';
+      if (trigger.cycleId === 'cetus' || trigger.cycleId === 'earth') return '/reference/ui/earth.png';
       if (trigger.cycleId === 'vallis') return '/reference/ui/venus.png';
       if (trigger.cycleId === 'cambion') return '/reference/ui/deimos.png';
       if (trigger.cycleId === 'zariman') return '/syndicates/ZarimanSyndicate.png';
@@ -1126,37 +1126,41 @@ export default function TodoPanel({
   };
 
   const applyQuickPreset = (presetId: 'eidolon' | 'bounty' | 'arb' | 'fissure' | 'always') => {
+    const setPresetTarget = (nextTarget: number) => {
+      setTargetCount(nextTarget);
+      setTargetCountDraft(String(nextTarget));
+    };
     if (presetId === 'eidolon') {
       setTitleInput(prev => prev.trim() || L('今日三傻狩猎', 'Eidolon Hunt'));
       setTriggerDraft({ ...defaultTriggerDraft(), kind: 'cycle', cycleId: 'cetus', targetState: 'night' });
-      setTargetCount(prev => (prev > 1 ? prev : 3));
+      setPresetTarget(targetCount > 1 ? targetCount : 3);
       setResetPolicy('daily');
       setNotifyEnabled(true);
       setBuilderOpen(true);
     } else if (presetId === 'bounty') {
       setTitleInput(prev => prev.trim() || L('刷取赏金目标奖励', 'Farm Target Bounty Drop'));
       setTriggerDraft({ ...defaultTriggerDraft(), kind: 'bounty_reward', bountyQuery: L('阿耶精华', 'Aya') });
-      setTargetCount(1);
+      setPresetTarget(1);
       setResetPolicy('none');
       setNotifyEnabled(true);
       setBuilderOpen(true);
     } else if (presetId === 'arb') {
       setTitleInput(prev => prev.trim() || L('高价值 S/A 仲裁刷生息精华', 'High-Value S/A Arbitration'));
       setTriggerDraft({ ...defaultTriggerDraft(), kind: 'arbitration', arbTiers: ['S', 'A'] });
-      setTargetCount(1);
+      setPresetTarget(1);
       setResetPolicy('none');
       setNotifyEnabled(true);
       setBuilderOpen(true);
     } else if (presetId === 'fissure') {
       setTitleInput(prev => prev.trim() || L('虚空裂缝开核', 'Crack Void Relics'));
       setTriggerDraft({ ...defaultTriggerDraft(), kind: 'fissure', fissureTier: 'all', fissureSteelPath: 'steel' });
-      setTargetCount(5);
+      setPresetTarget(5);
       setResetPolicy('none');
       setNotifyEnabled(true);
       setBuilderOpen(true);
     } else {
       setTriggerDraft(defaultTriggerDraft());
-      setTargetCount(1);
+      setPresetTarget(1);
       setResetPolicy('none');
       setNotifyEnabled(false);
     }

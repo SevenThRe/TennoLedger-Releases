@@ -104,7 +104,7 @@ struct LiveWindowWake {
     was_hidden: bool,
     prefer_mini: bool,
 }
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportProgress {
     pub id: String,
@@ -281,6 +281,7 @@ impl DiskLineSplitter {
                     let line = String::from_utf8_lossy(&self.pending).into_owned();
                     let trimmed = line.trim_end_matches('\r');
                     if !dedup.consume_disk_echo(trimmed) {
+                        dedup.record_disk_fed(trimmed);
                         parser.line(trimmed);
                         fed += 1;
                     }
@@ -308,11 +309,35 @@ fn feed_live_lines(
     dedup: &mut dbwin_log::LineDeduplicator,
     parser: &mut Parser,
 ) -> usize {
+    let mut fed = 0usize;
     for entry in lines {
+        if dedup.consume_live_echo(&entry.text) {
+            continue;
+        }
         dedup.record_live(&entry.text);
         parser.line(&entry.text);
+        fed += 1;
     }
-    lines.len()
+    fed
+}
+
+fn feed_disk_then_live(
+    bytes: &[u8],
+    live_lines: &[dbwin_log::LiveLine],
+    just_initialized: bool,
+    disk_lines: &mut DiskLineSplitter,
+    dedup: &mut dbwin_log::LineDeduplicator,
+    parser: &mut Parser,
+) -> (usize, usize) {
+    dedup.clear_disk_fed();
+    let disk_fed = disk_lines.feed_bytes(bytes, dedup, parser);
+    let live_fed = if just_initialized {
+        0
+    } else {
+        feed_live_lines(live_lines, dedup, parser)
+    };
+    dedup.clear_disk_fed();
+    (disk_fed, live_fed)
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -565,13 +590,11 @@ impl Capture {
                         let before = rt.parser.active.as_ref().map(|r| {
                             (r.id.clone(), r.status.clone(), r.gameplay_start.is_some())
                         });
-                        let live_fed = if just_initialized {
-                            0
-                        } else {
-                            feed_live_lines(&batch.lines, &mut stream.dedup, &mut rt.parser)
-                        };
-                        let disk_fed = stream.disk_lines.feed_bytes(
+                        let (disk_fed, live_fed) = feed_disk_then_live(
                             &bytes,
+                            &batch.lines,
+                            just_initialized,
+                            &mut stream.disk_lines,
                             &mut stream.dedup,
                             &mut rt.parser,
                         );
@@ -992,15 +1015,16 @@ pub async fn arbitration_hide_live(app: tauri::AppHandle) -> Result<(), String> 
 pub async fn arbitration_open_report(
     expected_scope: String,
     id: String,
-    state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    {
-        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-        db.require_expected_scope(Some(&expected_scope))?;
-        history::get(&db, &expected_scope, &id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
-    }
     tauri::async_runtime::spawn_blocking(move || {
+        {
+            let state = app.state::<AppState>();
+            let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+            db.require_expected_scope(Some(&expected_scope))?;
+            history::get(&db, &expected_scope, &id)?
+                .ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
+        }
         let label = format!("arbitration-report-{id}");
         if let Some(w) = app.get_webview_window(&label) {
             if w.is_minimized().unwrap_or(false) {
@@ -1102,22 +1126,31 @@ pub async fn arbitration_history(
     .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
-pub async fn arbitration_export_run(expected_scope:String,id:String,format:String,png:Option<Vec<u8>>,window:tauri::WebviewWindow,state:tauri::State<'_,AppState>)->Result<Option<String>,String>{
+pub async fn arbitration_export_run(expected_scope:String,id:String,format:String,png:Option<Vec<u8>>,window:tauri::WebviewWindow,app:tauri::AppHandle)->Result<Option<String>,String>{
     let analyzer=format=="analyzer";
-    let (content,extension)={let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;let mut r=history::get(&db,&expected_scope,&id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
-        match format.as_str(){
-            "log"|"analyzer"=>{if r.retained_log.is_empty(){return Err(crate::i18n_error::code("ARB_NO_RETAINED_LOG"));}(r.retained_log,"log")},
-            "png"=>(String::new(),"png"),
-            "json"=>{r.retained_log.clear();(serde_json::to_string_pretty(&r).map_err(|e|e.to_string())?,"json")},
-            "text"=>(format!("TennoLedger — Arbitration\n{} ({})\n{}\nStatus: {}\nDuration: {:?} s\nDrones: {}\nWaves: {}\nRole: {}\nNotes: {}\n",r.node,r.planet,r.mission_type,r.status,r.duration(),r.drone_spawns,r.waves_completed,r.metadata.role,r.metadata.notes),"txt"),
-            _=>return Err(crate::i18n_error::code("ARB_UNKNOWN_EXPORT_FORMAT"))
-        }
-    };
     let image=if format=="png"{let bytes=png.ok_or_else(|| crate::i18n_error::code("ARB_REPORT_IMAGE_MISSING"))?;if bytes.len()>8*1024*1024||!bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err(crate::i18n_error::code("ARB_REPORT_IMAGE_INVALID"));}Some(bytes)}else{None};
-    if analyzer {crate::arbitration_analyzer::open(content)?;return Ok(Some("arbi.guide".into()));}
     #[cfg(windows)]let owner=window.hwnd().map_err(|_|crate::i18n_error::code("WINDOW_HANDLE_UNAVAILABLE"))?.0 as usize;
     #[cfg(not(windows))]let owner=0usize;
-    tauri::async_runtime::spawn_blocking(move||{let name=format!("TennoLedger-{id}.{extension}");let Some(path)=crate::save_dialog::choose(owner,&name)?else{return Ok(None)};if let Some(bytes)=image{crate::backup::write_bytes(&path,&bytes)?;}else{crate::backup::write(&path,&content)?;}Ok(Some(path.to_string_lossy().into_owned()))}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let (content,extension)={
+            let state=app.state::<AppState>();
+            let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;
+            db.require_expected_scope(Some(&expected_scope))?;
+            let mut r=history::get(&db,&expected_scope,&id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
+            match format.as_str(){
+                "log"|"analyzer"=>{if r.retained_log.is_empty(){return Err(crate::i18n_error::code("ARB_NO_RETAINED_LOG"));}(r.retained_log,"log")},
+                "png"=>(String::new(),"png"),
+                "json"=>{r.retained_log.clear();(serde_json::to_string_pretty(&r).map_err(|e|e.to_string())?,"json")},
+                "text"=>(format!("TennoLedger — Arbitration\n{} ({})\n{}\nStatus: {}\nDuration: {:?} s\nDrones: {}\nWaves: {}\nRole: {}\nNotes: {}\n",r.node,r.planet,r.mission_type,r.status,r.duration(),r.drone_spawns,r.waves_completed,r.metadata.role,r.metadata.notes),"txt"),
+                _=>return Err(crate::i18n_error::code("ARB_UNKNOWN_EXPORT_FORMAT"))
+            }
+        };
+        if analyzer {crate::arbitration_analyzer::open(content)?;return Ok(Some("arbi.guide".into()));}
+        let name=format!("TennoLedger-{id}.{extension}");
+        let Some(path)=crate::save_dialog::choose(owner,&name)?else{return Ok(None)};
+        if let Some(bytes)=image{crate::backup::write_bytes(&path,&bytes)?;}else{crate::backup::write(&path,&content)?;}
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 pub async fn arbitration_run(
@@ -1277,60 +1310,103 @@ pub async fn arbitration_save_node_note(
     .await
     .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
-#[tauri::command]
-pub fn arbitration_import_begin(
-    expected_scope: String,
-    state: tauri::State<AppState>,
-    capture: tauri::State<Arc<Capture>>,
-) -> Result<String, String> {
-    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
-    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    if rt.import.is_some() {
-        return Err(crate::i18n_error::code("ARB_IMPORT_IN_PROGRESS"));
-    }
-    let id = UtcNow::key();
-    rt.import = Some(Import {
-        id: id.clone(),
-        scope: expected_scope,
-        parser: Parser::new("import-ee-log", &id),
-        bytes: 0,
-        runs: vec![],
-    });
-    Ok(id)
-}
-#[tauri::command]
-pub fn arbitration_import_chunk(
-    expected_scope: String,
-    id: String,
-    chunk: String,
-    capture: tauri::State<Arc<Capture>>,
-    state: tauri::State<AppState>,
+fn import_chunk_inner(
+    rt: &mut Runtime,
+    expected_scope: &str,
+    id: &str,
+    chunk: &str,
 ) -> Result<ImportProgress, String> {
-    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
-    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    let job = rt
+    if rt.import.as_ref().is_some_and(|j| j.scope != expected_scope) {
+        rt.import = None;
+        return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
+    }
+    let Some(job) = rt
         .import
         .as_mut()
         .filter(|j| j.id == id && j.scope == expected_scope)
-        .ok_or_else(|| crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"))?;
-    if chunk.len() > 1024 * 1024 || job.bytes + chunk.len() as u64 > 512 * 1024 * 1024 {
+    else {
+        return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
+    };
+    if chunk.len() > 1024 * 1024 || job.bytes.saturating_add(chunk.len() as u64) > 512 * 1024 * 1024
+    {
+        rt.import = None;
         return Err(crate::i18n_error::code("ARB_IMPORT_LOG_TOO_LARGE"));
     }
     job.parser.feed(chunk.as_bytes());
     job.bytes += chunk.len() as u64;
     job.runs.append(&mut job.parser.finished);
     if job.runs.len() > 512 {
+        rt.import = None;
         return Err(crate::i18n_error::code("ARB_IMPORT_RUN_LIMIT"));
     }
     Ok(ImportProgress {
-        id,
+        id: id.to_string(),
         bytes: job.bytes,
         runs: job.runs.len() + usize::from(job.parser.active.is_some()),
         added: 0,
         duplicates: 0,
     })
+}
+
+#[tauri::command]
+pub async fn arbitration_import_begin(
+    expected_scope: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = app.state::<Arc<Capture>>();
+        let state = app.state::<AppState>();
+        let mut rt = capture
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        if rt.import.as_ref().is_some_and(|j| j.scope != expected_scope) {
+            rt.import = None;
+        }
+        if rt.import.is_some() {
+            return Err(crate::i18n_error::code("ARB_IMPORT_IN_PROGRESS"));
+        }
+        let id = UtcNow::key();
+        rt.import = Some(Import {
+            id: id.clone(),
+            scope: expected_scope,
+            parser: Parser::new("import-ee-log", &id),
+            bytes: 0,
+            runs: vec![],
+        });
+        Ok(id)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
+}
+#[tauri::command]
+pub async fn arbitration_import_chunk(
+    expected_scope: String,
+    id: String,
+    chunk: String,
+    app: tauri::AppHandle,
+) -> Result<ImportProgress, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = app.state::<Arc<Capture>>();
+        let state = app.state::<AppState>();
+        let mut rt = capture
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        import_chunk_inner(&mut rt, &expected_scope, &id, &chunk)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub fn arbitration_import_cancel(
@@ -1344,41 +1420,57 @@ pub fn arbitration_import_cancel(
     Ok(())
 }
 #[tauri::command]
-pub fn arbitration_import_finish(
+pub async fn arbitration_import_finish(
     expected_scope: String,
     id: String,
-    capture: tauri::State<Arc<Capture>>,
-    state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<ImportProgress, String> {
-    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
-    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    if !rt
-        .import
-        .as_ref()
-        .is_some_and(|j| j.id == id && j.scope == expected_scope)
-    {
-        return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
-    }
-    let mut job = rt.import.take().unwrap();
-    job.parser.eof();
-    job.runs.append(&mut job.parser.finished);
-    if job.runs.is_empty() {
-        return Err(crate::i18n_error::code("ARB_IMPORT_NO_RUNS_FOUND"));
-    }
-    if job.runs.len() > 512 {
-        return Err(crate::i18n_error::code("ARB_IMPORT_RUN_LIMIT"));
-    }
-    let added = commit_import(&db, &expected_scope, &job.runs)?;
-    let _ = app.emit("arbitration-updated", ());
-    Ok(ImportProgress {
-        id,
-        bytes: job.bytes,
-        runs: job.runs.len(),
-        added,
-        duplicates: job.runs.len() - added,
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = app.state::<Arc<Capture>>();
+        let state = app.state::<AppState>();
+        let mut rt = capture
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        if rt.import.as_ref().is_some_and(|j| j.scope != expected_scope) {
+            rt.import = None;
+            return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
+        }
+        if !rt
+            .import
+            .as_ref()
+            .is_some_and(|j| j.id == id && j.scope == expected_scope)
+        {
+            return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
+        }
+        let mut job = rt.import.take().unwrap();
+        job.parser.eof();
+        job.runs.append(&mut job.parser.finished);
+        if job.runs.is_empty() {
+            return Err(crate::i18n_error::code("ARB_IMPORT_NO_RUNS_FOUND"));
+        }
+        if job.runs.len() > 512 {
+            return Err(crate::i18n_error::code("ARB_IMPORT_RUN_LIMIT"));
+        }
+        let added = commit_import(&db, &expected_scope, &job.runs)?;
+        drop(db);
+        drop(rt);
+        let _ = app.emit("arbitration-updated", ());
+        Ok(ImportProgress {
+            id,
+            bytes: job.bytes,
+            runs: job.runs.len(),
+            added,
+            duplicates: job.runs.len() - added,
+        })
     })
+    .await
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 fn commit_import(db: &crate::store::Store, scope: &str, runs: &[Run]) -> Result<usize, String> {
     let tx = db.db.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -1859,5 +1951,68 @@ mod tests {
             "ERR::ARB_ACTIVE_RUN_DELETE_DENIED"
         );
         assert_eq!(rt.parser.active.as_ref().unwrap().id, active_id);
+    }
+
+    #[test]
+    fn dbwin_drop_recovery_feeds_disk_before_live_and_dedups_overlap() {
+        let fixture = include_str!("../../tests/fixtures/arbitration-hyf.txt");
+        let lines: Vec<&str> = fixture.lines().collect();
+        let disk_recovery = format!("{}\n", lines[..25].join("\n"));
+        let mut live_after_drop: Vec<dbwin_log::LiveLine> = lines[24..]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| dbwin_log::LiveLine {
+                seq: (i + 100) as u64,
+                pid: 1,
+                text: (*l).to_string(),
+            })
+            .collect();
+        live_after_drop.push(dbwin_log::LiveLine {
+            seq: 200,
+            pid: 1,
+            text: "281.000 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip".to_string(),
+        });
+
+        let mut parser = Parser::new("live-ee-log", "drop-test");
+        let mut disk_lines = DiskLineSplitter::default();
+        let mut dedup = dbwin_log::LineDeduplicator::new(4096);
+        let (disk_fed, live_fed) = feed_disk_then_live(
+            disk_recovery.as_bytes(),
+            &live_after_drop,
+            false,
+            &mut disk_lines,
+            &mut dedup,
+            &mut parser,
+        );
+        assert_eq!(disk_fed, 25);
+        assert_eq!(live_fed, live_after_drop.len() - 1);
+        assert_eq!(parser.finished.len(), 1);
+    }
+
+    #[test]
+    fn import_chunk_limit_error_clears_active_import_session() {
+        let capture = Capture::new();
+        let mut rt = capture.0.lock().unwrap();
+        rt.import = Some(Import {
+            id: "imp-1".into(),
+            scope: "legacy-unassigned".into(),
+            parser: Parser::new("import-ee-log", "imp-1"),
+            bytes: 512 * 1024 * 1024,
+            runs: vec![],
+        });
+        let res = import_chunk_inner(&mut rt, "legacy-unassigned", "imp-1", "x");
+        assert_eq!(res.unwrap_err(), "ERR::ARB_IMPORT_LOG_TOO_LARGE");
+        assert!(rt.import.is_none());
+
+        rt.import = Some(Import {
+            id: "imp-2".into(),
+            scope: "scope-a".into(),
+            parser: Parser::new("import-ee-log", "imp-2"),
+            bytes: 0,
+            runs: vec![],
+        });
+        let mismatch = import_chunk_inner(&mut rt, "scope-b", "imp-2", "x");
+        assert_eq!(mismatch.unwrap_err(), "ERR::ARB_IMPORT_CANCELLED_OR_MISMATCH");
+        assert!(rt.import.is_none());
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from './api.ts';
 import {
@@ -66,6 +66,8 @@ export function playOrdisChoreographyClip(clip: OrdisChoreographyClip): void {
 
 export function useOrdisChoreographyPacks() {
   const [clips, setClips] = useState<OrdisChoreographyClip[]>(readStoredOrdisChoreographyClips);
+  const clipsRef = useRef(clips);
+  clipsRef.current = clips;
 
   useEffect(() => {
     const reload = () => setClips(readStoredOrdisChoreographyClips());
@@ -104,22 +106,21 @@ export function useOrdisChoreographyPacks() {
   }, []);
 
   const importClips = useCallback((incoming: readonly OrdisChoreographyClip[]) => {
-    setClips(prev => {
-      const next = upsertChoreographyClips(prev, incoming);
-      writeStoredOrdisChoreographyClips(next);
-      return next;
-    });
+    const next = upsertChoreographyClips(clipsRef.current, incoming);
+    clipsRef.current = next;
+    setClips(next);
+    writeStoredOrdisChoreographyClips(next);
   }, []);
 
   const removeClip = useCallback((clipId: string) => {
-    setClips(prev => {
-      const next = prev.filter(c => c.id !== clipId);
-      writeStoredOrdisChoreographyClips(next);
-      return next;
-    });
+    const next = clipsRef.current.filter(c => c.id !== clipId);
+    clipsRef.current = next;
+    setClips(next);
+    writeStoredOrdisChoreographyClips(next);
   }, []);
 
   const clearAll = useCallback(() => {
+    clipsRef.current = [];
     setClips([]);
     writeStoredOrdisChoreographyClips([]);
   }, []);

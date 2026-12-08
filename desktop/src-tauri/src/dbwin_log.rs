@@ -117,6 +117,7 @@ pub struct LineDeduplicator {
     order: VecDeque<(u64, [u8; 16])>,
     pending: HashMap<[u8; 16], VecDeque<u64>>,
     unmatched: usize,
+    disk_fed: HashMap<[u8; 16], usize>,
 }
 
 impl LineDeduplicator {
@@ -128,6 +129,7 @@ impl LineDeduplicator {
             order: VecDeque::with_capacity(cap.min(4096)),
             pending: HashMap::new(),
             unmatched: 0,
+            disk_fed: HashMap::new(),
         }
     }
 
@@ -135,6 +137,30 @@ impl LineDeduplicator {
         self.order.clear();
         self.pending.clear();
         self.unmatched = 0;
+        self.disk_fed.clear();
+    }
+
+    pub fn clear_disk_fed(&mut self) {
+        self.disk_fed.clear();
+    }
+
+    pub fn record_disk_fed(&mut self, line: &str) {
+        let key = Self::fingerprint(line);
+        *self.disk_fed.entry(key).or_insert(0) += 1;
+    }
+
+    pub fn consume_live_echo(&mut self, line: &str) -> bool {
+        let key = Self::fingerprint(line);
+        if let Some(count) = self.disk_fed.get_mut(&key) {
+            if *count > 0 {
+                *count -= 1;
+                if *count == 0 {
+                    self.disk_fed.remove(&key);
+                }
+                return true;
+            }
+        }
+        false
     }
 
     pub fn pending_len(&self) -> usize {

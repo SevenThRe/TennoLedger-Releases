@@ -157,7 +157,7 @@ export default function ExchangePanel({now,en}:{now:number;en:boolean}){
     </div>
     <div className="steelTimer">
      <span>{L('下次轮换','Next rotation')}</span>
-     <time>{countdown(week.expiry,now)}</time>
+     <time>{countdown(week.expiry,now,en)}</time>
      <small>{L('每周一 08:00（UTC+8）','Monday 00:00 UTC')}</small>
     </div>
    </section>
@@ -171,7 +171,7 @@ export default function ExchangePanel({now,en}:{now:number;en:boolean}){
       <div className="moduleSectionTitle">
        <h3>{title}</h3>
        <span>{currency(token)} <b>{n(assetCount(snapshot,token))}</b></span>
-       {v?.expiry&&<time>{expired?L('待刷新','Awaiting refresh'):countdown(v.expiry,now)}</time>}
+       {v?.expiry&&<time>{expired?L('待刷新','Awaiting refresh'):countdown(v.expiry,now,en)}</time>}
       </div>
       {v?.error&&<p className="moduleNotice">{L('商店读取失败，保留上次记录。','Vendor unavailable. Showing the last snapshot.')}</p>}
       {v?.offers.length?(

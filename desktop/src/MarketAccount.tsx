@@ -118,7 +118,7 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
    <details className="marketSteamHelp"><summary>{L('通常使用 Steam 登录？','Usually sign in with Steam?')}</summary><div className="marketSteamHelpBody"><p>{L('在 warframe.market 账户设置中添加邮箱与密码，然后在此使用','Add an email and password in your warframe.market account settings, then use them here')}</p><a href="https://warframe.market/settings/account" target="_blank" rel="noreferrer">{L('warframe.market 账户设置','warframe.market account settings')}<MarketIcon name="link"/></a></div></details>
   </m.section></m.div>}</AnimatePresence>,document.body)}
   {session.connected&&<MarketPresence session={session}/>}
-  {session.connected&&session.verified!==true&&<small>{session.verificationReason??L('请先在 Warframe Market 完成游戏账号验证。','Verify your game account on warframe.market first.')}</small>}
+  {session.connected&&session.verified!==true&&<small>{(session.verificationReason?(localizeBackendErrorIfStructured(session.verificationReason,en?'en':'zh')??session.verificationReason):null)??L('请先在 Warframe Market 完成游戏账号验证。','Verify your game account on warframe.market first.')}</small>}
   {session.connected&&error&&<p className="marketLoginError" role="alert">{error}</p>}
   {!dialogVisible&&sessionError&&<p className="marketLoginError" role="status">{sessionError}</p>}
  </div>;

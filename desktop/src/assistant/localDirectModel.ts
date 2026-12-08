@@ -1346,6 +1346,36 @@ function summarizeToolRunsForLocalDirect(params: {
   };
 }
 
+function createLocalDirectAbortError(): Error {
+  const err = new Error('Local direct turn aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function awaitWithAbortSignal<T>(promise: Promise<T>, abortSignal?: AbortSignal): Promise<T> {
+  if (!abortSignal) return promise;
+  if (abortSignal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createLocalDirectAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createLocalDirectAbortError());
+    };
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        abortSignal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      err => {
+        abortSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function runLocalDirectOrdisTurn(params: {
   prompt: string;
   lang: WikiLanguage;
@@ -1353,6 +1383,7 @@ export async function runLocalDirectOrdisTurn(params: {
   hasImages?: boolean;
   ctx: AssistantContext;
   hooks?: AssistantToolHooks;
+  abortSignal?: AbortSignal;
   onTextDelta?: (delta: string, fullText: string) => void;
   onRawTextDelta?: (delta: string, fullRawText: string, mood: OrdisMood) => void;
   onToolActivity?: (activity: {
@@ -1396,6 +1427,9 @@ export async function runLocalDirectOrdisTurn(params: {
   hitStepLimit: boolean;
 }> {
   const startedAt = Date.now();
+  if (params.abortSignal?.aborted) {
+    throw createLocalDirectAbortError();
+  }
   const plan = planLocalDirectIntent(params.prompt, params.lang, Boolean(params.hasImages));
   const toolRuns: AssistantToolRunRecord[] = [];
   const steps: {
@@ -1465,6 +1499,9 @@ export async function runLocalDirectOrdisTurn(params: {
   }
 
   for (let i = 0; i < plan.calls.length; i += 1) {
+    if (params.abortSignal?.aborted) {
+      throw createLocalDirectAbortError();
+    }
     const call = plan.calls[i];
     let effectiveArgs = call.args;
     if (
@@ -1495,7 +1532,13 @@ export async function runLocalDirectOrdisTurn(params: {
     });
 
     const stepStart = Date.now();
-    const result = await executeAssistantTool(params.ctx, call.tool, effectiveArgs, params.hooks);
+    const result = await awaitWithAbortSignal(
+      executeAssistantTool(params.ctx, call.tool, effectiveArgs, params.hooks),
+      params.abortSignal,
+    );
+    if (params.abortSignal?.aborted) {
+      throw createLocalDirectAbortError();
+    }
     const durationMs = Math.max(1, Date.now() - stepStart);
     toolRuns.push({ tool: call.tool, args: effectiveArgs, result });
     const serializedBytes = JSON.stringify(result).length;
@@ -1520,6 +1563,10 @@ export async function runLocalDirectOrdisTurn(params: {
       status: result.ok ? 'done' : 'error',
       durationMs,
     });
+  }
+
+  if (params.abortSignal?.aborted) {
+    throw createLocalDirectAbortError();
   }
 
   const cards = extractAssistantCardsFromToolResults(toolRuns, { userPrompt: params.prompt });

@@ -376,6 +376,8 @@ async function executeInWorkerClient(
       args: params.args,
       ctx: params.ctx,
       timeoutCpuMs,
+      rpcTimeoutMs,
+      maxWallTimeoutMs,
       maxMarketSlugs,
     });
   });

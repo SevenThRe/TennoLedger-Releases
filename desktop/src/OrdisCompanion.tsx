@@ -538,6 +538,7 @@ export default function OrdisCompanion({
     en,
     hidden,
     dragging,
+    ordisAppearance,
     accountScope,
     activePage,
     collection,
@@ -1180,6 +1181,7 @@ export default function OrdisCompanion({
                 }}
                 onPointerUp={e => pointerPhysics.finishDrag(e, false)}
                 onPointerCancel={e => pointerPhysics.finishDrag(e, true)}
+                onLostPointerCapture={e => pointerPhysics.finishDrag(e, true)}
                 onContextMenu={handleContextMenu}
                 onKeyDown={e => {
                   if (e.key === 'Enter' || e.key === ' ') {

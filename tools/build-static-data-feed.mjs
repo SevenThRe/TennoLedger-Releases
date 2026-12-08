@@ -81,6 +81,14 @@ async function fetchJsonWithTimeout(url, { timeoutMs = 15_000, headers = {}, fet
   }
 }
 
+function parseOptionalFiniteNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return null;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * Pure rolling 365-day OHLCV merger: merges today's stabilized median quotes into prior daily candles
  * so historical charts accumulate indefinitely on static GitHub/GitLab Releases with zero database.
@@ -108,15 +116,17 @@ export function mergeRollingMarketHistory(prevHistory, latestItems, nowIso) {
     const idx = existing.findIndex(r => r.day === day);
     if (idx >= 0) {
       const prev = existing[idx];
+      const prevSamples =
+        Number.isFinite(prev.samples) && prev.samples >= 1 ? Math.floor(prev.samples) : 1;
       existing[idx] = {
         day,
         open: prev.open,
         high: Number(Math.max(prev.high, price).toFixed(2)),
         low: Number(Math.min(prev.low, price).toFixed(2)),
         close: Number(price.toFixed(2)),
-        median: Number(((prev.median + price) / 2).toFixed(2)),
+        median: Number((((prev.median * prevSamples) + price) / (prevSamples + 1)).toFixed(2)),
         volume: Math.max(prev.volume, vol),
-        samples: (prev.samples ?? 1) + 1,
+        samples: prevSamples + 1,
       };
     } else {
       existing.push({
@@ -171,7 +181,7 @@ export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistor
     items[slug] = {
       slug,
       name: meta.name ?? slug,
-      ducats: Number.isFinite(Number(meta.ducats)) ? Number(meta.ducats) : null,
+      ducats: parseOptionalFiniteNumber(meta.ducats),
       medianPlat,
       meanPlat: sellStats.mean ?? buyStats.mean,
       lowestAsk,
@@ -237,8 +247,8 @@ export function buildRefpackStaticFeed({
       category: item.category ?? 'misc',
       prime: Boolean(item.prime),
       vaulted: item.vaulted ?? null,
-      masteryReq: Number.isFinite(Number(item.masteryReq)) ? Number(item.masteryReq) : 0,
-      ducats: Number.isFinite(Number(item.ducats)) ? Number(item.ducats) : null,
+      masteryReq: parseOptionalFiniteNumber(item.masteryReq) ?? 0,
+      ducats: parseOptionalFiniteNumber(item.ducats),
     };
   }
 
@@ -285,7 +295,7 @@ export async function fetchLiveWfmBatch({
     const slug = String(item?.slug ?? '').trim();
     if (!slug) continue;
     const name = item?.i18n?.en?.name ?? slug;
-    const ducats = Number.isFinite(Number(item?.ducats)) ? Number(item.ducats) : null;
+    const ducats = parseOptionalFiniteNumber(item?.ducats);
     const tags = Array.isArray(item?.tags) ? item.tags : [];
     itemsMeta[slug] = { name, ducats, tags };
 

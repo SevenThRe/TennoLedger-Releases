@@ -145,10 +145,13 @@ async fn world_set_subscriptions(settings:world::Settings,app:tauri::AppHandle)-
     }).await.map_err(|_|i18n_error::code("WORLD_SUBSCRIPTIONS_TASK_FAILED"))?
 }
 #[tauri::command]
-async fn world_notify_riven(id:String,title:String,body:String,expected_scope:String,enabled:bool,app:tauri::AppHandle,state:tauri::State<'_,AppState>,world:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
+async fn world_notify_riven(id:String,title:String,body:String,expected_scope:String,enabled:bool,app:tauri::AppHandle)->Result<world::Notice,String>{
  if !enabled||id.is_empty()||id.len()>100||id.chars().any(|c|c.is_control()){return Err(i18n_error::code("RIVEN_MONITOR_NOTIFY_INVALID"));}
- {let db=state.0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;}
- let service=Arc::clone(&world);tauri::async_runtime::spawn_blocking(move||service.publish_notice(&app,world::Notice{id:format!("riven-monitor:{expected_scope}:{id}"),title,body,created_at:String::new(),kind:"riven-monitor".into(),delivery_error:None,system_state:None})).await.map_err(|_|i18n_error::code("RIVEN_MONITOR_NOTIFY_TASK_FAILED"))?
+ tauri::async_runtime::spawn_blocking(move||{
+  {let state=app.state::<AppState>();let db=state.0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;}
+  let service=Arc::clone(app.state::<Arc<world::WorldService>>().inner());
+  service.publish_notice(&app,world::Notice{id:format!("riven-monitor:{expected_scope}:{id}"),title,body,created_at:String::new(),kind:"riven-monitor".into(),delivery_error:None,system_state:None})
+ }).await.map_err(|_|i18n_error::code("RIVEN_MONITOR_NOTIFY_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn world_test_notification(app:tauri::AppHandle,state:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
@@ -397,22 +400,26 @@ fn delete_ledger_entry_in_store(
 }
 
 #[tauri::command]
-fn ledger_delete_entry(
+async fn ledger_delete_entry(
     app: tauri::AppHandle,
     id: String,
     expected_scope: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let _perf = diagnostics::perf_scope("ledger_delete_entry");
-    let result = {
-        let state = app.state::<AppState>();
-        let db = state
-            .0
-            .lock()
-            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
-        delete_ledger_entry_in_store(&db, &id, expected_scope.as_deref())?
-    };
-    let _ = app.emit("ledger-updated", ());
-    Ok(result)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("ledger_delete_entry");
+        let result = {
+            let state = app.state::<AppState>();
+            let db = state
+                .0
+                .lock()
+                .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
+            delete_ledger_entry_in_store(&db, &id, expected_scope.as_deref())?
+        };
+        let _ = app.emit("ledger-updated", ());
+        Ok(result)
+    })
+    .await
+    .map_err(|_| i18n_error::code("LEDGER_DELETE_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -591,10 +598,36 @@ fn open_market_account_link(url:String)->Result<(),String>{
     if !["https://warframe.market/auth/signin","https://warframe.market/auth/registration","https://warframe.market/settings/account"].contains(&url.as_str()){return Err("Unsupported market account URL".into());}
     open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
 }
+fn voice_engine_url(url:&str)->Result<reqwest::Url,String>{
+    if !["https://aistudio.google.com/docs/speech-generation","https://github.com/fishaudio/fish-speech/releases","https://github.com/ggml-org/whisper.cpp/releases","https://github.com/k2-fsa/sherpa-onnx/releases","https://docs.siliconflow.cn/cn/api-reference/audio/create-speech"].contains(&url){return Err("Unsupported voice engine URL".into());}
+    reqwest::Url::parse(url).map_err(|e|e.to_string())
+}
 #[tauri::command]
 fn open_voice_engine_link(url:String)->Result<(),String>{
-    if !["https://aistudio.google.com/docs/speech-generation","https://github.com/fishaudio/fish-speech/releases","https://github.com/ggml-org/whisper.cpp/releases","https://docs.siliconflow.cn/cn/api-reference/audio/create-speech"].contains(&url.as_str()){return Err("Unsupported voice engine URL".into());}
-    open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
+    open_browser_url(&voice_engine_url(&url)?)
+}
+#[cfg(test)]
+mod voice_engine_url_tests {
+    use super::voice_engine_url;
+    #[test]
+    fn voice_engine_allowlist_includes_sherpa_onnx_and_rejects_unknown_urls() {
+        for url in [
+            "https://aistudio.google.com/docs/speech-generation",
+            "https://github.com/fishaudio/fish-speech/releases",
+            "https://github.com/ggml-org/whisper.cpp/releases",
+            "https://github.com/k2-fsa/sherpa-onnx/releases",
+            "https://docs.siliconflow.cn/cn/api-reference/audio/create-speech",
+        ] {
+            assert!(voice_engine_url(url).is_ok(), "{url}");
+        }
+        for bad in [
+            "https://example.com/releases",
+            "http://github.com/k2-fsa/sherpa-onnx/releases",
+            "https://github.com/k2-fsa/sherpa-onnx/releases?next=evil",
+        ] {
+            assert!(voice_engine_url(bad).is_err(), "{bad}");
+        }
+    }
 }
 
 fn open_browser_url(parsed:&reqwest::Url)->Result<(),String>{

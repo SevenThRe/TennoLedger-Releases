@@ -138,12 +138,17 @@ class UpdateHost {
   try {
    var cache=Path.Combine(root,".tennoledger-update");
    if(!Directory.Exists(cache))return;
+   var pendingToken="";
+   try {var pf=Path.Combine(cache,"pending");if(File.Exists(pf))pendingToken=File.ReadAllText(pf).Trim();}catch{}
    var normalizedCurrent=Path.GetFullPath(current).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
    foreach(var dir in Directory.GetDirectories(cache))try {
     var full=Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
     var token=Path.GetFileName(full);
     if(String.Equals(full,normalizedCurrent,StringComparison.OrdinalIgnoreCase)||!full.StartsWith(cache+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||token.Length<8||token.Any(c=>!Char.IsLetterOrDigit(c)&&c!='-'))continue;
-    var state=ReadState(full);if(state!="committed"&&state!="rolled-back")continue;
+    if(!String.IsNullOrEmpty(pendingToken)&&String.Equals(token,pendingToken,StringComparison.OrdinalIgnoreCase))continue;
+    var state=ReadState(full);
+    var staleAbandoned=String.IsNullOrEmpty(state)&&(DateTime.UtcNow-Directory.GetLastWriteTimeUtc(full))>TimeSpan.FromHours(24);
+    if(state!="committed"&&state!="rolled-back"&&!staleAbandoned)continue;
     CheckTree(full);Directory.Delete(full,true);
    }catch{}
   }catch{}

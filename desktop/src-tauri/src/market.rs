@@ -221,6 +221,24 @@ fn validate(action: &str, body: &Value) -> Result<(), String> {
             {
                 return Err(crate::i18n_error::with_params("MARKET_ORDER_FIELD_INVALID", serde_json::json!({ "field": k })));
             }
+            if k == "visible" && !v.is_boolean() {
+                return Err(crate::i18n_error::with_params(
+                    "MARKET_ORDER_FIELD_INVALID",
+                    serde_json::json!({ "field": k }),
+                ));
+            }
+            if k == "subtype"
+                && !v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 64
+                        && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                })
+            {
+                return Err(crate::i18n_error::with_params(
+                    "MARKET_ORDER_FIELD_INVALID",
+                    serde_json::json!({ "field": k }),
+                ));
+            }
             if !matches!(
                 k.as_str(),
                 "itemId"
@@ -237,6 +255,9 @@ fn validate(action: &str, body: &Value) -> Result<(), String> {
             ) {
                 return Err(crate::i18n_error::code("MARKET_ORDER_FIELD_UNKNOWN"));
             }
+        }
+        if action == "update" && o.is_empty() {
+            return Err(crate::i18n_error::code("MARKET_ORDER_REQUIRED_FIELDS"));
         }
         if action == "create" {
             segment(body["itemId"].as_str().ok_or_else(|| crate::i18n_error::code("MARKET_ORDER_ITEM_ID_MISSING"))?)?;
@@ -449,7 +470,7 @@ fn authorize_context(profile: &Value, actual_platform: &str, expected_account: &
 fn session_view(s: Option<&Session>) -> Value {
     match s {
         Some(s) => {
-            json!({"connected":true,"accountId":session_account_id(&s.profile),"sessionGeneration":SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst),"ingameName":s.profile["ingameName"],"verified":verification(&s.profile),"verificationReason":if verification(&s.profile).is_none(){Some("账户响应未提供verification状态；读取可用，发布权限尚未确认")}else{None},"platform":s.platform})
+            json!({"connected":true,"accountId":session_account_id(&s.profile),"sessionGeneration":SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst),"ingameName":s.profile["ingameName"],"verified":verification(&s.profile),"verificationReason":if verification(&s.profile).is_none(){Some(crate::i18n_error::code("MARKET_VERIFICATION_UNKNOWN"))}else{None},"platform":s.platform})
         }
         None => json!({"connected":false}),
     }
@@ -617,8 +638,8 @@ fn response(r: reqwest::blocking::Response) -> Result<Value, String> {
         return Err(http_error(status.as_u16(), &body.unwrap_or(Value::Null), html));
     }
     let v = body?;
-    if v.get("error").is_some_and(|e| !e.is_null())
-        || v.get("errors").is_some_and(|e| !e.is_null())
+    if v.get("error").is_some_and(login_has_error)
+        || v.get("errors").is_some_and(login_has_error)
     {
         let codes = error_codes(&v);
         let detail = if codes.is_empty() {
@@ -1098,7 +1119,7 @@ fn restore_session_with_gate(
             || g.restore_in_flight
             || (!bypass_cooldown
                 && g.restore_attempt
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(30)))
+                    .is_some_and(|at| at.elapsed() < restore_backoff(g.restore_failures)))
         {
             return;
         }
@@ -1665,8 +1686,9 @@ pub async fn market_login(
         if status == 429 {
             crate::wm_rate::backoff(retry_after_seconds(r.headers()));
         }
-        let body = r.json::<Value>().ok();
-        let validation = validate_login_response(status, body.as_ref());
+        let html = is_html_response(&r);
+        let body = read_bounded_json(r).ok();
+        let validation = validate_login_response_full(status, body.as_ref(), html, &email, &password);
         trace.response(
             status,
             false,
@@ -1676,11 +1698,7 @@ pub async fn market_login(
                 .map_err(|_| "authentication_rejected".to_string()),
         );
         validation.map_err(|message| {
-            // Some upstream validation messages echo input. Never echo credentials.
-            let scrubbed = message
-                .replace(&password, "[REDACTED]")
-                .replace(&email, "[REDACTED]");
-            crate::i18n_error::with_params("MARKET_LOGIN_WITH_TRACE", json!({"detail": scrubbed, "traceId": trace.id()}))
+            crate::i18n_error::with_params("MARKET_LOGIN_WITH_TRACE", json!({"detail": message, "traceId": trace.id()}))
         })?;
         let raw_token = token.ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_NO_SESSION"))?;
         let validated_token = token_check(&raw_token)?;
@@ -1758,16 +1776,38 @@ pub async fn market_login(
     emit_session_changed();
     outcome
 }
-fn validate_login_response(status: u16, body: Option<&Value>) -> Result<(), String> {
-    let detail = body.map(login_error_detail).unwrap_or_default();
+fn scrub_login_detail(detail: &str, email: &str, password: &str) -> String {
+    let mut out = detail.to_string();
+    if !password.is_empty() {
+        out = out.replace(password, "[REDACTED]");
+    }
+    if !email.is_empty() {
+        out = out.replace(email, "[REDACTED]");
+    }
+    out
+}
+
+fn validate_login_response_full(
+    status: u16,
+    body: Option<&Value>,
+    html: bool,
+    email: &str,
+    password: &str,
+) -> Result<(), String> {
+    let raw_detail = body.map(login_error_detail).unwrap_or_default();
+    let detail = scrub_login_detail(&raw_detail, email, password);
     if !(200..300).contains(&status) {
         let code_or_detail = if detail.is_empty() {
-            match status {
-                400 | 422 => crate::i18n_error::code("MARKET_LOGIN_INPUT_INVALID"),
-                401 => crate::i18n_error::with_params("MARKET_HTTP_SESSION_EXPIRED", json!({"status": status, "detail": ""})),
-                403 => crate::i18n_error::with_params("MARKET_HTTP_FORBIDDEN", json!({"status": status, "detail": ""})),
-                429 => crate::i18n_error::with_params("MARKET_HTTP_RATE_LIMITED", json!({"status": status, "detail": ""})),
-                _ => crate::i18n_error::with_params("MARKET_HTTP_FAILED", json!({"status": status, "detail": ""})),
+            if html && matches!(status, 401 | 403) {
+                crate::i18n_error::with_params("MARKET_HTTP_WAF_BLOCKED", json!({"status": status}))
+            } else {
+                match status {
+                    400 | 422 => crate::i18n_error::code("MARKET_LOGIN_INPUT_INVALID"),
+                    401 => crate::i18n_error::with_params("MARKET_HTTP_SESSION_EXPIRED", json!({"status": status, "detail": ""})),
+                    403 => crate::i18n_error::with_params("MARKET_HTTP_FORBIDDEN", json!({"status": status, "detail": ""})),
+                    429 => crate::i18n_error::with_params("MARKET_HTTP_RATE_LIMITED", json!({"status": status, "detail": ""})),
+                    _ => crate::i18n_error::with_params("MARKET_HTTP_FAILED", json!({"status": status, "detail": ""})),
+                }
             }
         } else {
             detail
@@ -1780,6 +1820,11 @@ fn validate_login_response(status: u16, body: Option<&Value>) -> Result<(), Stri
         return Err(crate::i18n_error::with_detail("MARKET_LOGIN_FAILED", detail_val));
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn validate_login_response(status: u16, body: Option<&Value>) -> Result<(), String> {
+    validate_login_response_full(status, body, false, "", "")
 }
 fn login_has_error(value: &Value) -> bool {
     match value {
@@ -1802,7 +1847,32 @@ fn login_error_detail(body: &Value) -> String {
             Value::Array(items) => for item in items.iter().take(4) { collect(item, label, depth + 1, output); },
             Value::Object(fields) => for (key, value) in fields {
                 let normalized = key.to_ascii_lowercase();
-                if ["password", "token", "authorization", "secret", "cookie", "jwt"].iter().any(|name| normalized.contains(name)) { continue; }
+                if normalized == "password" {
+                    let collect_safe_code = |v: &Value, out: &mut Vec<String>| {
+                        if let Some(s) = v.as_str() {
+                            if s.starts_with("app.")
+                                && s.len() <= 120
+                                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                            {
+                                let msg = format!("password: {s}");
+                                if !out.contains(&msg) && out.len() < 4 {
+                                    out.push(msg);
+                                }
+                            }
+                        }
+                    };
+                    match value {
+                        Value::String(_) => collect_safe_code(value, output),
+                        Value::Array(items) => {
+                            for item in items.iter().take(4) {
+                                collect_safe_code(item, output);
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if ["token", "authorization", "secret", "cookie", "jwt"].iter().any(|name| normalized.contains(name)) { continue; }
                 let label = if ["error", "errors", "message", "detail", "code"].contains(&key.as_str()) { label } else { key.as_str() };
                 collect(value, label, depth + 1, output);
             },
@@ -3385,5 +3455,61 @@ mod async_session_tests {
             read_bounded_json_reader(&oversized[..], None).unwrap_err(),
             "ERR::MARKET_RESPONSE_TOO_LARGE"
         );
+    }
+
+    #[test]
+    fn login_scrubbing_preserves_wire_json_waf_and_safe_password_codes() {
+        let err = validate_login_response_full(401, None, false, "user@example.com", "401").unwrap_err();
+        let tail = err.strip_prefix("ERR::MARKET_LOGIN_HTTP_ERROR::").unwrap();
+        let parsed: Value = serde_json::from_str(tail).expect("valid wire JSON");
+        assert_eq!(parsed["status"], 401);
+
+        let waf = validate_login_response_full(403, None, true, "u@e.com", "pw").unwrap_err();
+        assert!(waf.contains("MARKET_HTTP_WAF_BLOCKED"));
+
+        let pw_code = validate_login_response_full(
+            400,
+            Some(&json!({"error": {"password": ["app.form.invalid"]}})),
+            false,
+            "u@e.com",
+            "pw",
+        )
+        .unwrap_err();
+        assert!(pw_code.contains("password: app.form.invalid"));
+    }
+
+    #[test]
+    fn session_view_has_no_hardcoded_cjk_and_validate_checks_types_and_backoff() {
+        let v = session_view(Some(&Session {
+            token: "t".into(),
+            platform: "pc".into(),
+            profile: json!({"slug": "x"}),
+        }));
+        let reason = v["verificationReason"].as_str().unwrap();
+        assert!(!reason.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)));
+
+        assert!(validate("update", &json!({"visible": "bad"})).is_err());
+        assert!(validate("update", &json!({"subtype": 123})).is_err());
+        assert!(validate("update", &json!({})).is_err());
+        assert!(validate("update", &json!({"visible": true, "subtype": "intact"})).is_ok());
+
+        assert!(!login_has_error(&json!([])));
+        assert!(!login_has_error(&json!(false)));
+
+        let test_gate = Mutex::new(new_gateway());
+        {
+            let mut g = test_gate.lock().unwrap();
+            g.restore_allowed = true;
+            g.credential_path = Some(PathBuf::from("nonexistent"));
+            g.restore_failures = 3;
+            g.restore_attempt = Some(Instant::now() - Duration::from_secs(35));
+        }
+        let epoch = AtomicU64::new(1);
+        let mut called = false;
+        restore_session_with_gate(&test_gate, &epoch, false, None, false, |_, _, _| {
+            called = true;
+            Err(ProfileFetchError::Transient("should not run".into()))
+        });
+        assert!(!called);
     }
 }

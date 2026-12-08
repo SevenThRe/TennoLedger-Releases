@@ -28,7 +28,8 @@ const SIMPLE_ID_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const SIMPLE_CLASS_KEY_RE = /^[A-Za-z_-][A-Za-z0-9_-]*$/;
 const EXPLICIT_HASH_OR_DOT_RE = /^([#.])([A-Za-z_-][A-Za-z0-9_-]*)$/;
 const DATA_ORDIS_TARGET_ATTR_RE = /^\[data-ordis-target=['"]?([^'"\]]+)['"]?\]$/;
-const SAFE_ATTR_SELECTOR_RE = /^\[[A-Za-z][A-Za-z0-9_-]*(?:[*^$|~]?="(?:[^"\\]|\\.)*")?\]$/;
+const SAFE_ATTR_SELECTOR_RE =
+  /^\[[A-Za-z][A-Za-z0-9_-]*(?:[*^$|~]?=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z0-9_:/.-]+))?\]$/;
 const SAFE_PAGE_KEY_RE = /^[A-Za-z0-9_/-]+$/;
 
 function sanitizeAttrValue(raw: string): string {
@@ -137,22 +138,48 @@ function findMatchingElement(selectors: readonly string[]): Element | null {
   return fallback;
 }
 
-function measureSpotlightBox(el: Element): SpotlightBox | null {
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 && rect.height <= 0) return null;
+export function clampSpotlightDurationMs(durationMs?: number): number {
+  const raw = typeof durationMs === 'number' && Number.isFinite(durationMs) ? durationMs : 6500;
+  return Math.min(60_000, Math.max(800, Math.round(raw)));
+}
+
+export function computeSpotlightBoxFromRect(
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+  vw: number,
+  vh: number,
+): SpotlightBox | null {
+  if (
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
+    return null;
+  }
   const pad = 6;
-  const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight || 720 : 720;
   const left = Math.max(4, rect.left - pad);
   const top = Math.max(4, rect.top - pad);
   const right = Math.min(vw - 4, rect.right + pad);
   const bottom = Math.min(vh - 4, rect.bottom + pad);
+  if (right <= left || bottom <= top) {
+    return null;
+  }
   return {
     left,
     top,
     width: Math.max(16, right - left),
     height: Math.max(16, bottom - top),
   };
+}
+
+function measureSpotlightBox(el: Element): SpotlightBox | null {
+  const rect = el.getBoundingClientRect();
+  const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 720 : 720;
+  return computeSpotlightBoxFromRect(rect, vw, vh);
 }
 
 export function OrdisUiSpotlight() {
@@ -241,7 +268,7 @@ export function OrdisUiSpotlight() {
                 }
               }, 220);
             }
-            const ttl = Math.max(800, req.durationMs ?? 6500);
+            const ttl = clampSpotlightDurationMs(req.durationMs);
             hideTimerRef.current = setTimeout(() => {
               hideTimerRef.current = null;
               targetElementRef.current = null;
@@ -263,6 +290,9 @@ export function OrdisUiSpotlight() {
               tryResolve();
             }
           }, retryIntervalMs);
+        } else {
+          targetElementRef.current = null;
+          setActive(null);
         }
       };
 
@@ -311,8 +341,10 @@ export function OrdisUiSpotlight() {
     };
   }, [activateRequest, clearPendingTimers]);
 
+  const isActive = Boolean(active);
+
   useEffect(() => {
-    if (!active || typeof window === 'undefined') return undefined;
+    if (!isActive || typeof window === 'undefined') return undefined;
     const syncPosition = () => {
       const el = targetElementRef.current;
       if (!el || !el.isConnected) {
@@ -322,6 +354,8 @@ export function OrdisUiSpotlight() {
       const nextBox = measureSpotlightBox(el);
       if (nextBox) {
         setActive(curr => (curr ? { ...curr, box: nextBox } : null));
+      } else {
+        dismiss();
       }
     };
     const onGlobalPointerDown = (event: PointerEvent) => {
@@ -339,7 +373,7 @@ export function OrdisUiSpotlight() {
       window.removeEventListener('scroll', syncPosition, true);
       window.removeEventListener('pointerdown', onGlobalPointerDown, true);
     };
-  }, [active, dismiss]);
+  }, [isActive, dismiss]);
 
   if (typeof document === 'undefined' || !document.body) {
     return null;

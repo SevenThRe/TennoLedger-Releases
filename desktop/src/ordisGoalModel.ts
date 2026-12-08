@@ -414,21 +414,46 @@ function parseCustomCurrencyOrRankTarget(
 
   const metricSpecs: readonly {
     metric: CustomMetricKind;
-    unitRe: string;
+    numBeforeUnitRe: string;
+    unitBeforeNumRe: string;
   }[] = [
-    { metric: 'mr', unitRe: '(?:mastery\\s*rank|mr|精通段位|段位)' },
-    { metric: 'endo', unitRe: '(?:endo|内融核心|内融)' },
-    { metric: 'ducats', unitRe: '(?:ducats?|杜卡德金币|杜卡德|奸商币)' },
-    { metric: 'aya', unitRe: '(?:aya|阿耶精华|阿耶)' },
-    { metric: 'credits', unitRe: '(?:credits?|现金|星币)' },
-    { metric: 'platinum', unitRe: '(?:platinum|plat|白金|p(?![a-z]))' },
+    {
+      metric: 'mr',
+      numBeforeUnitRe: '(?:\\bmastery\\s*rank\\b|\\bmr\\b|精通段位|段位)',
+      unitBeforeNumRe: '(?:\\bmastery\\s*rank\\b|\\bmr\\b|精通段位|段位)',
+    },
+    {
+      metric: 'endo',
+      numBeforeUnitRe: '(?:\\bendo\\b|内融核心|内融)',
+      unitBeforeNumRe: '(?:\\bendo\\b|内融核心|内融)',
+    },
+    {
+      metric: 'ducats',
+      numBeforeUnitRe: '(?:\\bducats?\\b|杜卡德金币|杜卡德|奸商币)',
+      unitBeforeNumRe: '(?:\\bducats?\\b|杜卡德金币|杜卡德|奸商币)',
+    },
+    {
+      metric: 'aya',
+      numBeforeUnitRe: '(?:\\baya\\b|阿耶精华|阿耶)',
+      unitBeforeNumRe: '(?:\\baya\\b|阿耶精华|阿耶)',
+    },
+    {
+      metric: 'credits',
+      numBeforeUnitRe: '(?:\\bcredits?\\b|现金|星币)',
+      unitBeforeNumRe: '(?:\\bcredits?\\b|现金|星币)',
+    },
+    {
+      metric: 'platinum',
+      numBeforeUnitRe: '(?:\\b(?:platinum|plat)\\b|白金|p(?![a-z]))',
+      unitBeforeNumRe: '(?:\\b(?:platinum|plat)\\b|白金)',
+    },
   ];
 
   for (const spec of metricSpecs) {
     if (spec.metric === 'mr') {
       const mrMatch =
         text.match(
-          /(?:mastery\s*rank|mr|精通段位|段位)\s*(?:>=|<=|≥|≤|到|达到|升到|=|:)?\s*(\d{1,2})\b/i,
+          /(?:\bmastery\s*rank\b|\bmr\b|精通段位|段位)\s*(?:>=|<=|≥|≤|到|达到|升到|=|:)?\s*(\d{1,2})\b/i,
         ) ?? text.match(/(\d{1,2})\s*(?:段位|段)\b/);
       if (mrMatch) {
         const val = Number(mrMatch[1]);
@@ -440,7 +465,7 @@ function parseCustomCurrencyOrRankTarget(
     }
 
     const numBeforeUnit = new RegExp(
-      `(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?\\s*${spec.unitRe}`,
+      `(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?\\s*${spec.numBeforeUnitRe}`,
       'i',
     );
     const m1 = text.match(numBeforeUnit);
@@ -452,7 +477,7 @@ function parseCustomCurrencyOrRankTarget(
     }
 
     const unitBeforeNum = new RegExp(
-      `${spec.unitRe}\\s*(?:>=|<=|≥|≤|达到|到|满|攒到|攒够|低于|不高于|少于|=|:|reaches?|at\\s+least|under|below)?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?`,
+      `${spec.unitBeforeNumRe}\\s*(?:>=|<=|≥|≤|达到|到|满|攒到|攒够|低于|不高于|少于|=|:|reaches?|at\\s+least|under|below)?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?`,
       'i',
     );
     const m2 = text.match(unitBeforeNum);
@@ -1091,23 +1116,35 @@ export function evaluateGoalAgainstLiveData(
     let total = 0;
     let pendingCount = 0;
 
-    if (itemIds.length === 1 && target.requiredCount && target.requiredCount > 1) {
-      const id = itemIds[0];
+    const idMultiplicity = new Map<string, number>();
+    for (const id of itemIds) {
+      idMultiplicity.set(id, (idMultiplicity.get(id) ?? 0) + 1);
+    }
+
+    if (idMultiplicity.size === 1) {
+      const [id, mult] = [...idMultiplicity.entries()][0];
       const owned = Math.max(0, Math.floor(counts[id] ?? 0));
       const inFoundry = Math.max(0, Math.floor(pending?.[id] ?? 0));
-      total = target.requiredCount;
+      total = target.requiredCount ?? mult;
       current = Math.min(total, owned + inFoundry);
       pendingCount = inFoundry;
-    } else {
-      total = target.requiredCount ?? itemIds.length;
-      for (const id of itemIds) {
+    } else if (target.requiredCount !== undefined && target.requiredCount > itemIds.length) {
+      total = target.requiredCount;
+      for (const id of idMultiplicity.keys()) {
         const owned = Math.max(0, Math.floor(counts[id] ?? 0));
         const inFoundry = Math.max(0, Math.floor(pending?.[id] ?? 0));
-        if (owned > 0 || inFoundry > 0) {
-          current += 1;
-        }
+        current += owned + inFoundry;
+        pendingCount += inFoundry;
+      }
+      current = Math.min(total, current);
+    } else {
+      total = target.requiredCount ?? itemIds.length;
+      for (const [id, needed] of idMultiplicity.entries()) {
+        const owned = Math.max(0, Math.floor(counts[id] ?? 0));
+        const inFoundry = Math.max(0, Math.floor(pending?.[id] ?? 0));
+        current += Math.min(needed, owned + inFoundry);
         if (inFoundry > 0) {
-          pendingCount += 1;
+          pendingCount += Math.min(needed, inFoundry);
         }
       }
       current = Math.min(total, current);
@@ -1151,8 +1188,7 @@ export function evaluateGoalAgainstLiveData(
   }
 
   if (goal.goalType === 'mastery_target') {
-    const currentMr =
-      live.collection?.masteryRank ?? live.collection?.masteryAccount?.rank ?? null;
+    const currentMr = readCollectionMetricValue(live.collection, 'mr');
     const targetMr = target.targetMr;
     if (typeof currentMr !== 'number' || !Number.isFinite(currentMr) || targetMr === undefined) {
       return {
@@ -1233,6 +1269,15 @@ export function evaluateGoalAgainstLiveData(
   }
 
   if (target.itemSlug || target.itemName) {
+    const worldEvalForNamedItem = evaluateCustomWorldGoal(
+      goal,
+      combinedText,
+      live.worldSummary,
+      cooldownRemainingMs,
+    );
+    if (worldEvalForNamedItem) {
+      return worldEvalForNamedItem;
+    }
     return {
       goalId: goal.id,
       goalType: 'custom',

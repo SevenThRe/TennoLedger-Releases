@@ -47,7 +47,7 @@ export function createUpgradeBookCache(load:(slug:string,platform:string,force?:
   const key=JSON.stringify([platform,slug]),old=cache.get(key);
   const active=pending.get(key);if(active)return active;
   if(!force&&old&&now()-old.at>=0&&now()-old.at<ttl)return Promise.resolve(old.book);
-  if((retryAfter.get(key)??0)>now())return Promise.reject(Error('行情稍后重试 / Retry quotes later'));
+  if(!force&&(retryAfter.get(key)??0)>now())return Promise.reject(Error('行情稍后重试 / Retry quotes later'));
   const job=queue.then(async()=>{
    const delay=lastStart===null?0:Math.max(0,interval-(now()-lastStart));if(delay)await wait(delay);
    lastStart=now();

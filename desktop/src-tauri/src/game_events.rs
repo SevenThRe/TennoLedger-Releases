@@ -1978,6 +1978,9 @@ fn feed_live_lines(
 ) -> Vec<Event> {
     let mut out = Vec::new();
     for entry in lines {
+        if dedup.consume_live_echo(&entry.text) {
+            continue;
+        }
         dedup.record_live(&entry.text);
         out.extend(parser.line(&entry.text, dbwin_log::live_event_offset(entry.seq), at));
     }
@@ -1994,6 +1997,7 @@ fn feed_disk_line(
     if dedup.consume_disk_echo(line) {
         return Vec::new();
     }
+    dedup.record_disk_fed(line);
     parser.line(line, line_offset, at)
 }
 
@@ -2091,32 +2095,10 @@ impl Watcher {
                     let stamp = creation
                         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
-                    if !batch.lines.is_empty() {
-                        for entry in &batch.lines {
-                            crate::ordis_subtitle_observer::notify_transmission_hint(&app, &entry.text);
-                        }
-                        let at = chrono::Utc::now();
-                        let events = feed_live_lines(&mut parser, &mut dedup, &batch.lines, at);
-                        if !events.is_empty() {
-                            dispatch_events(
-                                &app,
-                                scope,
-                                stamp,
-                                parser.era.as_deref(),
-                                &catalog,
-                                events,
-                                at,
-                            );
-                        }
-                    }
-                    if file.seek(SeekFrom::Start(offset)).is_err() {
-                        last_disk_poll = Some(Instant::now());
-                        continue;
-                    }
+                    dedup.clear_disk_fed();
                     let mut bytes = vec![];
-                    if file.take(262144).read_to_end(&mut bytes).is_err() {
-                        last_disk_poll = Some(Instant::now());
-                        continue;
+                    if file.seek(SeekFrom::Start(offset)).is_ok() {
+                        let _ = file.take(262144).read_to_end(&mut bytes);
                     }
                     for byte in bytes {
                         offset += 1;
@@ -2157,6 +2139,25 @@ impl Watcher {
                         }
                         line_offset = offset;
                     }
+                    if !batch.lines.is_empty() {
+                        for entry in &batch.lines {
+                            crate::ordis_subtitle_observer::notify_transmission_hint(&app, &entry.text);
+                        }
+                        let at = chrono::Utc::now();
+                        let events = feed_live_lines(&mut parser, &mut dedup, &batch.lines, at);
+                        if !events.is_empty() {
+                            dispatch_events(
+                                &app,
+                                scope,
+                                stamp,
+                                parser.era.as_deref(),
+                                &catalog,
+                                events,
+                                at,
+                            );
+                        }
+                    }
+                    dedup.clear_disk_fed();
                     last_disk_poll = Some(Instant::now());
                 } else if let Some((scope, _)) = &binding {
                     if !batch.lines.is_empty() {
@@ -3775,5 +3776,25 @@ mod tests {
         let data = store.load().unwrap();
         assert_eq!(data.general_data_points.len(), 2);
         assert!(data.exchanges.is_empty());
+    }
+
+    #[test]
+    fn disk_recovery_before_live_preserves_trade_confirmation_order_without_duplicates() {
+        let mut parser = Parser::default();
+        let mut dedup = dbwin_log::LineDeduplicator::new(4096);
+        let at = chrono::Utc::now();
+        let open_line = "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering Platinum x 10 and will receive from Alice the following: Serration, title= leftItem=/Menu/Confirm_Item_Ok";
+        let success_line = "Dialog.lua: Dialog::CreateOk(description=The trade was successful!, title= leftItem=/Menu/Confirm_Item_Ok";
+
+        dedup.clear_disk_fed();
+        let ev1 = feed_disk_line(&mut parser, &mut dedup, open_line, 10, at);
+        assert!(ev1.is_empty());
+        let live_batch = vec![
+            dbwin_log::LiveLine { seq: 1, pid: 1, text: open_line.to_string() },
+            dbwin_log::LiveLine { seq: 2, pid: 1, text: success_line.to_string() },
+        ];
+        let ev2 = feed_live_lines(&mut parser, &mut dedup, &live_batch, at);
+        dedup.clear_disk_fed();
+        assert_eq!(ev2.len(), 1);
     }
 }

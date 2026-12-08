@@ -126,6 +126,20 @@ export function validateVaultId(raw) {
   return id;
 }
 
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function decodeStrictBase64(raw, fieldName) {
+  const text = String(raw ?? '').trim();
+  if (!text || text.length % 4 !== 0 || !STRICT_BASE64_RE.test(text)) {
+    throw Error(`Invalid ${fieldName}`);
+  }
+  const bytes = Buffer.from(text, 'base64');
+  if (bytes.toString('base64') !== text) {
+    throw Error(`Invalid ${fieldName}`);
+  }
+  return { text, bytes };
+}
+
 export function validateVaultRegistration(body) {
   if (!body || typeof body !== 'object') {
     throw Error('Invalid vault registration');
@@ -135,8 +149,7 @@ export function validateVaultRegistration(body) {
   if (authToken.length < 32 || authToken.length > 512) {
     throw Error('authToken must be 32-512 characters');
   }
-  const kdfSaltB64 = String(body.kdfSaltB64 ?? '').trim();
-  const saltBytes = Buffer.from(kdfSaltB64, 'base64');
+  const { text: kdfSaltB64, bytes: saltBytes } = decodeStrictBase64(body.kdfSaltB64, 'kdfSaltB64');
   if (saltBytes.length < 16 || saltBytes.length > 64) {
     throw Error('kdfSaltB64 must decode to 16-64 bytes');
   }
@@ -230,17 +243,14 @@ export function validateCiphertextDelta(raw) {
   if (cipher !== 'xchacha20-poly1305') {
     throw Error('Unsupported cipher (must be xchacha20-poly1305)');
   }
-  const nonceB64 = String(raw.nonceB64 ?? '').trim();
-  const nonceBytes = Buffer.from(nonceB64, 'base64');
+  const { text: nonceB64, bytes: nonceBytes } = decodeStrictBase64(raw.nonceB64, 'nonceB64');
   if (nonceBytes.length !== 24) {
     throw Error('XChaCha20-Poly1305 nonce must be exactly 24 bytes');
   }
-  const ciphertextB64 = String(raw.ciphertextB64 ?? '').trim();
-  if (!ciphertextB64) {
-    throw Error('ciphertextB64 is required');
-  }
-  const ctBytes = Buffer.from(ciphertextB64, 'base64');
-  // Poly1305 tag alone is 16 bytes
+  const { text: ciphertextB64, bytes: ctBytes } = decodeStrictBase64(
+    raw.ciphertextB64,
+    'ciphertextB64',
+  );
   if (ctBytes.length < 16 || ctBytes.length > MAX_CIPHERTEXT_BYTES) {
     throw Error('Invalid ciphertext size');
   }

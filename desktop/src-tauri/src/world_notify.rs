@@ -265,11 +265,37 @@ fn configured_mentions(settings: &DeliverySettings, notice: &Notice) -> serde_js
  serde_json::json!({"parse":if template.contains("@everyone")||template.contains("@here"){vec!["everyone"]}else{vec![]},"users":users,"roles":roles})
 }
 pub fn external_allowed(settings:&DeliverySettings,foreground:Option<bool>)->bool{!settings.only_background_game||foreground!=Some(true)}
-pub fn game_foreground()->Option<bool>{
- #[cfg(windows)]{let pid=crate::helper_inventory::game_pid()?;#[link(name="user32")]extern "system"{fn GetForegroundWindow()->*mut std::ffi::c_void;fn GetWindowThreadProcessId(window:*mut std::ffi::c_void,pid:*mut u32)->u32;}let mut foreground=0;unsafe{GetWindowThreadProcessId(GetForegroundWindow(),&mut foreground);};if foreground==0{None}else{Some(foreground==pid)}}
- #[cfg(not(windows))]{None}
+pub fn game_foreground_for_pid(pid: Option<u32>) -> Option<bool> {
+ #[cfg(windows)]
+ {
+  let pid = pid?;
+  #[link(name = "user32")]
+  extern "system" {
+   fn GetForegroundWindow() -> *mut std::ffi::c_void;
+   fn GetWindowThreadProcessId(window: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+  }
+  let mut foreground = 0;
+  unsafe {
+   GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
+  }
+  if foreground == 0 {
+   None
+  } else {
+   Some(foreground == pid)
+  }
+ }
+ #[cfg(not(windows))]
+ {
+  let _ = pid;
+  None
+ }
 }
-pub fn notification_game_foreground()->bool{game_foreground()==Some(true)}
+pub fn game_foreground() -> Option<bool> {
+ game_foreground_for_pid(crate::helper_inventory::game_pid())
+}
+pub fn notification_game_foreground() -> bool {
+ game_foreground() == Some(true)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -499,8 +525,9 @@ fn build_interruptibility_snapshot(
 }
 
 pub fn desktop_interruptibility_snapshot() -> DesktopInterruptibilitySnapshot {
-    let game_running = crate::helper_inventory::game_pid().is_some();
-    let game_foreground = notification_game_foreground();
+    let pid = crate::helper_inventory::game_pid();
+    let game_running = pid.is_some();
+    let game_foreground = game_foreground_for_pid(pid) == Some(true);
     let notification_state = environment();
     let basename = foreground_process_basename();
     let os_idle_ms = query_os_idle_ms();
@@ -514,8 +541,10 @@ pub fn desktop_interruptibility_snapshot() -> DesktopInterruptibilitySnapshot {
 }
 
 #[tauri::command]
-pub fn ordis_desktop_interruptibility() -> DesktopInterruptibilitySnapshot {
-    desktop_interruptibility_snapshot()
+pub async fn ordis_desktop_interruptibility() -> Result<DesktopInterruptibilitySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(desktop_interruptibility_snapshot)
+        .await
+        .map_err(|_| crate::i18n_error::code("ORDIS_INTERRUPTIBILITY_TASK_FAILED"))
 }
 pub fn policy_state(settings:&DeliverySettings)->String{
  if settings.only_background_game&&notification_game_foreground(){return "foreground-suppressed".into();}
@@ -774,6 +803,19 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
    render_message(&settings, &generic_notice),
    "Alert {body}: what {kind} of {title}? [reward]"
   );
+ }
+
+ #[test]
+ fn game_foreground_for_pid_returns_none_without_pid() {
+  assert_eq!(game_foreground_for_pid(None), None);
+  let snap = build_interruptibility_snapshot(
+   false,
+   false,
+   "accepts-notifications".into(),
+   Some("explorer.exe"),
+   0,
+  );
+  assert!(!snap.game_running && !snap.game_foreground);
  }
 
 }

@@ -278,18 +278,16 @@ export default function ThemeSettings() {
 
   const filteredItems = useMemo(() => {
     if (filter === 'all') return catalogItems;
-    if (filter === 'light') return catalogItems.filter((item) => isLightTheme(item.theme));
-    if (filter === 'dark') return catalogItems.filter((item) => item.source === 'curated' && !isLightTheme(item.theme));
     return catalogItems.filter((item) => item.category === filter);
   }, [catalogItems, filter]);
 
   const filterTabs: readonly { id: PresetFilter; label: string; count: number }[] = [
     { id: 'all', label: L('全部', 'All'), count: catalogItems.length },
-    { id: 'dark', label: L('深色现代', 'Modern Dark'), count: catalogItems.filter((i) => i.source === 'curated' && !isLightTheme(i.theme)).length },
-    { id: 'light', label: L('浅色护眼', 'Light'), count: catalogItems.filter((i) => isLightTheme(i.theme)).length },
-    { id: 'community', label: L('社区', 'Community'), count: communityThemes.length },
+    { id: 'dark', label: L('深色现代', 'Modern Dark'), count: catalogItems.filter((i) => i.category === 'dark').length },
+    { id: 'light', label: L('浅色护眼', 'Light'), count: catalogItems.filter((i) => i.category === 'light').length },
+    { id: 'community', label: L('社区', 'Community'), count: catalogItems.filter((i) => i.category === 'community').length },
     ...(presets.library.length > 0
-      ? [{ id: 'saved' as const, label: L('已保存', 'Saved'), count: presets.library.length }]
+      ? [{ id: 'saved' as const, label: L('已保存', 'Saved'), count: catalogItems.filter((i) => i.category === 'saved').length }]
       : []),
   ];
 

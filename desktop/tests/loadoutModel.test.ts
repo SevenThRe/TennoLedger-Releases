@@ -63,7 +63,7 @@ test('computeSlotDrain handles negative baseDrain on Aura, Stance, and Posture m
       baseDrain: -2,
       rank: 5,
     }),
-    { effectiveDrain: 6, match: 'mismatch' },
+    { effectiveDrain: 5, match: 'mismatch' },
   );
 
   // Stance mod: baseDrain: -2, rank: 3 -> raw = 5, match = 10, neutral = 5, mismatch = 4

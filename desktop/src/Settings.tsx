@@ -132,7 +132,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   }
  };
  useEffect(()=>{const next=parseInitialTab(initialTab);setTab(next.main);setOrdisSubTab(next.sub);},[initialTab]);
- const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
+ const [appPreferences,setAppPreferences,preferenceError,preferenceReady,retryAppPreferences]=useAppPreferences();
  const [zoom,setZoom]=useZoom(),{preferences:motionPreferences,setMode:setMotionMode}=useMotionPreferences(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
  const motion=useMotion();
  const {reduced}=motion;
@@ -210,7 +210,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    <div data-setting-section="secondary-monitor">{toggle(L('启动时移到副屏','Open on secondary monitor'),appPreferences.launchOnSecondary,()=>setAppPreferences({...appPreferences,launchOnSecondary:!appPreferences.launchOnSecondary}),!preferenceReady)}</div>
    <div data-setting-section="arb-auto-live">{toggle(L('仲裁开始时自动打开实时窗口','Open live Arbitration window when a run starts'),arbitration.status.autoOpen,async()=>{await invoke('arbitration_set_auto_live',{enabled:!arbitration.status.autoOpen});arbitration.refresh();},!arbitration.canEdit||arbitration.loading)}</div>
    <div data-setting-section="stats-tab">{toggle(L('显示资产总览','Show Stats page'),appPreferences.statsTabEnabled,()=>setAppPreferences({...appPreferences,statsTabEnabled:!appPreferences.statsTabEnabled}),!preferenceReady)}</div>
-   {preferenceError&&<p role="alert">{preferenceError}</p>}
+   {preferenceError&&<p role="alert" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10}}><span>{preferenceError}</span><button type="button" disabled={working} onClick={()=>void run(()=>retryAppPreferences?.())}>{L('重试','Retry')}</button></p>}
    </>,'welcome')}
    {group(L('显示与动效','Display & motion'),<>
     {row(L('界面缩放','Interface scale'),<ThemeSelect label={L('界面缩放','Interface scale')} value={String(zoom)} options={Array.from({length:9},(_,i)=>70+i*10).map(n=>[String(n),`${n}%`] as const)} onChange={v=>void run(()=>setZoom(Number(v)))}/>)}

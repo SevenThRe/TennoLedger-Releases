@@ -1849,6 +1849,7 @@ export function buildCohesiveSdkTools(params: {
   activeSubView?: string;
   elasticProfile?: ModelElasticProfile;
   subtaskModel?: LanguageModel;
+  getActiveSubtaskModel?: () => LanguageModel | undefined;
   userPrompt?: string;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
@@ -1874,6 +1875,7 @@ export function buildCohesiveSdkTools(params: {
     activeSubView,
     elasticProfile,
     subtaskModel,
+    getActiveSubtaskModel,
     userPrompt,
     toolRuns,
     stepTraces,
@@ -1975,8 +1977,19 @@ export function buildCohesiveSdkTools(params: {
       }),
     executeToolForge: req => agentNativeHandlers.executeToolForge(req),
     executeSemanticUi: req => agentNativeHandlers.executeSemanticUi(req),
-    executeDelegateSubtask: subtaskModel
-      ? async req => {
+    executeDelegateSubtask:
+      subtaskModel || getActiveSubtaskModel
+        ? async req => {
+          const activeSubModel = getActiveSubtaskModel?.() ?? subtaskModel;
+          if (!activeSubModel) {
+            return {
+              fullResult: {
+                ok: false,
+                tool: 'delegate_subtask',
+                error: 'Subtask model unavailable',
+              },
+            };
+          }
           const subToolRuns: AssistantToolRunRecord[] = [];
           const subStepTraces: AssistantStepTrace[] = [];
           let subSawUntrustedExternalData = false;
@@ -2021,6 +2034,8 @@ export function buildCohesiveSdkTools(params: {
                   abortSignal,
                   runtime: {
                     executeWebSearch: wReq => executeWebSearch(wReq),
+                    fetchMissingPurchaseQuotes: qReq => fetchMissingPurchaseQuotes(qReq),
+                    listSavedLoadouts: scope => listSavedLoadouts(scope),
                     executeSandbox: sReq =>
                       agentNativeHandlers.executeSandbox({
                         ...sReq,
@@ -2069,18 +2084,37 @@ export function buildCohesiveSdkTools(params: {
                 args: subArgs,
                 result: subOut.fullResult,
               });
+              let subCompactionInput = subOut.modelPayloadSource ?? subOut.fullResult;
+              if (
+                subCompactionInput &&
+                typeof subCompactionInput === 'object' &&
+                !Array.isArray(subCompactionInput) &&
+                '__ordisMultimodalImage' in subCompactionInput
+              ) {
+                const { __ordisMultimodalImage: _stripped, ...rest } = subCompactionInput as Record<
+                  string,
+                  unknown
+                >;
+                subCompactionInput = {
+                  ...rest,
+                  imageAttachmentOmittedInSubtask: true,
+                };
+              }
+              const subCompacted = elasticProfile
+                ? compactPayloadElastic(subCompactionInput, elasticProfile)
+                : compactToolResultForModel(subCompactionInput, modelPayloadMaxChars);
               subStepTraces.push({
                 stepIndex: subStepTraces.length + 1,
                 toolName: desc.toolName,
                 summary: desc.toolName,
                 argsPreview: '',
-                originalBytes: 0,
-                compactedBytes: 0,
-                truncatedForModel: false,
+                originalBytes: subCompacted.originalBytes,
+                compactedBytes: subCompacted.compactedBytes,
+                truncatedForModel: subCompacted.truncated,
                 durationMs: 1,
                 ok: subOut.fullResult.ok,
               });
-              let subPayload = subOut.modelPayloadSource ?? subOut.fullResult;
+              let subPayload = subCompacted.payload;
               if (desc.toolName === 'web_search' && subOut.fullResult.ok) {
                 subSawUntrustedExternalData = true;
                 subPayload = wrapUntrustedExternalDataPayload(subPayload, 'web_search');
@@ -2102,7 +2136,7 @@ export function buildCohesiveSdkTools(params: {
             ? `${req.objective}\n\n[Context Notes]\n${req.contextNotes}`
             : req.objective;
           const subRes = await generateText({
-            model: subtaskModel,
+            model: activeSubModel,
             system: buildSubtaskSystemPrompt(en ? 'en' : 'zh'),
             prompt: promptText,
             tools: subTools,
@@ -2929,7 +2963,7 @@ export async function runAssistantTurnStream(
     activePage: ambient?.page,
     activeSubView: ambient?.subView,
     elasticProfile,
-    subtaskModel: elasticProfile.enableSubtaskDelegation ? model : undefined,
+    getActiveSubtaskModel: elasticProfile.enableSubtaskDelegation ? () => model : undefined,
     userPrompt: latestUserText,
     toolRuns,
     stepTraces,

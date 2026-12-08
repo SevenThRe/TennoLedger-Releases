@@ -212,11 +212,10 @@ def create_app(
     @app.post("/api/synthesize", dependencies=[Depends(_require_bearer_token)])
     async def synthesize(req: SynthesizeRequest) -> Response:
         _validate_text_length(req.text)
-        hits_before = pipeline.cache_stats()["hits"]
         try:
             preset = resolved_config.get_preset(req.preset)
             async with synth_semaphore:
-                wav_bytes = await pipeline.synthesize_wav(
+                wav_bytes, cache_hit = await pipeline.synthesize_wav_with_cache_status(
                     req.text,
                     preset_name=preset.name,
                     strict_markup=req.strict,
@@ -226,7 +225,7 @@ def create_app(
         except TTSError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        cache_status = "HIT" if pipeline.cache_stats()["hits"] > hits_before else "MISS"
+        cache_status = "HIT" if cache_hit else "MISS"
         return Response(
             content=wav_bytes,
             media_type="audio/wav",

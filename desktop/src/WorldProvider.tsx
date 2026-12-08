@@ -183,12 +183,13 @@ function WorldToastHost({isOrdisFloatHost}:{isOrdisFloatHost:boolean}){
  const toastTimerRef=useRef<NoticeTimerState>(createNoticeTimer(null));
  const toast=isOrdisFloatHost?undefined:queue[0];
  const toastPaused=toastHovered||toastFocused;
+ const autoDismiss=Boolean(toast&&canAutoDismissNotice(toast,visible,focused));
 
  useEffect(()=>{if(toast)traceWorldNotice(isOrdisFloatHost,'rendered',toast.id);setToastHovered(false);setToastFocused(false);},[toast?.id,isOrdisFloatHost]);
  useEffect(()=>{const change=()=>{setVisible(!document.hidden);setFocused(document.hasFocus());};document.addEventListener('visibilitychange',change);window.addEventListener('focus',change);window.addEventListener('blur',change);return()=>{document.removeEventListener('visibilitychange',change);window.removeEventListener('focus',change);window.removeEventListener('blur',change);};},[]);
  useEffect(()=>{
   toastTimerRef.current=syncNoticeTimerHead(toastTimerRef.current,toast?.id??null,DEFAULT_NOTICE_DISPLAY_MS);
-  if(!toast||!canAutoDismissNotice(toast,visible,focused)){
+  if(!toast||!autoDismiss){
    if(toastTimerRef.current.startedAt!==null)toastTimerRef.current=pauseNoticeTimer(toastTimerRef.current,Date.now());
    return;
   }
@@ -199,10 +200,11 @@ function WorldToastHost({isOrdisFloatHost}:{isOrdisFloatHost:boolean}){
   const now=Date.now();
   toastTimerRef.current=toastTimerRef.current.paused?resumeNoticeTimer(toastTimerRef.current,now):startNoticeTimer(toastTimerRef.current,now);
   const id=toast.id;
-  const remainingMs=toastTimerRef.current.remainingMs;
+  const elapsedMs=toastTimerRef.current.startedAt!==null?Math.max(0,now-toastTimerRef.current.startedAt):0;
+  const remainingMs=Math.max(0,toastTimerRef.current.remainingMs-elapsedMs);
   const timer=setTimeout(()=>{if(isWindowForeground())markAppToastHistoryItemRead(`world:${id}`);worldToastChannel.dismissById(id);},remainingMs);
   return()=>{clearTimeout(timer);};
- },[toast?.id,toast?.kind,visible,focused,toastPaused]);
+ },[toast?.id,autoDismiss,toastPaused]);
 
  const dismissCurrent=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed',toast.id);markAppToastHistoryItemRead(`world:${toast.id}`);worldToastChannel.dismissHead();};
  const dismissAll=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed-all',toast.id);markAppToastHistoryItemsRead(queue.map(n=>`world:${n.id}`));worldToastChannel.dismissAll();if(native)void invoke('overlay_dismiss_notifications').catch(()=>{});};

@@ -26,6 +26,16 @@ import {
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
+function decodePathSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    const err = new Error('Invalid URL encoding');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
 function defaultLogger(entry) {
   process.stdout.write(`${JSON.stringify(entry)}\n`);
 }
@@ -282,7 +292,7 @@ export function createMarketEdgeServer(options = {}) {
 
       const summaryMatch = url.pathname.match(/^\/api\/v1\/items\/([^/]+)\/summary$/);
       if (req.method === 'GET' && summaryMatch) {
-        const slug = normalizeSlug(decodeURIComponent(summaryMatch[1]));
+        const slug = normalizeSlug(decodePathSegment(summaryMatch[1]));
         if (!slug) {
           respond(req, res, startedAt, 400, { ok: false, error: 'Invalid item slug' });
           return;
@@ -313,7 +323,7 @@ export function createMarketEdgeServer(options = {}) {
 
       const candlesMatch = url.pathname.match(/^\/api\/v1\/items\/([^/]+)\/candles$/);
       if (req.method === 'GET' && candlesMatch) {
-        const slug = normalizeSlug(decodeURIComponent(candlesMatch[1]));
+        const slug = normalizeSlug(decodePathSegment(candlesMatch[1]));
         if (!slug) {
           respond(req, res, startedAt, 400, { ok: false, error: 'Invalid item slug' });
           return;

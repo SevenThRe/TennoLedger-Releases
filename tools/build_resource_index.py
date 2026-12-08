@@ -182,12 +182,23 @@ def normalize_en_name(item_id: str, en_raw: str, existing_name: str | None) -> s
     return " ".join(formatted)
 
 
-def load_export_json(filename: str, cache_dir: Path | None) -> tuple[dict, bytes]:
+def normalize_image_ext(path_or_url: str) -> str:
+    ext = Path(path_or_url).suffix.lower() or ".png"
+    if ext == ".jpeg":
+        return ".jpg"
+    if ext not in (".png", ".jpg", ".webp"):
+        return ".png"
+    return ext
+
+
+def load_export_json(filename: str, cache_dir: Path | None, *, offline: bool = False) -> tuple[dict, bytes]:
     if cache_dir is not None:
         cached = cache_dir / filename
         if cached.is_file():
             raw = cached.read_bytes()
             return json.loads(raw.decode("utf-8")), raw
+    if offline:
+        raise FileNotFoundError(f"Missing cached export in offline mode: {filename}")
     req = urllib.request.Request(EXPORT_BASE_URL + filename, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as resp:
         raw = resp.read()
@@ -470,17 +481,18 @@ def build_fish_dissection_drops(exp_res: dict, dict_en: dict) -> dict[str, list[
 def main() -> None:
     parser = argparse.ArgumentParser(description="Rebuild desktop/public/resource-index.json and download missing icons")
     parser.add_argument("--cache-dir", type=Path, default=None)
+    parser.add_argument("--offline", action="store_true")
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args()
 
-    exp_res, raw_res = load_export_json("ExportResources.json", args.cache_dir)
-    exp_gear, raw_gear = load_export_json("ExportGear.json", args.cache_dir)
-    exp_rec, raw_rec = load_export_json("ExportRecipes.json", args.cache_dir)
-    exp_keys, raw_keys = load_export_json("ExportKeys.json", args.cache_dir)
-    exp_cust, raw_cust = load_export_json("ExportCustoms.json", args.cache_dir)
-    exp_drones, raw_drones = load_export_json("ExportDrones.json", args.cache_dir)
-    dict_zh, raw_zh = load_export_json("dict.zh.json", args.cache_dir)
-    dict_en, raw_en = load_export_json("dict.en.json", args.cache_dir)
+    exp_res, raw_res = load_export_json("ExportResources.json", args.cache_dir, offline=args.offline)
+    exp_gear, raw_gear = load_export_json("ExportGear.json", args.cache_dir, offline=args.offline)
+    exp_rec, raw_rec = load_export_json("ExportRecipes.json", args.cache_dir, offline=args.offline)
+    exp_keys, raw_keys = load_export_json("ExportKeys.json", args.cache_dir, offline=args.offline)
+    exp_cust, raw_cust = load_export_json("ExportCustoms.json", args.cache_dir, offline=args.offline)
+    exp_drones, raw_drones = load_export_json("ExportDrones.json", args.cache_dir, offline=args.offline)
+    dict_zh, raw_zh = load_export_json("dict.zh.json", args.cache_dir, offline=args.offline)
+    dict_en, raw_en = load_export_json("dict.en.json", args.cache_dir, offline=args.offline)
 
     source_sha = hashlib.sha256(raw_res + raw_gear + raw_rec + raw_keys + raw_cust + raw_drones).hexdigest()
     lang_sha = hashlib.sha256(raw_zh + raw_en).hexdigest()
@@ -598,9 +610,7 @@ def main() -> None:
                 continue
 
         if wf_icon:
-            ext = Path(wf_icon).suffix.lower() or ".png"
-            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
-                ext = ".png"
+            ext = normalize_image_ext(wf_icon)
             canonical_url = ASSET_BASE_URL + wf_icon
             stem = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()[:24]
             rel_img = f"/reference/artwork/{stem}{ext}"
@@ -615,9 +625,7 @@ def main() -> None:
         wf_icon = meta["wf_icon"]
         if not wf_icon:
             continue
-        ext = Path(wf_icon).suffix.lower() or ".png"
-        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
-            ext = ".png"
+        ext = normalize_image_ext(wf_icon)
         canonical_url = ASSET_BASE_URL + wf_icon
         stem = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()[:24]
         rel_img = f"/reference/artwork/{stem}{ext}"
@@ -632,7 +640,13 @@ def main() -> None:
 
     downloaded_count = 0
     failed_foundry_icons: set[Path] = set()
-    if dedup_icon_tasks:
+    if dedup_icon_tasks and args.offline:
+        for disk_path, (item_id, wf_icon, _fallback_url) in dedup_icon_tasks.items():
+            if item_id in foundry_candidates and item_id not in selected_ids:
+                failed_foundry_icons.add(disk_path)
+            else:
+                raise FileNotFoundError(f"Missing artwork in offline mode for {item_id}: {disk_path}")
+    elif dedup_icon_tasks:
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futures = {
                 pool.submit(fetch_icon_to_disk, wf_icon, disk_path, fallback_url): (disk_path, item_id, wf_icon)

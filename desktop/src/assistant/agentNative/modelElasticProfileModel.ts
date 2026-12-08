@@ -423,11 +423,28 @@ export function compactPayloadElastic(
     _pagination: fallbackMeta,
     preview,
   });
-  const emptyLen = (JSON.stringify(baseEnvelope('')) ?? '').length;
-  const previewBudget = Math.max(0, maxChars - emptyLen - 8);
-  const preview = sliceSafeUtf16Prefix(rawJson, previewBudget);
-  const finalPayload = baseEnvelope(preview);
-  const finalSerialized = JSON.stringify(finalPayload) ?? '';
+  const emptyPayload = baseEnvelope('');
+  const emptySerialized = JSON.stringify(emptyPayload) ?? '';
+  let bestPayload = emptyPayload;
+  let bestSerialized = emptySerialized;
+  if (emptySerialized.length <= maxChars) {
+    let lo = 0;
+    let hi = Math.min(rawJson.length, Math.max(0, maxChars - emptySerialized.length));
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = baseEnvelope(sliceSafeUtf16Prefix(rawJson, mid));
+      const serialized = JSON.stringify(candidate) ?? '';
+      if (serialized.length <= maxChars) {
+        bestPayload = candidate;
+        bestSerialized = serialized;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+  }
+  const finalPayload = bestPayload;
+  const finalSerialized = bestSerialized;
 
   return {
     payload: finalPayload,

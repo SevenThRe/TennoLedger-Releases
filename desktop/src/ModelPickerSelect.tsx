@@ -244,9 +244,9 @@ export default function ModelPickerSelect({
       if (totalOptions > 0) {
         e.preventDefault();
         selectAtIndex(activeIndex);
-      } else if (query.trim()) {
+      } else if (customCandidateId) {
         e.preventDefault();
-        onChange(query.trim());
+        onChange(customCandidateId);
         close(true);
       }
     }

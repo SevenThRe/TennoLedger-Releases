@@ -489,8 +489,15 @@ fn validate_embedding_vector(vector: &[f32]) -> Result<f32, String> {
     Ok(norm)
 }
 
+fn sanitize_fts_input(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+}
+
 fn build_fts5_or_query(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let cleaned = sanitize_fts_input(raw);
+    let trimmed = cleaned.trim();
     if trimmed.chars().count() < 3 {
         return None;
     }
@@ -745,7 +752,8 @@ fn escape_like_pattern(raw: &str) -> String {
 }
 
 fn build_fts5_trigram_query(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let cleaned = sanitize_fts_input(raw);
+    let trimmed = cleaned.trim();
     if trimmed.chars().count() < 3 {
         return None;
     }
@@ -2348,6 +2356,17 @@ impl AssistantSessionStore {
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         }
 
+        let existing_semantic: Option<(String, String, Option<String>, String)> = tx
+            .query_row(
+                "SELECT category, content, topic_key, entities_json
+                 FROM ordis_memories
+                 WHERE id = ?1 AND account_scope = ?2",
+                params![input.id.trim(), &safe_scope],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+
         tx.execute(
             "INSERT INTO ordis_memories (
                  id, account_scope, category, content, importance, pinned, source,
@@ -2413,6 +2432,32 @@ impl AssistantSessionStore {
             params![safe_scope, MAX_MEMORIES_PER_SCOPE],
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        if let Some((old_cat, old_content, old_topic, old_entities)) = existing_semantic {
+            let next_entities = explicit_entities_json
+                .as_deref()
+                .unwrap_or(old_entities.as_str());
+            if old_cat != safe_category
+                || old_content != safe_content
+                || old_topic != safe_topic_key
+                || old_entities != next_entities
+            {
+                tx.execute(
+                    "DELETE FROM ordis_memory_vectors
+                     WHERE memory_id = ?1
+                       AND account_scope = ?2
+                       AND model_id NOT IN (?3, ?4, ?5)",
+                    params![
+                        input.id.trim(),
+                        &safe_scope,
+                        LEGACY_LOCAL_EMBED_MODEL_ID,
+                        LOCAL_EMBED_MODEL_ID,
+                        MULTILINGUAL_MODEL_ID,
+                    ],
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            }
+        }
 
         sync_memory_fts(&tx, input.id.trim())?;
         sync_memory_local_vector(&tx, input.id.trim())?;
@@ -3171,8 +3216,7 @@ impl AssistantSessionStore {
                 };
             }
             if lexical_ranks.is_empty() || q_tokens.iter().any(|t| t.chars().count() < 3) {
-                let pattern = escape_like_pattern(trimmed_query);
-                let mut stmt = conn
+                let mut token_stmt = conn
                     .prepare(
                         "SELECT s.id
                          FROM assistant_sessions s
@@ -3189,14 +3233,41 @@ impl AssistantSessionStore {
                     )
                     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
                 let mut next_rank = lexical_ranks.len() + 1;
-                if let Ok(rows) = stmt.query_map(params![&safe_scope, pattern], |r| r.get::<_, String>(0)) {
+                let exact_pattern = escape_like_pattern(trimmed_query);
+                if let Ok(rows) = token_stmt.query_map(params![&safe_scope, exact_pattern], |r| r.get::<_, String>(0)) {
                     for sid in rows.flatten() {
                         if valid_ids.contains(sid.as_str()) && !lexical_ranks.contains_key(&sid) {
                             lexical_ranks.insert(sid, next_rank);
                             next_rank += 1;
                         }
                     }
-                };
+                }
+                if q_tokens.len() > 1 {
+                    let mut hit_counts: HashMap<String, (usize, usize)> = HashMap::new();
+                    for tok in q_tokens.iter().take(8) {
+                        let pat = escape_like_pattern(tok);
+                        if let Ok(rows) = token_stmt.query_map(params![&safe_scope, pat], |r| r.get::<_, String>(0)) {
+                            for (pos, sid) in rows.flatten().enumerate() {
+                                if valid_ids.contains(sid.as_str()) {
+                                    let entry = hit_counts.entry(sid).or_insert((0, pos));
+                                    entry.0 += 1;
+                                    entry.1 = entry.1.min(pos);
+                                }
+                            }
+                        }
+                    }
+                    let mut ranked_multi: Vec<(String, usize, usize)> = hit_counts
+                        .into_iter()
+                        .map(|(sid, (cnt, first_pos))| (sid, cnt, first_pos))
+                        .collect();
+                    ranked_multi.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+                    for (sid, _, _) in ranked_multi {
+                        if !lexical_ranks.contains_key(&sid) {
+                            lexical_ranks.insert(sid, next_rank);
+                            next_rank += 1;
+                        }
+                    }
+                }
             }
         }
 
@@ -6366,5 +6437,99 @@ mod tests {
             .memory_list(Some("acc-1"), 20, Some("main_frame"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn fts5_sanitizes_nul_and_matches_short_cjk_multitoken_and_invalidates_remote_vectors() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        store
+            .upsert_turn(
+                Some("acc-fts"),
+                &SessionUpsertInput {
+                    id: "sess-cjk".into(),
+                    title: "配卡记录".into(),
+                    pinned: Some(false),
+                    rolling_summary: None,
+                    summary_upto_seq: None,
+                    created_at_ms: 1000,
+                    updated_at_ms: 2000,
+                },
+                &[PersistedMessage {
+                    id: "m1".into(),
+                    seq: 1,
+                    role: "user".into(),
+                    content: "洗了一张双暴紫卡，暴击率很高".into(),
+                    reasoning: None,
+                    error_json: None,
+                    tools_json: None,
+                    cards_json: None,
+                    memory_json: None,
+                    telemetry_json: None,
+                    created_at_ms: 1500,
+                }],
+            )
+            .unwrap();
+
+        assert!(store.list(Some("acc-fts"), 20, Some("foo\0bar")).is_ok());
+        assert!(store.memory_list(Some("acc-fts"), 20, Some("foo\0bar")).is_ok());
+
+        let hits = store
+            .session_search_hybrid(Some("acc-fts"), "紫卡 暴击", None, None, 5)
+            .unwrap();
+        assert!(hits.iter().any(|h| h.session_id == "sess-cjk" && h.match_source != "vector"));
+
+        store
+            .memory_upsert(
+                Some("acc-fts"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-vec-1".into(),
+                    category: "preference".into(),
+                    content: "I main Saryn Prime".into(),
+                    importance: Some(4),
+                    pinned: Some(false),
+                    source: Some("manual".into()),
+                    created_at_ms: 1000,
+                    updated_at_ms: 1000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .memory_store_vector(
+                Some("acc-fts"),
+                "mem-vec-1",
+                "text-embedding-3-small",
+                &[1.0, 0.0, 0.0, 0.0],
+            )
+            .unwrap();
+
+        store
+            .memory_upsert(
+                Some("acc-fts"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-vec-1".into(),
+                    category: "preference".into(),
+                    content: "I stopped playing Saryn, now only Volt".into(),
+                    importance: Some(4),
+                    pinned: Some(false),
+                    source: Some("manual".into()),
+                    created_at_ms: 1000,
+                    updated_at_ms: 2000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let remaining_remote: i64 = store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM ordis_memory_vectors WHERE memory_id = 'mem-vec-1' AND model_id = 'text-embedding-3-small'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_remote, 0);
     }
 }

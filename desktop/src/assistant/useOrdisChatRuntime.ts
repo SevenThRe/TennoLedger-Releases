@@ -267,12 +267,12 @@ export function createOrdisTurnStreamOrchestrator(options: {
 
   const flushNow = () => {
     clearFlushTimer();
-    if (!options.isCurrent()) return;
+    if (options.abortSignal.aborted || !options.isCurrent()) return;
     options.onFlush(getSnapshot());
   };
 
   const scheduleFlush = () => {
-    if (flushTimer !== null) return;
+    if (flushTimer !== null || options.abortSignal.aborted) return;
     flushTimer = setTimeout(flushNow, flushIntervalMs);
   };
 
@@ -286,12 +286,14 @@ export function createOrdisTurnStreamOrchestrator(options: {
   };
 
   const onAbort = () => {
+    clearFlushTimer();
     cancelSpeech();
   };
   options.abortSignal.addEventListener('abort', onAbort, { once: true });
 
   const callbacks = {
     onTextDelta: (_delta: string, fullText: string) => {
+      if (options.abortSignal.aborted || !options.isCurrent()) return;
       receivedFirstText = true;
       clearFastReflexTimer();
       bufferedText = fullText;
@@ -318,6 +320,7 @@ export function createOrdisTurnStreamOrchestrator(options: {
       speechState.streamer.push(rawDelta);
     },
     onReasoningDelta: (_delta: string, fullReasoning: string) => {
+      if (options.abortSignal.aborted || !options.isCurrent()) return;
       bufferedReasoning = fullReasoning;
       scheduleFlush();
     },
@@ -416,8 +419,13 @@ export function buildAmbientBalancesFromCollection(
   const claimableCrafts = rawEntries.filter(
     e => e.completionAt && Date.parse(e.completionAt) <= nowMs,
   ).length;
-  const totalPending = collection.pending
-    ? Object.values(collection.pending).reduce(
+  const pendingMap =
+    collection.pending && Object.keys(collection.pending).length > 0
+      ? collection.pending
+      : ((collection as { pendingRecipes?: Record<string, number> }).pendingRecipes ??
+        collection.pending);
+  const totalPending = pendingMap
+    ? Object.values(pendingMap).reduce(
         (sum, n) => sum + (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0),
         0,
       )
@@ -1119,6 +1127,7 @@ export async function executeUnifiedOrdisTurn(params: {
       hasImages: images.length > 0,
       ctx,
       hooks: effectiveHooks,
+      abortSignal: params.abortSignal,
       onTextDelta: params.onTextDelta,
       onRawTextDelta: params.onRawTextDelta,
       onToolActivity: params.onToolActivity,

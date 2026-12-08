@@ -279,15 +279,31 @@ export function normalizeMemorySeenCount(raw: unknown, fallback = 1): number {
   return Math.max(1, Math.min(999, Math.round(raw)));
 }
 
+function hashNonAsciiKeySegment(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `u_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 export function normalizeMemoryTopicKey(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_:-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  const parts = trimmed.split(':').map(seg => {
+    const rawSeg = seg.trim();
+    if (!rawSeg) return '';
+    const asciiSeg = rawSeg.replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    return asciiSeg || hashNonAsciiKeySegment(rawSeg);
+  });
+  const joined = parts
+    .join(':')
+    .replace(/^:+|:+$/g, '')
+    .replace(/:{2,}/g, ':')
     .slice(0, 64);
-  return cleaned || undefined;
+  return joined || undefined;
 }
 
 export function normalizeMemoryType(
@@ -1549,6 +1565,9 @@ export function consolidateMemoryCandidates(
     for (const entry of working) {
       const entryNorm = normalizedKeyText(entry.content);
       const exact = entryNorm === candidateNorm;
+      if (!exact && topicKey && entry.topicKey && topicKey !== entry.topicKey) {
+        continue;
+      }
       const sameTopic = Boolean(topicKey && entry.topicKey && topicKey === entry.topicKey);
       const jaccard = exact ? 1 : tokenJaccardSimilarity(content, entry.content);
       const contains =
@@ -1848,6 +1867,9 @@ export function guardExternalConsolidationOps(
           bestScore = 1;
           break;
         }
+        if (topicKey && entry.topicKey && topicKey !== entry.topicKey) {
+          continue;
+        }
         const jaccard = tokenJaccardSimilarity(content, entry.content);
         const contains =
           candNorm.length >= 6 &&
@@ -2049,7 +2071,9 @@ export function pruneStaleAutoMemories(
   maxEntries = 60,
   nowMs = Date.now(),
 ): { kept: OrdisMemoryEntry[]; prunedIds: string[] } {
-  const cap = Math.max(1, Math.floor(maxEntries));
+  const safeMaxEntries =
+    typeof maxEntries === 'number' && Number.isFinite(maxEntries) ? maxEntries : 60;
+  const cap = Math.max(1, Math.floor(safeMaxEntries));
   if (!Array.isArray(entries) || entries.length <= cap) {
     return { kept: [...entries], prunedIds: [] };
   }
@@ -3200,7 +3224,8 @@ export function formatEpisodeTimelineBlock(
     if ((!title && !summary) || containsSensitiveSecret(title) || containsSensitiveSecret(summary)) {
       continue;
     }
-    const day = new Date(ep.occurredAtMs).toISOString().slice(0, 10);
+    const d = Number.isFinite(ep.occurredAtMs) ? new Date(ep.occurredAtMs) : null;
+    const day = d && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : 'unknown';
     const body = title && summary && summary !== title ? `${title}: ${summary}` : (title || summary);
     const line = `- (${day}) ${body}`;
     if (used + 1 + line.length > maxChars) {

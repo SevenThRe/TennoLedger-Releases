@@ -216,17 +216,19 @@ test('gameplay session tracker counts real Warframe play time and resets after >
   });
   assert.equal(computeGameplaySessionMinutes(tracker, t0 + 90 * 60_000), 0);
 
-  // Game starts at t0, runs for 45 minutes
+  // Game starts at t0, runs for 45 minutes with periodic polls
   tracker = updateGameplaySessionTracker(tracker, {
     gameRunning: true,
     missionPhase: 'in_mission',
     nowMs: t0,
   });
-  tracker = updateGameplaySessionTracker(tracker, {
-    gameRunning: true,
-    missionPhase: 'orbiter',
-    nowMs: t0 + 45 * 60_000,
-  });
+  for (const offsetMin of [15, 30, 45]) {
+    tracker = updateGameplaySessionTracker(tracker, {
+      gameRunning: true,
+      missionPhase: offsetMin === 45 ? 'orbiter' : 'in_mission',
+      nowMs: t0 + offsetMin * 60_000,
+    });
+  }
   assert.equal(computeGameplaySessionMinutes(tracker, t0 + 45 * 60_000), 45);
 
   // Brief 10-minute pause (< 20m) preserves session

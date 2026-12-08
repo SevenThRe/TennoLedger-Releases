@@ -2,7 +2,8 @@ import {pendingCrafts,type PendingOutput} from './pendingCrafts.ts';
 import {isInventoryAvailable,type DemandCatalog} from './resourceDemand.ts';
 import {planResources,type ResourceRecipe} from './resourcePlan.ts';
 import type {Relic} from './relicModel.ts';
-import {relicOwned} from './relicAliases.ts';
+import {mergeRelicAliases,relicOwned} from './relicAliases.ts';
+import {translateStaticDropLocationZh} from './dropLocation.ts';
 import type {PlannerMod} from './modPlannerModel.ts';
 import {classifyModVariant,isObtainableMod} from './modVariantModel.ts';
 
@@ -340,8 +341,13 @@ export function buildWorkflowSourceIndex(input: {
   mods: readonly PlannerMod[];
   relics: readonly Relic[];
   snapshot: WorkflowSnapshot | null;
+  translateLocation?: (raw: string) => string;
 }): WorkflowSourceIndex {
-  const { resourceCatalog, itemDetails, mods, relics, snapshot } = input;
+  const { resourceCatalog, itemDetails, mods, relics, snapshot, translateLocation } = input;
+  const toZhLocation = (raw: string) => {
+    const translated = translateLocation ? translateLocation(raw) : raw;
+    return translated !== raw ? translated : translateStaticDropLocationZh(raw);
+  };
   const recipes = resourceCatalog?.recipes ?? {};
   const blueprintIds = new Set(resourceCatalog?.blueprintIds ?? []);
   const resourceIds = new Set(resourceCatalog?.resourceIds ?? resourceCatalog?.ids ?? []);
@@ -376,9 +382,9 @@ export function buildWorkflowSourceIndex(input: {
     for (const src of mod.sources ?? []) addRawDrop(mod.id, src.location, src.chance, src.rotation);
   }
 
-  // Index relics per reward item
+  const mergedRelics = mergeRelicAliases(relics);
   const relicsByReward = new Map<string, Relic[]>();
-  for (const relic of relics) {
+  for (const relic of mergedRelics) {
     for (const rw of relic.rewards) {
       const list = relicsByReward.get(rw.id) ?? [];
       list.push(relic);
@@ -410,11 +416,19 @@ export function buildWorkflowSourceIndex(input: {
         return;
       }
       if (!prev.isPlanetPool && opt.isPlanetPool) return;
-      if ((opt.relicOwnedCount ?? 0) > (prev.relicOwnedCount ?? 0)) {
-        byStation.set(opt.stationKey, opt);
+      const optOwned = opt.relicOwnedCount ?? 0;
+      const prevOwned = prev.relicOwnedCount ?? 0;
+      if (optOwned !== prevOwned) {
+        if (optOwned > prevOwned) byStation.set(opt.stationKey, opt);
         return;
       }
-      if ((opt.chance ?? -1) > (prev.chance ?? -1)) {
+      const optChance = opt.chance ?? -1;
+      const prevChance = prev.chance ?? -1;
+      if (optChance !== prevChance) {
+        if (optChance > prevChance) byStation.set(opt.stationKey, opt);
+        return;
+      }
+      if (opt.nodeRaw.localeCompare(prev.nodeRaw) < 0) {
         byStation.set(opt.stationKey, opt);
       }
     };
@@ -483,7 +497,7 @@ export function buildWorkflowSourceIndex(input: {
           stationKind: 'activity',
           planetKey: null,
           stationNameEn: parsed.nodeRaw,
-          stationNameZh: parsed.nodeRaw,
+          stationNameZh: toZhLocation(parsed.nodeRaw),
           nodeRaw: parsed.nodeRaw,
           rotation,
           chance: drop.chance,
@@ -497,11 +511,16 @@ export function buildWorkflowSourceIndex(input: {
     // 3. Relics (check both itemId and parent components for Prime blueprints)
     const rewardCheckIds = new Set<string>([id, ...(blueprintParentMap.get(id) ?? [])]);
     const familySeen = new Map<string, { base: string; owned: number; chance: number | null; vaulted: boolean | null; drops: readonly { location: string; chance: number }[] }>();
+    const countedRelics = new Set<string>();
     for (const checkId of rewardCheckIds) {
       for (const relic of relicsByReward.get(checkId) ?? []) {
-        const ownedVal = snapshot && snapshot.counts
-          ? relicOwned({ counts: snapshot.counts, complete: Boolean(snapshot.complete) }, relic) ?? 0
-          : 0;
+        const alreadyCounted = countedRelics.has(relic.id);
+        countedRelics.add(relic.id);
+        const ownedVal = alreadyCounted
+          ? 0
+          : snapshot && snapshot.counts
+            ? relicOwned({ counts: snapshot.counts, complete: Boolean(snapshot.complete) }, relic) ?? 0
+            : 0;
         const rwChance = relic.rewards.find(r => r.id === checkId)?.chance ?? null;
         const prev = familySeen.get(relic.base);
         if (!prev) {
@@ -524,10 +543,21 @@ export function buildWorkflowSourceIndex(input: {
       }
     }
 
+    const isBetterOwnedRelic = (
+      a: { base: string; owned: number; chance: number | null },
+      b: { base: string; owned: number; chance: number | null },
+    ): boolean => {
+      const ac = a.chance ?? -1;
+      const bc = b.chance ?? -1;
+      if (ac !== bc) return ac > bc;
+      if (a.owned !== b.owned) return a.owned > b.owned;
+      return a.base.localeCompare(b.base) < 0;
+    };
+
     let bestOwnedRelic: { base: string; owned: number; chance: number | null } | null = null;
     for (const fam of familySeen.values()) {
       if (fam.owned > 0) {
-        if (!bestOwnedRelic || fam.owned > bestOwnedRelic.owned || (fam.chance ?? 0) > (bestOwnedRelic.chance ?? 0)) {
+        if (!bestOwnedRelic || isBetterOwnedRelic(fam, bestOwnedRelic)) {
           bestOwnedRelic = fam;
         }
       } else if (fam.vaulted !== true) {
@@ -1082,7 +1112,7 @@ export function suggestAutoGoalIds(
   if (mode === 'favorites') {
     return catalogEntries
       .filter(e => e.favorite && !(e.craftable && (e.owned || e.mastered)))
-      .slice(0, 12)
+      .slice(0, limit)
       .map(e => e.id);
   }
   if (mode === 'normal-frames') {
@@ -1237,11 +1267,44 @@ export function buildFarmWorkflow(input: {
       owned = counts[dg.itemId];
       known = true;
     }
-    const missing = known ? Math.max(0, dg.quantity - owned) : dg.quantity;
-    directGoalStatus.set(dg.itemId, { owned, quantity: dg.quantity, missing, known });
-    if (missing <= 0) continue;
     const prev = needMap.get(dg.itemId);
-    if (!prev) {
+    const plannedReq = planned.requirements[dg.itemId];
+    if (prev) {
+      prev.needed += dg.quantity;
+      const available = prev.owned + prev.pending;
+      prev.missing = prev.known ? Math.max(0, prev.needed - available) : prev.needed;
+      prev.usedByGoalIds.add(dg.itemId);
+      prev.demandByGoal[dg.itemId] = (prev.demandByGoal[dg.itemId] ?? 0) + dg.quantity;
+      directGoalStatus.set(dg.itemId, { owned: prev.owned, quantity: dg.quantity, missing: prev.missing, known: prev.known });
+    } else if (plannedReq && plannedReq.needed > 0) {
+      const combinedNeeded = plannedReq.needed + dg.quantity;
+      const available = plannedReq.owned + plannedReq.pending;
+      const combinedMissing = known ? Math.max(0, combinedNeeded - available) : combinedNeeded;
+      directGoalStatus.set(dg.itemId, { owned: plannedReq.owned, quantity: dg.quantity, missing: combinedMissing, known });
+      if (combinedMissing > 0) {
+        const kind: WorkflowNeedKind = blueprintIds.has(dg.itemId) || dg.itemId.endsWith('Blueprint')
+          ? 'blueprint'
+          : isMod
+            ? 'mod'
+            : resourceIds.has(dg.itemId)
+              ? 'resource'
+              : 'component';
+        needMap.set(dg.itemId, {
+          itemId: dg.itemId,
+          kind,
+          needed: combinedNeeded,
+          owned: plannedReq.owned,
+          pending: plannedReq.pending,
+          missing: combinedMissing,
+          known,
+          usedByGoalIds: new Set([...plannedReq.usedBy, dg.itemId]),
+          demandByGoal: { ...(plannedReq.demandByGoal ?? {}), [dg.itemId]: dg.quantity },
+        });
+      }
+    } else {
+      const missing = known ? Math.max(0, dg.quantity - owned) : dg.quantity;
+      directGoalStatus.set(dg.itemId, { owned, quantity: dg.quantity, missing, known });
+      if (missing <= 0) continue;
       needMap.set(dg.itemId, {
         itemId: dg.itemId,
         kind: isMod ? 'mod' : 'resource',
@@ -1253,11 +1316,6 @@ export function buildFarmWorkflow(input: {
         usedByGoalIds: new Set([dg.itemId]),
         demandByGoal: { [dg.itemId]: dg.quantity },
       });
-    } else {
-      prev.needed = Math.max(prev.needed, dg.quantity);
-      prev.missing = Math.max(prev.missing, missing);
-      prev.usedByGoalIds.add(dg.itemId);
-      prev.demandByGoal[dg.itemId] = Math.max(prev.demandByGoal[dg.itemId] ?? 0, dg.quantity);
     }
   }
 
@@ -1529,7 +1587,11 @@ export function buildFarmWorkflow(input: {
         if (sub && sub.parts.some(sp => needMap.has(sp.itemId) && !checkedSet.has(sp.itemId))) return true;
         return false;
       }).length ?? missingNeedIds.length;
-      const done = (invKnown && pg.owned >= pg.quantity) || (missingNeedIds.length === 0 && needs.some(n => n.usedByGoalIds.includes(id)));
+      const allMaterialsReady = invKnown && !pg.unknown && pg.missing.length === 0 && !pg.waiting;
+      const done =
+        (invKnown && pg.owned >= pg.quantity) ||
+        allMaterialsReady ||
+        (missingNeedIds.length === 0 && needs.some(n => n.usedByGoalIds.includes(id)));
       const readyParts = done ? totalParts : Math.max(0, totalParts - missingDirect);
       goals.push({
         id: `goal:${id}`,

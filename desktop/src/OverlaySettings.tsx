@@ -26,10 +26,10 @@ function parseState(raw:unknown):OverlaySettingsState{
 }
 export default function OverlaySettings(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;
- const [preferences,setPreferences]=useState<OverlaySettingsState>(()=>({...overlayDefaults,positions:{}})),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [preferences,setPreferences]=useState<OverlaySettingsState>(()=>({...overlayDefaults,positions:{}})),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState(''),[statusError,setStatusError]=useState('');
  useEffect(()=>{let live=true;if(native)void invoke<OverlaySettingsState>('overlay_preferences').then(v=>{if(live){setPreferences(parseState(v));setLoaded(true);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
  async function save(next:OverlaySettingsState){setBusy(true);setError('');try{setPreferences(parseState(await invoke<OverlaySettingsState>('overlay_set_preferences',{preferences:next})));}catch(e){setError(String(e));}finally{setBusy(false);}}
- useEffect(()=>{if(!native)return;let live=true;const poll=()=>void invoke<Record<string,string>>('overlay_status').then(errors=>{if(live&&Object.keys(errors).length)setError(Object.entries(errors).map(([kind,message])=>kind+': '+message).join(' · '));}).catch(()=>{});const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[]);
+ useEffect(()=>{if(!native)return;let live=true;const poll=()=>void invoke<Record<string,string>>('overlay_status').then(errors=>{if(!live)return;const entries=Object.entries(errors??{});setStatusError(entries.length?entries.map(([kind,message])=>kind+': '+message).join(' · '):'');}).catch(()=>{});poll();const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[]);
  const row=(key:keyof Omit<OverlayPreferences,'scale'|'relicTimeoutSeconds'>,zh:string,eng:string)=><label className="settingRow"><span>{L(zh,eng)}</span><input type="checkbox" role="switch" checked={preferences[key]} disabled={!native||!loaded||busy} onChange={e=>void save({...preferences,[key]:e.target.checked})}/></label>;
  const customCount=Object.keys(preferences.positions??{}).length;
  return <>
@@ -58,5 +58,6 @@ export default function OverlaySettings(){
    <div className="settingsActions">{ALL_KINDS.map((kind,index)=><button key={kind} disabled={!native||busy} onClick={()=>void invoke('overlay_preview',{kind}).catch(e=>setError(String(e)))}>{L(['奖励预览','推荐预览','私聊预览','成交预览','紫卡预览','洗练预览','通知预览'][index],['Rewards preview','Recommendation preview','Whisper preview','Trade preview','Riven preview','Reroll preview','Notification preview'][index])}</button>)}</div>
   </section></details>
   {error&&<p role="alert">{error}</p>}
+  {statusError&&statusError!==error&&<p role="alert">{statusError}</p>}
  </>;
 }

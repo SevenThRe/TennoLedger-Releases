@@ -5,6 +5,7 @@ import {useVendorPopover} from './useVendorPopover';
 import {createPortal} from 'react-dom';
 import {countdown,type VoidTrader} from './worldModel';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
+import {useWorldNodes} from './useArbitrations';
 import {
  mergeVendorCatalogs,
  resolveVendorItem,
@@ -21,6 +22,7 @@ import './baro.css';
 
 export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];now:number;en:boolean;stale:boolean}){
  const snapshot=useCollectionSnapshot();
+ const nodes=useWorldNodes();
  const motion=useMotion();
  const [lookup,setLookup]=useState<Map<string,VendorItem>>(()=>new Map());
  const [relics,setRelics]=useState<Map<string,VendorRelicRef>>(()=>new Map());
@@ -55,7 +57,8 @@ export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];n
   .sort((a,b)=>time(a.Activation)-time(b.Activation))[0];
  const present=!!trader&&time(trader.Activation)<=now;
  const targetMs=trader?time(present?trader.Expiry:trader.Activation):NaN;
- const targetIso=Number.isFinite(targetMs)?new Date(targetMs).toISOString():null;
+  const targetIso=Number.isFinite(targetMs)?new Date(targetMs).toISOString():null;
+ const relayLabel=trader?.Node?(en?nodes[trader.Node]?.name:nodes[trader.Node]?.zh)||trader.Node:'';
  const manifest=present?trader.Manifest??[]:[];
  const labels:Record<string,string>=useMemo(()=>({
   mods:en?'Mods':'MOD',
@@ -83,7 +86,7 @@ export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];n
        <div className="baroLocation">
         <strong>{trader&&targetIso?(present?(en?"Leaves in ":"距离离开："):(en?"Arrives in ":"距离抵达："))+countdown(targetIso,now,en):(en?"Unavailable":"暂无排期")}</strong>
         <br/>
-        Baro Ki’Teer{trader?.Node?' · '+trader.Node:''}
+        {en?"Baro Ki’Teer":"虚空商人"}{relayLabel?' · '+relayLabel:''}
        </div>
        {['mods','weapons','cosmetics','other'].map(group=>{
         const rows=manifest.filter(r=>{

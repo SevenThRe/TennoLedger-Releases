@@ -1,7 +1,9 @@
 import type { WikiLanguage } from '../wiki.ts';
+import { containsSensitiveSecret } from './memoryModel.ts';
 import {
   countCadenceChars,
   evaluateReplyStyleMetrics,
+  hasStyleInjectionPattern,
   type OrdisStyleQuote,
 } from './styleCorpusModel.ts';
 import {
@@ -207,10 +209,13 @@ export function buildStyleReflectionPrompt(params: {
 }
 
 export function parseStyleReflectionJson(raw: string): ParsedLlmStyleReflection | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const stripped = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*<\/think>/i, '')
+    .trim();
+  if (!stripped) return null;
+  const fenced = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : stripped;
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
@@ -222,7 +227,7 @@ export function parseStyleReflectionJson(raw: string): ParsedLlmStyleReflection 
         ? val
             .filter((x): x is string => typeof x === 'string')
             .map(x => x.replace(/[\r\n]+/g, ' ').trim().slice(0, 140))
-            .filter(x => x.length >= 4)
+            .filter(x => x.length >= 4 && !containsSensitiveSecret(x) && !hasStyleInjectionPattern(x))
             .slice(0, 4)
         : [];
     return {

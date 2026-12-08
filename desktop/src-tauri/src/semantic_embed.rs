@@ -1324,7 +1324,7 @@ impl LoadedMultilingualModel {
             count += 1;
         }
         if count == 0 {
-            return embed_hybrid_v2(trimmed);
+            return vec![0.0_f32; LOCAL_EMBED_DIM];
         }
         let inv = 1.0 / (count as f64);
         let mut out: Vec<f32> = sum.iter().map(|&v| (v * inv) as f32).collect();
@@ -2034,12 +2034,20 @@ fn contains_ascii_phrase(lower: &str, phrase: &str) -> bool {
 }
 
 fn normalize_slice(slice: &mut [f32]) -> bool {
-    let norm = l2_norm(slice);
-    if norm <= 1e-12 {
+    let mut sum_sq = 0.0_f64;
+    for &v in slice.iter() {
+        if !v.is_finite() {
+            return false;
+        }
+        let fv = f64::from(v);
+        sum_sq += fv * fv;
+    }
+    let norm = sum_sq.sqrt();
+    if !norm.is_finite() || norm <= 1e-12 {
         return false;
     }
     for v in slice.iter_mut() {
-        *v /= norm;
+        *v = (f64::from(*v) / norm) as f32;
     }
     true
 }
@@ -3712,5 +3720,52 @@ mod tests {
             )),
         };
         assert!(build_model_download_client_from_plan(&proxy_plan).is_ok());
+    }
+
+    #[test]
+    fn normalize_slice_handles_large_finite_vectors_and_rejects_nan_and_oov_returns_zero() {
+        let mut big = vec![2.0e38_f32; LOCAL_EMBED_DIM];
+        assert!(normalize_slice(&mut big));
+        assert!((l2_norm(&big) - 1.0).abs() < 1e-4);
+
+        let mut bad = vec![1.0_f32; LOCAL_EMBED_DIM];
+        bad[0] = f32::NAN;
+        assert!(!normalize_slice(&mut bad));
+        assert_eq!(bad[1], 1.0_f32);
+
+        let rows: [[f32; LOCAL_EMBED_DIM]; 2] = [[0.0; LOCAL_EMBED_DIM], [1.0; LOCAL_EMBED_DIM]];
+        let mut raw_data = Vec::with_capacity(2 * LOCAL_EMBED_DIM * 4);
+        for r in &rows {
+            for &x in r {
+                raw_data.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let header = serde_json::json!({
+            "embeddings": {
+                "dtype": "F32",
+                "shape": [2, LOCAL_EMBED_DIM],
+                "data_offsets": [0, raw_data.len()]
+            }
+        })
+        .to_string();
+        let mut st_bytes = Vec::new();
+        st_bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        st_bytes.extend_from_slice(header.as_bytes());
+        st_bytes.extend_from_slice(&raw_data);
+
+        let tok_json = serde_json::json!({
+            "model": {
+                "type": "WordPiece",
+                "unk_token": "[UNK]",
+                "continuing_subword_prefix": "##",
+                "max_input_chars_per_word": 100,
+                "vocab": { "[UNK]": 0, "known": 1 }
+            },
+            "added_tokens": [{ "id": 0, "content": "[UNK]", "special": true }]
+        })
+        .to_string();
+        let model = LoadedMultilingualModel::from_bytes(&st_bytes, tok_json.as_bytes()).unwrap();
+        let oov = model.encode("relic");
+        assert_eq!(l2_norm(&oov), 0.0);
     }
 }

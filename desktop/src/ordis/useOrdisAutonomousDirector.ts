@@ -631,6 +631,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
   const arbCoPilotStateRef = useRef<ArbitrationCoPilotState>(createArbitrationCoPilotState());
   const lastMonologueByKindRef = useRef<Record<string, number>>({});
   const lastAnyProactiveMsRef = useRef(0);
+  const proactiveEvalInFlightRef = useRef(false);
   const voidPortalTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reactionGlitchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1118,6 +1119,45 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         .join('')
         .trim();
       const nowMs = Date.now();
+      const bubbleKindForEvent: BubbleKind =
+        params.kind === 'foundry_ready'
+          ? 'foundry'
+          : params.kind === 'goal_triggered'
+            ? 'goal'
+            : params.kind === 'rare_drop' || params.kind === 'arbitration_milestone'
+              ? 'ready'
+              : 'weird';
+      const enqueueDeferred = () => {
+        deferredProactiveQueueRef.current = [
+          ...deferredProactiveQueueRef.current.slice(-4),
+          {
+            priority: params.priority,
+            expiresAtMs: deferredNoticeExpiresAt(bubbleKindForEvent, nowMs),
+            kind: bubbleKindForEvent,
+            quip: params.fallbackQuip,
+            durationMs: 8500,
+            speakText: fallbackText,
+          },
+        ];
+      };
+      const interruptibility = evaluateInterruptibility({
+        desktop: desktopInterruptibilityRef.current,
+        missionPhase: missionPhaseRef.current,
+        priority: params.priority,
+        userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+      });
+      if (params.kind !== 'foundry_ready') {
+        if (
+          interruptibility.action === 'suppress_combat' ||
+          interruptibility.action === 'suppress_busy'
+        ) {
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+        }
+        if (interruptibility.deferUntilOrbiter) {
+          enqueueDeferred();
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+        }
+      }
       const globalCooldownMs = resolveProactiveSpeechCooldownMs(idlePrefsRef.current);
       const isAmbientRemark =
         params.priority !== 'critical' &&
@@ -1137,77 +1177,96 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         }
         return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
       }
-      let hasKey = hasSavedAssistantKeyRef.current;
-      if (!assistantKeyCheckLoadedRef.current) {
-        try {
-          const runtimeMod = await import('../assistantRuntime');
-          const [saved, envMap] = await Promise.all([
-            runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]),
-            runtimeMod.listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
-          ]);
-          hasKey = saved.includes(cfg.id) || Boolean(envMap[cfg.id]);
-        } catch {
-          hasKey = false;
-        }
-      }
-      if (!validateAssistantConfig(cfg, hasKey, '').ok) {
-        if (isAmbientRemark) {
-          lastAnyProactiveMsRef.current = nowMs;
+      if (proactiveEvalInFlightRef.current) {
+        if (params.kind !== 'foundry_ready') {
+          if (params.priority === 'high' || params.priority === 'critical') {
+            enqueueDeferred();
+          }
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
         }
         return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
       }
-      const lang: 'zh' | 'en' = enRef.current ? 'en' : 'zh';
-      const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
-      const outcome = await runInnerMonologueEvaluation({
-        accountScope,
-        candidate: {
-          id: `${params.kind}-${nowMs}-${quipSeedRef.current}`,
-          kind: params.kind,
-          priority: params.priority,
-          title: params.title,
-          detail: params.detail,
-          entities: params.entities,
-          createdAtMs: nowMs,
-        },
-        desktop: desktopInterruptibilityRef.current,
-        missionPhase: missionPhaseRef.current,
-        userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
-        lastSpokenByKindMs: lastMonologueByKindRef.current,
-        lastAnyProactiveMs: lastAnyProactiveMsRef.current,
-        minGlobalCooldownMs: globalCooldownMs,
-        thresholdBoost: resolveInnerMonologueThresholdBoost(idlePrefsRef.current),
-        memories,
-        emotionState: emotionStateRef.current,
-        lang,
-        config: cfg,
-        profileId: cfg.id,
-        hasSavedKey: hasKey,
-        nowMs,
-        persistEpisode: true,
-      });
-      if (!outcome.verdict.speak) {
-        const blockedByEnvOrCooldown =
-          outcome.interruptibility.action === 'suppress_combat' ||
-          outcome.interruptibility.action === 'suppress_busy' ||
-          outcome.verdict.reason === 'kind_cooldown_active' ||
-          outcome.verdict.reason === 'global_cooldown_active' ||
-          outcome.verdict.reason === 'below_motivation_threshold';
-        return {
-          quip: params.fallbackQuip,
-          text: fallbackText,
-          suppressed: blockedByEnvOrCooldown && params.kind !== 'foundry_ready',
-        };
+      proactiveEvalInFlightRef.current = true;
+      try {
+        let hasKey = hasSavedAssistantKeyRef.current;
+        if (!assistantKeyCheckLoadedRef.current) {
+          try {
+            const runtimeMod = await import('../assistantRuntime');
+            const [saved, envMap] = await Promise.all([
+              runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]),
+              runtimeMod.listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
+            ]);
+            hasKey = saved.includes(cfg.id) || Boolean(envMap[cfg.id]);
+          } catch {
+            hasKey = false;
+          }
+        }
+        if (!validateAssistantConfig(cfg, hasKey, '').ok) {
+          if (isAmbientRemark) {
+            lastAnyProactiveMsRef.current = nowMs;
+          }
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+        }
+        const lang: 'zh' | 'en' = enRef.current ? 'en' : 'zh';
+        const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
+        const outcome = await runInnerMonologueEvaluation({
+          accountScope,
+          candidate: {
+            id: `${params.kind}-${nowMs}-${quipSeedRef.current}`,
+            kind: params.kind,
+            priority: params.priority,
+            title: params.title,
+            detail: params.detail,
+            entities: params.entities,
+            createdAtMs: nowMs,
+          },
+          desktop: desktopInterruptibilityRef.current,
+          missionPhase: missionPhaseRef.current,
+          userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+          lastSpokenByKindMs: lastMonologueByKindRef.current,
+          lastAnyProactiveMs: lastAnyProactiveMsRef.current,
+          minGlobalCooldownMs: isAmbientRemark ? globalCooldownMs : undefined,
+          thresholdBoost: resolveInnerMonologueThresholdBoost(idlePrefsRef.current),
+          memories,
+          emotionState: emotionStateRef.current,
+          lang,
+          config: cfg,
+          profileId: cfg.id,
+          hasSavedKey: hasKey,
+          nowMs,
+          persistEpisode: true,
+        });
+        if (!outcome.verdict.speak) {
+          if (outcome.verdict.defer && params.kind !== 'foundry_ready') {
+            enqueueDeferred();
+            return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+          }
+          const blockedByEnvOrCooldown =
+            outcome.interruptibility.action === 'suppress_combat' ||
+            outcome.interruptibility.action === 'suppress_busy' ||
+            outcome.interruptibility.action === 'defer_to_orbiter' ||
+            outcome.verdict.reason === 'kind_cooldown_active' ||
+            outcome.verdict.reason === 'global_cooldown_active' ||
+            outcome.verdict.reason === 'below_motivation_threshold';
+          return {
+            quip: params.fallbackQuip,
+            text: fallbackText,
+            suppressed: blockedByEnvOrCooldown && params.kind !== 'foundry_ready',
+          };
+        }
+        lastMonologueByKindRef.current[params.kind] = nowMs;
+        lastAnyProactiveMsRef.current = nowMs;
+        if (outcome.usedLlm && outcome.quip) {
+          return {
+            quip: outcome.quip,
+            text: outcome.text ?? fallbackText,
+            suppressed: false,
+          };
+        }
+        return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+      } finally {
+        proactiveEvalInFlightRef.current = false;
       }
-      lastMonologueByKindRef.current[params.kind] = nowMs;
-      lastAnyProactiveMsRef.current = nowMs;
-      if (outcome.usedLlm && outcome.quip) {
-        return {
-          quip: outcome.quip,
-          text: outcome.text ?? fallbackText,
-          suppressed: false,
-        };
-      }
-      return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
     },
     [
       accountScope,
@@ -1589,6 +1648,9 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       cancelAutonomousMove();
       perchedWindowRef.current = null;
       setIsPerchedOnWindow(false);
+      if (isDesktopMode) {
+        void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
+      }
       let targetX: number;
       let targetY: number;
       let targetFacing: OrdisFacing;
@@ -2172,15 +2234,20 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       if (poke.moodOverride === 'glitch') {
         stopBehavior();
         flashGlitch(poke.durationMs);
-      } else if (poke.moodOverride === 'smug') {
-        flashSmug(1600);
-        startBehavior('startle_wake');
-        void playOrdisSound('alert', 'default', ordisAppearanceRef.current);
-      } else if (poke.behavior === 'spin_joy') {
-        flashHappy(1200);
-        startBehavior('spin_joy');
-      } else if (poke.behavior === 'startle_wake') {
-        startBehavior('startle_wake');
+      } else {
+        if (poke.moodOverride === 'smug') {
+          flashSmug(Math.max(1600, poke.durationMs));
+        } else if (poke.moodOverride === 'happy') {
+          flashHappy(Math.max(1200, poke.durationMs));
+        }
+        if (poke.behavior !== 'none') {
+          startBehavior(poke.behavior);
+        }
+        if (poke.moodOverride === 'smug') {
+          void playOrdisSound('alert', 'default', ordisAppearanceRef.current);
+        } else if (poke.behavior === 'idle_glitch') {
+          void playOrdisSound('idle_glitch', 'default', ordisAppearanceRef.current);
+        }
       }
     }
 
@@ -2846,7 +2913,9 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
             void invoke<DesktopWindowRect[]>('ordis_float_list_window_edges')
               .then(windows => {
                 if (!alive || !Array.isArray(windows) || perchedWindowRef.current) return;
-                const fg = windows.find(w => w.isForeground && w.category === 'game');
+                const fg = windows.find(
+                  w => w.isForeground && (w.category === 'warframe' || w.category === 'game'),
+                );
                 const avoidance = computeActiveWindowAvoidanceOffset(
                   { x: curPos.petX, y: curPos.petY, width: petSizePhys, height: petSizePhys },
                   fg,
@@ -3570,6 +3639,8 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
         lastSpokenByKindMs: lastMonologueByKindRef.current,
         lastAnyProactiveMs: lastAnyProactiveMsRef.current,
+        minGlobalCooldownMs: resolveProactiveSpeechCooldownMs(idlePrefsRef.current),
+        thresholdBoost: resolveInnerMonologueThresholdBoost(idlePrefsRef.current),
         memories,
         emotionState: emotionStateRef.current,
         lang,
@@ -3760,6 +3831,8 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       disposed = true;
       clearTimeout(smugTimerRef.current);
       clearTimeout(comfortTimerRef.current);
+      setSmugActive(false);
+      setComfortActive(false);
       window.removeEventListener('tennoledger-ordis-player-defeat', onBrowserDefeat);
       void offNative?.then(fn => fn()).catch(() => {});
     };
@@ -3785,6 +3858,16 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       directorTimersRef.current = [];
     };
 
+    const resetDirectorOverrides = () => {
+      setDirectorMoodOverride(null);
+      setPropKind(0);
+      setTurnXOverride(null);
+      setDirectorLookYOverride(null);
+      setDiveTiltOverride(null);
+      setBehaviorFacing(null);
+      setBlinking(false);
+    };
+
     const runCue = (rawPayload: unknown) => {
       if (reducedRef.current || hiddenRef.current) return;
       const cue: OrdisDirectorCue | null = parseOrdisDirectorCue(rawPayload);
@@ -3800,6 +3883,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       }
 
       clearDirectorTimers();
+      resetDirectorOverrides();
       cancelAutonomousMove();
       wakeIfDozing();
 
@@ -3876,12 +3960,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
 
       directorTimersRef.current.push(
         setTimeout(() => {
-          setDirectorMoodOverride(null);
-          setPropKind(0);
-          setTurnXOverride(null);
-          setDirectorLookYOverride(null);
-          setDiveTiltOverride(null);
-          setBehaviorFacing(null);
+          resetDirectorOverrides();
         }, offsetMs + 120),
       );
     };
@@ -3900,8 +3979,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     return () => {
       disposed = true;
       clearDirectorTimers();
-      setDirectorMoodOverride(null);
-      setDirectorLookYOverride(null);
+      resetDirectorOverrides();
       window.removeEventListener(ORDIS_DIRECTOR_EVENT, onBrowserCue);
       void offNative?.then(fn => fn()).catch(() => {});
     };

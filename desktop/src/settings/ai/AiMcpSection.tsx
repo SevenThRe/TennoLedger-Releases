@@ -10,6 +10,7 @@ import {
   type LocalMcpServerStatus,
 } from '../../assistant/mcpModel';
 import {
+  MCP_SERVERS_UPDATED_EVENT,
   discoverExternalMcpServerTools,
   getLocalMcpClientConfigSnippet,
   getLocalMcpServerStatus,
@@ -68,12 +69,19 @@ export default function AiMcpSection() {
   const [newMcpName, setNewMcpName] = useState('');
   const [newMcpUrl, setNewMcpUrl] = useState('');
   const [newMcpAllowRead, setNewMcpAllowRead] = useState(true);
-  const [discoveringServerId, setDiscoveringServerId] = useState<string | null>(null);
+  const [discoveringServerIds, setDiscoveringServerIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     mountedRef.current = true;
+    const onServersUpdated = () => {
+      if (mountedRef.current) {
+        setMcpServers(loadExternalMcpServers());
+      }
+    };
+    window.addEventListener(MCP_SERVERS_UPDATED_EVENT, onServersUpdated);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener(MCP_SERVERS_UPDATED_EVENT, onServersUpdated);
     };
   }, []);
 
@@ -216,7 +224,11 @@ export default function AiMcpSection() {
   };
 
   const handleDiscoverExternalMcpServer = async (id: string) => {
-    setDiscoveringServerId(id);
+    setDiscoveringServerIds(prev => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     setMcpNotice(null);
     try {
       const { server, discovery } = await discoverExternalMcpServerTools(id);
@@ -237,7 +249,14 @@ export default function AiMcpSection() {
         setMcpNotice({ tone: 'error', text: localizeBackendError(err, lang) });
       }
     } finally {
-      if (mountedRef.current) setDiscoveringServerId(null);
+      if (mountedRef.current) {
+        setDiscoveringServerIds(prev => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   };
 
@@ -425,7 +444,7 @@ export default function AiMcpSection() {
         ) : (
           <ul style={{ listStyle: 'none', padding: 0, margin: '4px 0 0', display: 'grid', gap: 6 }}>
             {mcpServers.map(server => {
-              const isDiscovering = discoveringServerId === server.id;
+              const isDiscovering = discoveringServerIds.has(server.id);
               const readTools = server.discoveredTools.filter(
                 t => classifyExternalMcpSafetyTier(t, server.allowDirectRead) === 'read',
               );

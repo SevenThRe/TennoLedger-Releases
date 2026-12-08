@@ -79,7 +79,15 @@ export function OrdisContextMenu(props: OrdisContextMenuProps) {
       className="ordisMenu"
       role="menu"
       aria-label={L('奥迪斯快捷菜单', 'Ordis quick actions')}
-      style={resolvedMenuPos ? { left: resolvedMenuPos.x, top: resolvedMenuPos.y } : undefined}
+      style={
+        resolvedMenuPos
+          ? {
+              left: resolvedMenuPos.x,
+              top: resolvedMenuPos.y,
+              maxHeight: `calc(100vh - ${Math.max(8, Math.round(resolvedMenuPos.y) + 8)}px)`,
+            }
+          : undefined
+      }
       initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: -3 }}

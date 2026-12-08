@@ -977,6 +977,7 @@ export function OrdisReactionCapsule({
   below,
   onDismiss,
   onPauseChange,
+  onOpenPrompt,
 }: {
   reaction: OrdisReactionEvent | null;
   en: boolean;
@@ -985,6 +986,7 @@ export function OrdisReactionCapsule({
   below: boolean;
   onDismiss: () => void;
   onPauseChange: (paused: boolean) => void;
+  onOpenPrompt?: (prompt: string, autoSend: boolean) => void;
 }) {
   const { displayBalance, phase, isAddition } = useReactionBalanceChoreography(reaction, reduced);
   const platSuffix = reaction && (reaction.kind === 'plat_gain' || reaction.kind === 'plat_spend') ? 'p' : undefined;
@@ -1135,7 +1137,9 @@ export function OrdisReactionCapsule({
                   onClick={e => {
                     e.stopPropagation();
                     onDismiss();
-                    if (typeof window !== 'undefined') {
+                    if (onOpenPrompt) {
+                      onOpenPrompt(cta.prompt, true);
+                    } else if (typeof window !== 'undefined') {
                       window.dispatchEvent(
                         new CustomEvent<OrdisOpenPromptDetail>(ORDIS_OPEN_WITH_PROMPT_EVENT, {
                           detail: { prompt: cta.prompt, autoSend: true },

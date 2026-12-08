@@ -2004,7 +2004,29 @@ export async function playOrdisSound(
 
   try {
     if (bus.ctx.state === 'suspended') {
-      await bus.ctx.resume();
+      const waitStart = Date.now();
+      let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await new Promise<void>(resolve => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (resumeTimer !== null) {
+              clearTimeout(resumeTimer);
+              resumeTimer = null;
+            }
+            resolve();
+          };
+          resumeTimer = setTimeout(finish, 150);
+          void Promise.resolve(bus.ctx.resume()).then(finish, finish);
+        });
+      } finally {
+        if (resumeTimer !== null) clearTimeout(resumeTimer);
+      }
+      if ((bus.ctx.state as AudioContextState) !== 'running' || Date.now() - waitStart > 250) {
+        return false;
+      }
     }
     const resolvedAppearance =
       appearance !== undefined ? parseCompanionAppearance(appearance) : defaultAudioProfile;

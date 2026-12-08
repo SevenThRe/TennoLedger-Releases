@@ -182,9 +182,14 @@ export function createSearchServer(options = {}) {
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
+  const cachePersistDebounceMs =
+    options.cachePersistDebounceMs !== undefined
+      ? Math.max(0, Math.floor(Number(options.cachePersistDebounceMs) || 0))
+      : 250;
   const cache = new MemoryTtlCache(cacheTtlMs, cacheMaxEntries, {
     persistPath: cachePersistPath,
     now: nowFn,
+    persistDebounceMs: cachePersistDebounceMs,
   });
   const limiter = new IpRateLimiter(rateLimitPerHour, rateLimitWindowMs, maxRateLimitBuckets);
 
@@ -357,6 +362,9 @@ export function createSearchServer(options = {}) {
   server.headersTimeout = 10_000;
   server.maxHeadersCount = 30;
   server.flushCache = () => cache.saveToDisk(nowFn());
+  server.on('close', () => {
+    cache.cancelScheduledPersist();
+  });
   return server;
 }
 

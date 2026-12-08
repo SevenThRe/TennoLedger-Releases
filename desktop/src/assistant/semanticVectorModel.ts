@@ -156,39 +156,90 @@ function matchesClusterTerm(lower: string, term: string): boolean {
 }
 
 export function l2Norm(vector: readonly number[]): number {
-  let sumSq = 0;
+  let maxAbs = 0;
   for (let i = 0; i < vector.length; i += 1) {
     const val = vector[i];
     if (Number.isFinite(val)) {
-      sumSq += val * val;
+      const abs = Math.abs(val);
+      if (abs > maxAbs) maxAbs = abs;
     }
   }
-  return Math.sqrt(sumSq);
+  if (maxAbs === 0) return 0;
+  let scaledSumSq = 0;
+  for (let i = 0; i < vector.length; i += 1) {
+    const val = vector[i];
+    if (Number.isFinite(val)) {
+      const s = val / maxAbs;
+      scaledSumSq += s * s;
+    }
+  }
+  return maxAbs * Math.sqrt(scaledSumSq);
 }
 
 export function normalizeVector(vector: readonly number[]): number[] {
-  const norm = l2Norm(vector);
-  if (norm <= 1e-12) {
+  let maxAbs = 0;
+  for (let i = 0; i < vector.length; i += 1) {
+    const val = vector[i];
+    if (Number.isFinite(val)) {
+      const abs = Math.abs(val);
+      if (abs > maxAbs) maxAbs = abs;
+    }
+  }
+  if (maxAbs === 0) {
     return vector.map(() => 0);
   }
-  return vector.map(v => (Number.isFinite(v) ? Math.fround(v / norm) : 0));
+  let scaledSumSq = 0;
+  for (let i = 0; i < vector.length; i += 1) {
+    const val = vector[i];
+    if (Number.isFinite(val)) {
+      const s = val / maxAbs;
+      scaledSumSq += s * s;
+    }
+  }
+  const scaledNorm = Math.sqrt(scaledSumSq);
+  const norm = maxAbs * scaledNorm;
+  if (!Number.isFinite(scaledNorm) || scaledNorm <= 0 || norm <= 1e-12) {
+    return vector.map(() => 0);
+  }
+  return vector.map(v => (Number.isFinite(v) ? Math.fround((v / maxAbs) / scaledNorm) : 0));
 }
 
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (a.length === 0 || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
+  let maxA = 0;
+  let maxB = 0;
   for (let i = 0; i < a.length; i += 1) {
     const va = a[i];
     const vb = b[i];
     if (!Number.isFinite(va) || !Number.isFinite(vb)) continue;
-    dot += va * vb;
-    normA += va * va;
-    normB += vb * vb;
+    const absA = Math.abs(va);
+    const absB = Math.abs(vb);
+    if (absA > maxA) maxA = absA;
+    if (absB > maxB) maxB = absB;
   }
+  if (maxA === 0 || maxB === 0) return 0;
+  let dot = 0;
+  let scaledSqA = 0;
+  let scaledSqB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const va = a[i];
+    const vb = b[i];
+    if (!Number.isFinite(va) || !Number.isFinite(vb)) continue;
+    const sa = va / maxA;
+    const sb = vb / maxB;
+    dot += sa * sb;
+    scaledSqA += sa * sa;
+    scaledSqB += sb * sb;
+  }
+  const scaledNormA = Math.sqrt(scaledSqA);
+  const scaledNormB = Math.sqrt(scaledSqB);
+  const normA = maxA * scaledNormA;
+  const normB = maxB * scaledNormB;
   if (normA <= 1e-12 || normB <= 1e-12) return 0;
-  const sim = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  const denom = scaledNormA * scaledNormB;
+  if (!Number.isFinite(denom) || denom <= 0) return 0;
+  const sim = dot / denom;
+  if (!Number.isFinite(sim)) return 0;
   return Math.max(-1, Math.min(1, sim));
 }
 
@@ -197,7 +248,7 @@ export function rrfFuse(
   vectorRank: number | null | undefined,
   k = DEFAULT_RRF_K,
 ): number {
-  const safeK = Math.max(1, k);
+  const safeK = typeof k === 'number' && Number.isFinite(k) ? Math.max(1, k) : DEFAULT_RRF_K;
   let score = 0;
   if (typeof lexicalRank === 'number' && Number.isFinite(lexicalRank) && lexicalRank > 0) {
     score += 1 / (safeK + lexicalRank);
@@ -205,7 +256,7 @@ export function rrfFuse(
   if (typeof vectorRank === 'number' && Number.isFinite(vectorRank) && vectorRank > 0) {
     score += 1 / (safeK + vectorRank);
   }
-  return score;
+  return Number.isFinite(score) ? score : 0;
 }
 
 export function isValidEmbeddingVector(vector: unknown): vector is number[] {
@@ -377,8 +428,13 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
     vectorsById?: ReadonlyMap<string, readonly number[]>;
   },
 ): LocalHybridMemoryHit<T>[] {
-  const nowMs = options?.nowMs ?? Date.now();
-  const limit = Math.max(1, Math.min(200, options?.limit ?? 12));
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const rawLimit =
+    typeof options?.limit === 'number' && Number.isFinite(options.limit) ? options.limit : 12;
+  const limit = Math.max(1, Math.min(200, Math.floor(rawLimit)));
   const includeExpired = Boolean(options?.includeExpired);
   const active = includeExpired
     ? [...entries]
@@ -438,30 +494,48 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
     const vectorScore = vectorScoreById.get(entry.id) ?? 0;
 
     const rrf = cleanQuery ? rrfFuse(lexicalRank, vectorRank, DEFAULT_RRF_K) * 100 : 0;
-    const semanticDirect = vectorScore * 3.0;
+    const semanticDirect = (Number.isFinite(vectorScore) ? vectorScore : 0) * 3.0;
     const pinnedBoost = entry.pinned ? 1.8 : 0;
     const coreBoost =
       entry.topicKey === 'core:persona' || entry.topicKey === 'core:operator_bond' ? 1.2 : 0;
-    const importanceBoost = Math.max(1, Math.min(5, entry.importance)) * 0.22;
-    const confidenceBoost = Math.max(0, Math.min(1, entry.confidence ?? 0.75)) * 0.35;
-    const seenBoost = Math.min(5, Math.max(0, (entry.seenCount ?? 1) - 1)) * 0.08;
-    const recallBoost = Math.min(6, Math.max(0, entry.recallCount ?? 0)) * 0.05;
-    const ageDays = Math.max(0, (nowMs - entry.updatedAtMs) / 86_400_000);
+    const safeImportance =
+      typeof entry.importance === 'number' && Number.isFinite(entry.importance)
+        ? entry.importance
+        : 3;
+    const safeConfidence =
+      typeof entry.confidence === 'number' && Number.isFinite(entry.confidence)
+        ? entry.confidence
+        : 0.75;
+    const safeSeenCount =
+      typeof entry.seenCount === 'number' && Number.isFinite(entry.seenCount)
+        ? entry.seenCount
+        : 1;
+    const safeRecallCount =
+      typeof entry.recallCount === 'number' && Number.isFinite(entry.recallCount)
+        ? entry.recallCount
+        : 0;
+    const safeUpdatedAtMs =
+      typeof entry.updatedAtMs === 'number' && Number.isFinite(entry.updatedAtMs)
+        ? entry.updatedAtMs
+        : 0;
+    const importanceBoost = Math.max(1, Math.min(5, safeImportance)) * 0.22;
+    const confidenceBoost = Math.max(0, Math.min(1, safeConfidence)) * 0.35;
+    const seenBoost = Math.min(5, Math.max(0, safeSeenCount - 1)) * 0.08;
+    const recallBoost = Math.min(6, Math.max(0, safeRecallCount)) * 0.05;
+    const ageDays = Math.max(0, (nowMs - safeUpdatedAtMs) / 86_400_000);
     const recencyBoost = Math.max(0, 0.4 - ageDays * 0.012);
 
-    const hybridScore =
-      Math.round(
-        (rrf +
-          semanticDirect +
-          pinnedBoost +
-          coreBoost +
-          importanceBoost +
-          confidenceBoost +
-          seenBoost +
-          recallBoost +
-          recencyBoost) *
-          10000,
-      ) / 10000;
+    const rawScore =
+      rrf +
+      semanticDirect +
+      pinnedBoost +
+      coreBoost +
+      importanceBoost +
+      confidenceBoost +
+      seenBoost +
+      recallBoost +
+      recencyBoost;
+    const hybridScore = Number.isFinite(rawScore) ? Math.round(rawScore * 10000) / 10000 : 0;
 
     let matchSource: HybridMatchSource = 'fallback';
     if (lexicalRank !== null && vectorRank !== null) matchSource = 'hybrid';
@@ -472,7 +546,7 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
       record: entry,
       hybridScore,
       lexicalRank,
-      vectorScore: Math.round(vectorScore * 10000) / 10000,
+      vectorScore: Number.isFinite(vectorScore) ? Math.round(vectorScore * 10000) / 10000 : 0,
       matchSource,
     };
   });
@@ -480,7 +554,9 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
   hits.sort((a, b) => {
     if (b.hybridScore !== a.hybridScore) return b.hybridScore - a.hybridScore;
     if (a.record.pinned !== b.record.pinned) return a.record.pinned ? -1 : 1;
-    return b.record.updatedAtMs - a.record.updatedAtMs;
+    const aUpdated = Number.isFinite(a.record.updatedAtMs) ? a.record.updatedAtMs : 0;
+    const bUpdated = Number.isFinite(b.record.updatedAtMs) ? b.record.updatedAtMs : 0;
+    return bUpdated - aUpdated;
   });
 
   return hits.slice(0, limit);
@@ -549,17 +625,27 @@ export function extractRelevantSessionSnippet(
 export function rankSessionsHybridLocal(
   sessions: readonly HybridRankableSession[],
   query: string,
-  options?: { limit?: number; queryVector?: readonly number[] },
+  options?: {
+    limit?: number;
+    queryVector?: readonly number[];
+    vectorsById?: ReadonlyMap<string, readonly number[]>;
+  },
 ): LocalHybridSessionHit[] {
-  const limit = Math.max(1, Math.min(50, options?.limit ?? 6));
+  const rawLimit =
+    typeof options?.limit === 'number' && Number.isFinite(options.limit) ? options.limit : 6;
+  const limit = Math.max(1, Math.min(50, Math.floor(rawLimit)));
   const cleanQuery = query.trim();
   if (!cleanQuery || sessions.length === 0) return [];
 
   const terms = extractLexicalTerms(cleanQuery);
-  const queryVec =
-    options?.queryVector && isValidEmbeddingVector(options.queryVector)
+  const localQueryVec = embedLocalText(cleanQuery);
+  const customQueryVec =
+    options?.queryVector &&
+    options?.vectorsById &&
+    options.vectorsById.size > 0 &&
+    isValidEmbeddingVector(options.queryVector)
       ? normalizeVector(options.queryVector)
-      : embedLocalText(cleanQuery);
+      : null;
 
   const lexicalScored: { id: string; score: number }[] = [];
   const vectorScored: { id: string; score: number }[] = [];
@@ -572,7 +658,11 @@ export function rankSessionsHybridLocal(
       .slice(0, 4000)}`;
     const lex = computeLexicalScore(body, cleanQuery, terms);
     if (lex > 0) lexicalScored.push({ id: sess.id, score: lex });
-    const sim = Math.max(0, cosineSimilarity(queryVec, embedLocalText(body)));
+    const storedVec = customQueryVec ? options?.vectorsById?.get(sess.id) : undefined;
+    const sim =
+      customQueryVec && storedVec && storedVec.length === customQueryVec.length
+        ? Math.max(0, cosineSimilarity(customQueryVec, storedVec))
+        : Math.max(0, cosineSimilarity(localQueryVec, embedLocalText(body)));
     vecMap.set(sess.id, sim);
     if (sim >= 0.12) vectorScored.push({ id: sess.id, score: sim });
   }
@@ -609,7 +699,12 @@ export function rankSessionsHybridLocal(
     });
   }
 
-  hits.sort((a, b) => b.hybridScore - a.hybridScore || b.updatedAtMs - a.updatedAtMs);
+  hits.sort((a, b) => {
+    if (b.hybridScore !== a.hybridScore) return b.hybridScore - a.hybridScore;
+    const aUpdated = Number.isFinite(a.updatedAtMs) ? a.updatedAtMs : 0;
+    const bUpdated = Number.isFinite(b.updatedAtMs) ? b.updatedAtMs : 0;
+    return bUpdated - aUpdated;
+  });
   return hits.slice(0, limit);
 }
 
@@ -635,8 +730,13 @@ export function rankEpisodesHybridLocal<T extends HybridRankableEpisode>(
   query: string,
   options?: { limit?: number; nowMs?: number },
 ): LocalHybridEpisodeHit<T>[] {
-  const limit = Math.max(1, Math.min(50, options?.limit ?? 6));
-  const nowMs = options?.nowMs ?? Date.now();
+  const rawLimit =
+    typeof options?.limit === 'number' && Number.isFinite(options.limit) ? options.limit : 6;
+  const limit = Math.max(1, Math.min(50, Math.floor(rawLimit)));
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
   const cleanQuery = query.trim();
   if (episodes.length === 0) return [];
 
@@ -673,11 +773,17 @@ export function rankEpisodesHybridLocal<T extends HybridRankableEpisode>(
     const vr = vecRank.get(ep.id) ?? null;
     const vectorScore = vecMap.get(ep.id) ?? 0;
     const rrf = cleanQuery ? rrfFuse(lr, vr, DEFAULT_RRF_K) * 100 : 0;
-    const ageDays = Math.max(0, (nowMs - ep.occurredAtMs) / 86_400_000);
+    const safeOccurredAtMs =
+      typeof ep.occurredAtMs === 'number' && Number.isFinite(ep.occurredAtMs)
+        ? ep.occurredAtMs
+        : 0;
+    const safeImportance =
+      typeof ep.importance === 'number' && Number.isFinite(ep.importance) ? ep.importance : 3;
+    const ageDays = Math.max(0, (nowMs - safeOccurredAtMs) / 86_400_000);
     const recencyBoost = Math.max(0, 0.5 - ageDays * 0.03);
-    const importanceBoost = Math.max(1, Math.min(5, ep.importance)) * 0.15;
-    const hybridScore =
-      Math.round((rrf + vectorScore * 3.0 + recencyBoost + importanceBoost) * 10000) / 10000;
+    const importanceBoost = Math.max(1, Math.min(5, safeImportance)) * 0.15;
+    const rawScore = rrf + vectorScore * 3.0 + recencyBoost + importanceBoost;
+    const hybridScore = Number.isFinite(rawScore) ? Math.round(rawScore * 10000) / 10000 : 0;
     const matchSource: HybridMatchSource =
       lr !== null && vr !== null
         ? 'hybrid'

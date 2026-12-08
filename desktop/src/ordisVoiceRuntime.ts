@@ -1434,7 +1434,9 @@ function buildTtsCacheKey(
   ].join('|');
 }
 
-async function resolveSidecarBearerTokenIfNeeded(prefs: OrdisVoicePrefs): Promise<string> {
+async function resolveSidecarBearerTokenIfNeeded(
+  prefs: Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl'>,
+): Promise<string> {
   if (prefs.ttsProvider !== 'ordis_voice_local') return '';
   if (cachedSidecarToken) return cachedSidecarToken;
   if (!native) return '';
@@ -1451,7 +1453,8 @@ async function resolveSidecarBearerTokenIfNeeded(prefs: OrdisVoicePrefs): Promis
     // Fall back to checking status payload if dedicated auth command is unavailable.
   }
   try {
-    const status = await getOrdisVoiceSidecarStatus(prefs.ttsBaseUrl || 'http://127.0.0.1:8789');
+    const raw = await invoke<unknown>('ordis_voice_sidecar_status');
+    const status = normalizeSidecarStatusPayload(raw, prefs.ttsBaseUrl || 'http://127.0.0.1:8789');
     return status.token ?? cachedSidecarToken;
   } catch {
     return '';
@@ -3333,8 +3336,9 @@ export function startOrdisVoiceCapture(
       return;
     }
 
+    const loopback = isLoopbackBaseUrl(sttUrl);
     const hasSavedKey = savedProfiles.includes(ORDIS_VOICE_STT_KEY_PROFILE);
-    if (!isLoopbackBaseUrl(sttUrl) && !hasSavedKey) {
+    if (!loopback && !hasSavedKey) {
       callbacks.onError(
         uiLang === 'en'
           ? 'Remote Whisper API requires a saved STT API key in Settings -> Ordis.'
@@ -3364,7 +3368,7 @@ export function startOrdisVoiceCapture(
     const headers: Record<string, string> = {
       'Content-Type': multipart.contentType,
     };
-    if (hasSavedKey) {
+    if (!loopback && hasSavedKey) {
       headers.Authorization = `Bearer ${buildProfileKeySentinel(ORDIS_VOICE_STT_KEY_PROFILE)}`;
     }
 
@@ -3687,20 +3691,31 @@ export async function probeLocalVoiceService(
           ? `${stripped}/models`
           : `${stripped}/v1/models`;
 
+  const loopback = isLoopbackBaseUrl(clean);
+  const isLocalKind =
+    kind === 'ordis_voice' || kind === 'fish_speech' || kind === 'sherpa_onnx';
   const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
   const profileId =
     kind === 'whisper' || kind === 'gemini_transcribe'
       ? ORDIS_VOICE_STT_KEY_PROFILE
       : ORDIS_VOICE_TTS_KEY_PROFILE;
   const headers: Record<string, string> = {};
-  if (isGeminiKind) {
-    const resolvedProfile = resolveGeminiVoiceKeyProfile(clean, savedProfiles, profileId);
-    if (resolvedProfile) {
-      headers['x-goog-api-key'] = buildProfileKeySentinel(resolvedProfile);
+  if (kind === 'ordis_voice') {
+    const sidecarToken = await resolveSidecarBearerTokenIfNeeded({
+      ttsProvider: 'ordis_voice_local',
+      ttsBaseUrl: clean,
+    });
+    if (sidecarToken) {
+      headers.Authorization = `Bearer ${sidecarToken}`;
     }
-  } else if (kind === 'ordis_voice' && cachedSidecarToken) {
-    headers.Authorization = `Bearer ${cachedSidecarToken}`;
-  } else if (savedProfiles.includes(profileId)) {
+  } else if (isGeminiKind) {
+    if (!loopback) {
+      const resolvedProfile = resolveGeminiVoiceKeyProfile(clean, savedProfiles, profileId);
+      if (resolvedProfile) {
+        headers['x-goog-api-key'] = buildProfileKeySentinel(resolvedProfile);
+      }
+    }
+  } else if (!loopback && !isLocalKind && savedProfiles.includes(profileId)) {
     headers.Authorization = `Bearer ${buildProfileKeySentinel(profileId)}`;
   }
 

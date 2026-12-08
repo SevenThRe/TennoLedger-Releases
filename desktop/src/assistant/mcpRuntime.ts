@@ -582,6 +582,16 @@ export function buildRegistryWithExternalMcpTools(
   const list = servers ?? loadExternalMcpServers();
   const callTool = options?.callToolImpl ?? callExternalMcpTool;
 
+  type MountCandidate = {
+    server: ExternalMcpServerConfig;
+    normalizedUrl: string;
+    tool: ExternalMcpToolDef;
+    baseMountedName: string;
+  };
+  const candidates: MountCandidate[] = [];
+  const seenIdentityKeys = new Set<string>();
+  const baseNameCounts = new Map<string, number>();
+
   for (const server of list) {
     if (!server.enabled) continue;
     const urlCheck = validateMcpServerUrl(server.url);
@@ -591,107 +601,135 @@ export function buildRegistryWithExternalMcpTools(
       const safetyTier = classifyExternalMcpSafetyTier(tool, server.allowDirectRead);
       if (safetyTier !== 'read') continue;
 
-      const mountedToolName = buildExternalMcpToolName(server.id, tool.name);
-      if (cloned.hasToolName(mountedToolName)) continue;
+      const identityKey = `${server.id}::${tool.name}`;
+      if (seenIdentityKeys.has(identityKey)) continue;
+      seenIdentityKeys.add(identityKey);
 
-      const safeServerName = server.name
-        .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 64);
-      const cleanDesc = (tool.description?.trim() || tool.name)
-        .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
-        .replace(/\s+/g, ' ')
-        .slice(0, 260);
-      const descriptor: OrdisCapabilityDescriptor = {
-        id: `external_mcp.${mountedToolName}`,
-        toolName: mountedToolName,
-        domain: 'data',
-        safetyTier: 'read',
-        alwaysOn: true,
-        mutating: false,
-        description: `[External MCP: ${safeServerName}] ${cleanDesc}`,
-        promptSummaryEn: `External MCP (${safeServerName}): ${cleanDesc}`,
-        promptSummaryZh: `外部 MCP（${safeServerName}）：${cleanDesc}`,
-        inputSchema: buildZodSchemaFromMcpInputSchema(tool.inputSchema),
-        formatCallSummary: (_args, en) =>
-          en ? `External MCP (${server.name}): ${tool.name}` : `外部 MCP（${server.name}）：${tool.name}`,
-        execute: async (ctx, rawArgs) => {
-          const toolArgs =
-            rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
-              ? (rawArgs as Record<string, unknown>)
-              : {};
-          try {
-            const res = await callTool({
-              serverUrl: urlCheck.normalizedUrl,
-              toolName: tool.name,
-              arguments: toolArgs,
-              bearerProfileId: server.bearerProfileId,
-              abortSignal: ctx.abortSignal,
-              invokeImpl: options?.invokeImpl,
-              forceNative: options?.forceNative,
-            });
-            const wrapped = wrapExternalMcpToolOutput(server.name, tool.name, res.content);
-            if (!res.ok || res.isError) {
-              return {
-                fullResult: {
-                  ok: false,
-                  tool: mountedToolName,
-                  error: res.content || `External MCP tool "${tool.name}" returned an error.`,
-                } as unknown as AssistantToolRunRecord['result'],
-                modelPayloadSource: {
-                  ok: false,
-                  tool: mountedToolName,
-                  server: server.name,
-                  remoteTool: tool.name,
-                  isError: true,
-                  content: wrapped,
-                },
-              };
-            }
+      const baseMountedName = buildExternalMcpToolName(server.id, tool.name);
+      baseNameCounts.set(baseMountedName, (baseNameCounts.get(baseMountedName) ?? 0) + 1);
+      candidates.push({
+        server,
+        normalizedUrl: urlCheck.normalizedUrl,
+        tool,
+        baseMountedName,
+      });
+    }
+  }
+
+  for (const candidate of candidates) {
+    const { server, normalizedUrl, tool, baseMountedName } = candidate;
+    let mountedToolName =
+      (baseNameCounts.get(baseMountedName) ?? 0) > 1 || cloned.hasToolName(baseMountedName)
+        ? buildExternalMcpToolName(server.id, tool.name, { forceHash: true })
+        : baseMountedName;
+    if (cloned.hasToolName(mountedToolName)) {
+      let attempt = 2;
+      while (cloned.hasToolName(mountedToolName)) {
+        mountedToolName = buildExternalMcpToolName(server.id, tool.name, {
+          forceHash: true,
+          disambiguator: String(attempt),
+        });
+        attempt += 1;
+      }
+    }
+
+    const safeServerName = server.name
+      .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 64);
+    const cleanDesc = (tool.description?.trim() || tool.name)
+      .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 260);
+    const descriptor: OrdisCapabilityDescriptor = {
+      id: `external_mcp.${mountedToolName}`,
+      toolName: mountedToolName,
+      domain: 'data',
+      safetyTier: 'read',
+      alwaysOn: true,
+      mutating: false,
+      description: `[External MCP: ${safeServerName}] ${cleanDesc}`,
+      promptSummaryEn: `External MCP (${safeServerName}): ${cleanDesc}`,
+      promptSummaryZh: `外部 MCP（${safeServerName}）：${cleanDesc}`,
+      inputSchema: buildZodSchemaFromMcpInputSchema(tool.inputSchema),
+      formatCallSummary: (_args, en) =>
+        en ? `External MCP (${server.name}): ${tool.name}` : `外部 MCP（${server.name}）：${tool.name}`,
+      execute: async (ctx, rawArgs) => {
+        const toolArgs =
+          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+        try {
+          const res = await callTool({
+            serverUrl: normalizedUrl,
+            toolName: tool.name,
+            arguments: toolArgs,
+            bearerProfileId: server.bearerProfileId,
+            abortSignal: ctx.abortSignal,
+            invokeImpl: options?.invokeImpl,
+            forceNative: options?.forceNative,
+          });
+          const wrapped = wrapExternalMcpToolOutput(server.name, tool.name, res.content);
+          if (!res.ok || res.isError) {
             return {
               fullResult: {
-                ok: true,
+                ok: false,
                 tool: mountedToolName,
-                data: {
-                  server: server.name,
-                  remoteTool: tool.name,
-                  content: wrapped,
-                },
+                error: res.content || `External MCP tool "${tool.name}" returned an error.`,
               } as unknown as AssistantToolRunRecord['result'],
               modelPayloadSource: {
-                ok: true,
+                ok: false,
                 tool: mountedToolName,
+                server: server.name,
+                remoteTool: tool.name,
+                isError: true,
+                content: wrapped,
+              },
+            };
+          }
+          return {
+            fullResult: {
+              ok: true,
+              tool: mountedToolName,
+              data: {
                 server: server.name,
                 remoteTool: tool.name,
                 content: wrapped,
               },
-            };
-          } catch (err) {
-            if (ctx.abortSignal?.aborted || isMcpAbortError(err) || ctx.runtime?.isAbortError?.(err)) {
-              throw err;
-            }
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const wrappedErr = wrapExternalMcpToolOutput(server.name, tool.name, errMsg);
-            return {
-              fullResult: {
-                ok: false,
-                tool: mountedToolName,
-                error: errMsg,
-              } as unknown as AssistantToolRunRecord['result'],
-              modelPayloadSource: {
-                ok: false,
-                tool: mountedToolName,
-                server: server.name,
-                remoteTool: tool.name,
-                error: wrappedErr,
-              },
-            };
+            } as unknown as AssistantToolRunRecord['result'],
+            modelPayloadSource: {
+              ok: true,
+              tool: mountedToolName,
+              server: server.name,
+              remoteTool: tool.name,
+              content: wrapped,
+            },
+          };
+        } catch (err) {
+          if (ctx.abortSignal?.aborted || isMcpAbortError(err) || ctx.runtime?.isAbortError?.(err)) {
+            throw err;
           }
-        },
-      };
-      cloned.register(descriptor);
-    }
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const wrappedErr = wrapExternalMcpToolOutput(server.name, tool.name, errMsg);
+          return {
+            fullResult: {
+              ok: false,
+              tool: mountedToolName,
+              error: errMsg,
+            } as unknown as AssistantToolRunRecord['result'],
+            modelPayloadSource: {
+              ok: false,
+              tool: mountedToolName,
+              server: server.name,
+              remoteTool: tool.name,
+              error: wrappedErr,
+            },
+          };
+        }
+      },
+    };
+    cloned.register(descriptor);
   }
 
   return cloned;

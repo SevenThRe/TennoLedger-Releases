@@ -57,7 +57,15 @@ export function activitySummary(days:readonly ActivityDay[],range:DateRange){
 export function statsSeries(points:readonly Point[],days:readonly ActivityDay[],field:StatsField,range:DateRange,mode:'balance'|'change'){
  if(field==='played'||field==='relicOpened'||field==='trades')return days.filter(d=>d.time>=range.start&&d.time<=range.end).map(d=>[d.time,field==='played'?1:field==='relicOpened'?d.relics:d.trades] as [number,number|null]);
  const daily=historySeries(points,field as HistoryField).values;
- return daily.map(([time,value],i)=>[time,mode==='balance'?value:i===0||value===null||daily[i-1][1]===null?null:value-daily[i-1][1]!] as [number,number|null]).filter(([time])=>time>=range.start&&time<=range.end);
+ return daily.flatMap(([time,value],i)=>{
+  if(time<range.start||time>range.end)return [];
+  if(mode==='balance')return [[time,value] as [number,number|null]];
+  if(i===0)return [];
+  return [[time,value===null||daily[i-1][1]===null?null:value-daily[i-1][1]!] as [number,number|null]];
+ });
+}
+export function statsChangeTotal(series:readonly [number,number|null][]):number|null{
+ return series.length&&series.every(([,n])=>n!==null)?series.reduce((sum,[,n])=>sum+(n??0),0):null;
 }
 export type CalendarDay={time:number;day:number;inRange:boolean;inMonth:boolean;recorded:boolean};
 export function calendarMonths(year:number,range:DateRange,days:readonly ActivityDay[]){

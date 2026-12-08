@@ -8,7 +8,7 @@ export function marketCategories(rows:readonly MarketRankingRow[],order:MarketRa
  for(const row of rows){
   const value=row[order];if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>Number.MAX_SAFE_INTEGER)continue;
   const name=row.i18n.en?.name??row.slug;
-  const type=name.endsWith(' Set')?'set':name.includes('Prime')?'prime':name.includes('Riven')?'riven':name.includes('Arcane')?'arcane':name.includes('Relic')?'relic':modNames.has(name)?'mod':'other';
+  const type=name.endsWith(' Set')?'set':name.includes('Riven')?'riven':name.includes('Arcane')?'arcane':name.includes('Relic')?'relic':modNames.has(name)?'mod':/\bPrime\b/.test(name)?'prime':'other';
   totals.set(type,(totals.get(type)??0)+value);
  }
  return [...totals].sort(([a],[b])=>a.localeCompare(b)).map(([type,value])=>({type,value}));

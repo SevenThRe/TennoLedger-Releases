@@ -88,8 +88,9 @@ export function normalizeCircuitKey(name: string): string {
 }
 
 export function circuitWeaponFamilyKey(name: string): string {
- const stripped = name
-  .toLowerCase()
+ const lower = name.toLowerCase().trim();
+ if (lower === 'dex furis') return 'dexfuris';
+ const stripped = lower
   .replace(/^(mk1-|kuva |tenet |prisma |sancti |vaykor |telos |synoid |rakta |secura |coda |dex |carmine |mara )/, '')
   .replace(/ (prime|wraith|vandal)$/, '')
   .trim();

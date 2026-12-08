@@ -170,6 +170,8 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
     './useAppPreferences': {useAppPreferences: () => [{takeRankIntoAccount: true}, async () => {}, '', true]},
     './MarketAccount': {useMarketSession: () => ({connected: false}), sessionChanged: () => {}},
     './marketPreferencesModel': {
+      AUTO_TRADE_DELAY_OPTIONS: [2, 3, 5, 8, 10],
+      clampAutoTradeDelaySeconds: (v: unknown) => Number(v) || 3,
       marketPreferenceKey: 'k',
       marketPreferenceEvent: 'e',
       parseMarketPreferences: () => ({
@@ -177,13 +179,40 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
         marketInGameOnly: true,
         autoKeepEnabled: false,
         skipWarningAutoKeep: false,
+        autoCompleteTrades: true,
+        autoPositiveReviewOnPurchase: true,
+        autoTradeDelaySeconds: 3,
+        craftingReserveMode: 'unowned',
+        bulkFixRespectReserve: true,
+        reprice: {
+          autoRepriceOnStartup: false,
+          sideScope: 'sell',
+          reference: 'top5-average',
+          offsetPlatinum: -1,
+          mirrorBuyOffset: true,
+          antiSpoofProtection: true,
+          maxDropPercent: 25,
+          minPlatinumFloor: 1,
+          skipHiddenOrders: true,
+        },
       }),
+    },
+    './marketPricingStrategyModel': {
+      REPRICE_MAX_DROP_OPTIONS: [15, 25, 35, 50, 0],
+      REPRICE_OFFSET_QUICK_VALUES: [-2, -1, 0, 1, 2],
+      REPRICE_PRESETS: [{id: 'avg-minus-1', labelZh: '前5均价 -1P', labelEn: 'Top-5 avg -1p', reference: 'top5-average', offsetPlatinum: -1}],
+      clampRepriceMaxDropPercent: (v: unknown) => Number(v) || 25,
+      clampRepriceMinFloor: (v: unknown) => Number(v) || 1,
+      clampRepriceOffset: (v: unknown) => Number(v) || 0,
+      formatRepriceStrategySummary: () => '前5均价 -1P · 防特殊单',
+      matchingRepricePreset: () => 'avg-minus-1',
     },
   });
 
   const html = renderToStaticMarkup(React.createElement(mod.default));
   assert.ok(html.includes('data-theme-select="true"'));
-  assert.ok(html.includes('AlecaFrame（推荐）'));
+  assert.ok(html.includes('AlecaFrame'));
+  assert.ok(html.includes('自动调价与批量改价策略'));
   assert.equal(html.includes('<select'), false);
 });
 

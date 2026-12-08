@@ -4,6 +4,7 @@ import {planResources,type ResourceRecipe} from './resourcePlan.ts';
 import type {Relic} from './relicModel.ts';
 import {relicOwned} from './relicAliases.ts';
 import type {PlannerMod} from './modPlannerModel.ts';
+import {classifyModVariant,isObtainableMod} from './modVariantModel.ts';
 
 export type WorkflowItemMeta = {
   id: string;
@@ -371,6 +372,7 @@ export function buildWorkflowSourceIndex(input: {
     for (const d of detail.drops ?? []) addRawDrop(id, d.location, d.chance, null);
   }
   for (const mod of mods) {
+    if (!isObtainableMod(mod)) continue;
     for (const src of mod.sources ?? []) addRawDrop(mod.id, src.location, src.chance, src.rotation);
   }
 
@@ -838,6 +840,75 @@ export function classifyNonDropSource(
     };
   }
 
+  // 7.5 MODs without Star Chart drop tables (Legacy/Flawed, Syndicate Augments, Baro/Primed)
+  if (kind === 'mod') {
+    const modVariant = classifyModVariant({ id: itemId });
+    if (modVariant === 'flawed') {
+      return {
+        stationKey: 'prep:legacy',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Flawed / Retired MODs (Untradable)',
+        stationNameZh: '瑕 / 旧版 MOD（不可刷取/交易）',
+        nodeRaw: 'Iron Wake Dumpster (5,000 Credits · Retired)',
+        nodeRawZh: '钢铁防线铁醒杂货堆（5,000 星币 · 旧版）',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (modVariant === 'legacy') {
+      return {
+        stationKey: 'prep:legacy',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Legacy / Unobtainable MOD Variant',
+        stationNameZh: '旧版内部变体（已绝版 / 无法获取）',
+        nodeRaw: 'Unobtainable Legacy Variant',
+        nodeRawZh: '旧版内部变体 · 无法常规获取',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/(?:Augment|DisablePassiveMod)/i.test(leaf)) {
+      return {
+        stationKey: 'prep:vendor',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Syndicate / Hub Vendors',
+        stationNameZh: '集团 / 专属商店',
+        nodeRaw: 'Syndicate Offerings (25,000 Standing)',
+        nodeRawZh: '集团声望兑换 (25,000 声望)',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/\/Expert\/|Primed/i.test(itemId)) {
+      return {
+        stationKey: 'prep:vendor',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Syndicate / Hub Vendors',
+        stationNameZh: '集团 / 专属商店',
+        nodeRaw: "Baro Ki'Teer / Player Trade",
+        nodeRawZh: '虚空商人奸商 / 玩家交易',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+  }
+
   // 8. Honest fallback for uncataloged components, vendor items, or event rewards
   return {
     stationKey: 'prep:special',
@@ -963,12 +1034,13 @@ export function buildWorkflowCatalog(input: {
     });
   }
 
-  // 3. Mods with known drop locations
+  // 3. Obtainable Mods with known drop locations (exclude Flawed / Legacy / Unobtainable variants)
   for (const mod of mods) {
     if (seen.has(mod.id)) continue;
+    const meta = items.get(mod.id);
+    if (!isObtainableMod({ id: mod.id, name: meta?.name, rarity: mod.rarity, hidden: mod.hidden })) continue;
     const opts = sourceIndex.optionsByItemId.get(mod.id);
     if (!opts?.length) continue;
-    const meta = items.get(mod.id);
     seen.add(mod.id);
     const rankMap = snapshot?.upgradeCountsByRank?.[mod.id];
     let modCount: number | null = null;
@@ -1388,6 +1460,7 @@ export function buildFarmWorkflow(input: {
     'prep:arbitration': 4,
     'prep:weapon-bp': 5,
     'prep:special': 6,
+    'prep:legacy': 7,
   };
 
   const stops: WorkflowStopNode[] = [...stopMap.values()]

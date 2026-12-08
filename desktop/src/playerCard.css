@@ -16,7 +16,7 @@
 .accountCompactStatus>svg{width:16px;height:16px;flex:none}
 .accountStatusCopy{display:flex;flex-direction:column;gap:3px;min-width:0;text-align:left;overflow:hidden}
 .accountStatusCopy>span{overflow:hidden;text-overflow:ellipsis}
-.accountStatusCopy small{font-size:var(--ui-font-small,13px);font-weight:400;line-height:var(--ui-line-small,18px);color:#ffbdc8}
+.accountStatusCopy small{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:var(--ui-font-small,13px);font-weight:400;line-height:var(--ui-line-small,18px);color:#ffbdc8}
 .accountCompactStatus.current,.accountSync.current .accountSyncHeading{color:#9fe3c2}
 .accountCompactStatus.cached,.accountSync.cached .accountSyncHeading{color:#ffce7b;font-weight:600}
 .accountCompactStatus.unavailable{color:#ffe6eb;font-weight:600}

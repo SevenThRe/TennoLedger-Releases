@@ -248,8 +248,8 @@ function App(){
  const [marketRequest,setMarketRequest]=useState<InventoryTradeTarget|null>(null);
  const [navigationRequest,setNavigationRequest]=useState<NavigationDetail>();
  const [pendingLoadoutDraft,setPendingLoadoutDraft]=useState<LoadoutDraft|null>(null);
- const [resourceView,setResourceView]=useState<'inventory'|'plan'|'mining'|'shards'>('plan'),[plannerView,setPlannerView]=useState<'mods'|'endo'|'loadout'>('mods'),[rivenView,setRivenView]=useState<'veiled'|'unveiled'|'finder'|'mine'|'sniper'>('unveiled');
- const resourceChanged=useCallback((view:'inventory'|'plan'|'mining'|'shards')=>setResourceView(view),[]),plannerChanged=useCallback((view:'mods'|'endo'|'loadout')=>setPlannerView(view),[]),rivenChanged=useCallback((view:'veiled'|'unveiled'|'finder'|'mine'|'sniper')=>setRivenView(view),[]);
+ const [resourceView,setResourceView]=useState<'inventory'|'plan'|'mining'|'shards'>('plan'),[plannerView,setPlannerView]=useState<'mods'|'endo'|'loadout'|'farm-routes'>('mods'),[rivenView,setRivenView]=useState<'veiled'|'unveiled'|'finder'|'mine'|'sniper'>('unveiled');
+ const resourceChanged=useCallback((view:'inventory'|'plan'|'mining'|'shards')=>setResourceView(view),[]),plannerChanged=useCallback((view:'mods'|'endo'|'loadout'|'farm-routes')=>setPlannerView(view),[]),rivenChanged=useCallback((view:'veiled'|'unveiled'|'finder'|'mine'|'sniper')=>setRivenView(view),[]);
  const [arbitrationView,setArbitrationView]=useState<ArbitrationView>(new URLSearchParams(location.search).get('view')==='history'?'history':'schedule');
  const [bountyView,setBountyView]=useState<'active'|'subscriptions'>(new URLSearchParams(location.search).get('view')==='subscriptions'?'subscriptions':'active');
  const [shardFocus,setShardFocus]=useState<ShardFocus>();
@@ -327,7 +327,7 @@ function App(){
   let resolvedView:string|undefined=target.view;
   if(target.view){
    if(nextPage==='resources'&&['inventory','plan','mining','shards'].includes(target.view)){const v=target.view as 'inventory'|'plan'|'mining'|'shards';setResourceView(v);setNavigationRequest({page:'resources',view:v});resolvedView=v;}
-   else if(nextPage==='planner'&&['mods','endo','loadout','farm-routes'].includes(target.view)){const v=target.view==='farm-routes'?'mods':(target.view as 'mods'|'endo'|'loadout');setPlannerView(v);setNavigationRequest({page:'planner',view:v});resolvedView=v;}
+   else if(nextPage==='planner'&&['mods','endo','loadout','farm-routes'].includes(target.view)){const v=target.view as 'mods'|'endo'|'loadout'|'farm-routes';setPlannerView(v);setNavigationRequest({page:'planner',view:v});resolvedView=v;}
    else if(nextPage==='rivens'&&['veiled','unveiled','finder','mine','sniper'].includes(target.view)){const v=target.view as 'veiled'|'unveiled'|'finder'|'mine'|'sniper';setRivenView(v);setNavigationRequest({page:'rivens',view:v});resolvedView=v;}
    else if(nextPage==='market'&&['orders','contracts'].includes(target.view)){const v=target.view as 'orders'|'contracts';setMarketView(v);setNavigationRequest({page:'market',view:v});resolvedView=v;}
    else if(nextPage==='analytics'&&['personal','market'].includes(target.view)){const v=target.view as 'personal'|'market';setAnalyticsView(v);setNavigationRequest({page:'analytics',view:v});resolvedView=v;}

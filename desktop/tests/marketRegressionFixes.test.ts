@@ -112,6 +112,7 @@ test('InventorySale supports non-PC platforms, scoped requests, 250ms order-even
   '@tauri-apps/api/core':{invoke:async()=>({data:[]})},
   './api':{native:true},
   './MarketAccount':{useMarketSession:()=>({connected:true,accountId:'acc-1',ingameName:'Tenno',platform:'mobile'})},
+  './MarketPreferences':{useMarketPreferences:()=>({preferences:{},update:()=>{}})},
   './saleAvailability':{saleAvailability:()=>[]},
   './saleFilter':{buildListedBySlug:()=>new Map(),countOverlisted:()=>0,resolveListedForItem:()=>null},
   './ThemeSelect':{default:()=>null,__esModule:true},

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../api';
 import {
@@ -309,8 +309,61 @@ export default function AiProvidersSection() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const syncFromStorage = () => {
+      if (!mountedRef.current) return;
+      const latestStore = loadConfigStore();
+      const prevStore = configStoreRef.current;
+      if (serializeAssistantConfigStore(latestStore) === serializeAssistantConfigStore(prevStore)) {
+        return;
+      }
+      const prevActive = getActiveAssistantProfile(prevStore);
+      const nextActive = getActiveAssistantProfile(latestStore);
+      const sameProfile = prevActive.id === nextActive.id;
+      const hasUnsavedBaseUrl =
+        sameProfile &&
+        (urlCommitTimerRef.current !== null || baseUrlDraftRef.current !== prevActive.baseUrl) &&
+        nextActive.baseUrl === prevActive.baseUrl;
+      const hasUnsavedProxyUrl =
+        sameProfile &&
+        (urlCommitTimerRef.current !== null || proxyUrlDraftRef.current !== (prevActive.proxyUrl ?? '')) &&
+        (nextActive.proxyUrl ?? '') === (prevActive.proxyUrl ?? '');
+
+      configStoreRef.current = latestStore;
+      activeProfileRef.current = nextActive;
+      setConfigStore(latestStore);
+
+      if (!hasUnsavedBaseUrl) {
+        setBaseUrlDraft(nextActive.baseUrl);
+        baseUrlDraftRef.current = nextActive.baseUrl;
+      }
+      if (!hasUnsavedProxyUrl) {
+        setProxyUrlDraft(nextActive.proxyUrl ?? '');
+        proxyUrlDraftRef.current = nextActive.proxyUrl ?? '';
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === null ||
+        e.key === ASSISTANT_PROFILES_STORAGE_KEY ||
+        e.key === ASSISTANT_CONFIG_STORAGE_KEY
+      ) {
+        syncFromStorage();
+      }
+    };
+    window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromStorage);
+    window.addEventListener('storage', onStorage);
+    let disposed = false;
+    const offNative = native
+      ? listen('assistant-config-updated', () => {
+          if (!disposed) syncFromStorage();
+        })
+      : null;
     return () => {
+      disposed = true;
       mountedRef.current = false;
+      window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromStorage);
+      window.removeEventListener('storage', onStorage);
+      void offNative?.then(fn => fn()).catch(() => {});
       if (urlCommitTimerRef.current !== null) {
         flushUrlDrafts();
       }
@@ -592,38 +645,57 @@ export default function AiProvidersSection() {
   const handleSaveKey = async () => {
     const trimmed = inlineKey.trim();
     if (!trimmed) return;
+    const targetProfileId = activeProfileRef.current.id;
     flushUrlDrafts();
     setKeyBusy(true);
     setNotice(null);
     try {
-      await saveAssistantProfileKey(activeProfile.id, trimmed);
-      setInlineKey('');
+      await saveAssistantProfileKey(targetProfileId, trimmed);
+      if (mountedRef.current && activeProfileRef.current.id === targetProfileId) {
+        setInlineKey('');
+      }
       settingsModelsCache.clear();
       await refreshKeyStatus();
       notifyConfigUpdated();
+      if (!mountedRef.current || activeProfileRef.current.id !== targetProfileId) {
+        return;
+      }
       setNotice({
         tone: 'ok',
         text: L('API Key 已通过 Windows DPAPI 加密保存，正在拉取实时可用模型…', 'API key encrypted via Windows DPAPI; fetching live models…'),
       });
-      void handleFetchModels({ hasKeyOverride: true, silentOpen: true });
-    } catch (err) {
-      setNotice({
-        tone: 'error',
-        text: err instanceof Error ? err.message : String(err),
+      void handleFetchModels({
+        hasKeyOverride: true,
+        inlineApiKeyOverride: '',
+        targetProfileId,
+        silentOpen: true,
       });
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice({
+          tone: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
-      setKeyBusy(false);
+      if (mountedRef.current) {
+        setKeyBusy(false);
+      }
     }
   };
 
   const handleClearKey = async () => {
+    const targetProfileId = activeProfileRef.current.id;
     setKeyBusy(true);
     setNotice(null);
     try {
-      await clearAssistantProfileKey(activeProfile.id);
+      await clearAssistantProfileKey(targetProfileId);
       settingsModelsCache.clear();
       await refreshKeyStatus();
       notifyConfigUpdated();
+      if (!mountedRef.current || activeProfileRef.current.id !== targetProfileId) {
+        return;
+      }
       setNotice({
         tone: 'neutral',
         text: envVarName
@@ -634,21 +706,36 @@ export default function AiProvidersSection() {
           : L('已清除本地保存的密钥', 'Cleared saved API key'),
       });
     } catch (err) {
-      setNotice({
-        tone: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      });
+      if (mountedRef.current) {
+        setNotice({
+          tone: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
-      setKeyBusy(false);
+      if (mountedRef.current) {
+        setKeyBusy(false);
+      }
     }
   };
 
   const handleFetchModels = async (opts?: {
     hasKeyOverride?: boolean;
+    inlineApiKeyOverride?: string;
+    targetProfileId?: string;
     catalogOnly?: boolean;
     silentOpen?: boolean;
   }) => {
+    if (opts?.targetProfileId && activeProfileRef.current.id !== opts.targetProfileId) {
+      return;
+    }
     const effective = flushUrlDrafts();
+    const targetProfileId = opts?.targetProfileId ?? effective.id;
+    if (effective.id !== targetProfileId) {
+      return;
+    }
+    const effectiveInlineKey =
+      opts?.inlineApiKeyOverride !== undefined ? opts.inlineApiKeyOverride : inlineKey;
     const effectiveLocal = isLoopbackBaseUrl(effective.baseUrl);
     const key = modelCacheKey(
       effective.protocol,
@@ -688,15 +775,21 @@ export default function AiProvidersSection() {
     try {
       const result = await fetchProviderModels({
         config: effective,
-        profileId: effective.id,
+        profileId: targetProfileId,
         hasSavedKey: effectiveSavedKey,
-        inlineApiKey: inlineKey,
+        inlineApiKey: effectiveInlineKey,
         lang,
         verifyAvailability: !opts?.catalogOnly && !effectiveLocal,
         currentModelId: prevModel,
         abortSignal: ctrl.signal,
       });
-      if (ctrl.signal.aborted) return;
+      if (
+        ctrl.signal.aborted ||
+        !mountedRef.current ||
+        activeProfileRef.current.id !== targetProfileId
+      ) {
+        return;
+      }
 
       const availableModels = result.models.filter(m => m.availability === 'available');
       const probeWarning = en ? result.probeWarningEn : result.probeWarningZh;
@@ -730,7 +823,11 @@ export default function AiProvidersSection() {
 
       if (shouldAutoSelect && topSelectableModel) {
         const picked = topSelectableModel;
-        commitStore(prev => updateActiveAssistantProfile(prev, { model: picked.id }));
+        commitStore(prev =>
+          prev.activeProfileId === targetProfileId
+            ? updateActiveAssistantProfile(prev, { model: picked.id })
+            : prev,
+        );
         if (result.verified && availableModels.length > 0) {
           const filteredNote =
             (result.filteredOutCount ?? 0) > 0
@@ -795,10 +892,17 @@ export default function AiProvidersSection() {
         });
       }
     } catch (err) {
-      if (ctrl.signal.aborted || isAbortError(err)) return;
+      if (
+        ctrl.signal.aborted ||
+        isAbortError(err) ||
+        !mountedRef.current ||
+        activeProfileRef.current.id !== targetProfileId
+      ) {
+        return;
+      }
       const diag = classifyAssistantError(err, {
         isLocalEndpoint: effectiveLocal,
-        redactTokens: inlineKey ? [inlineKey] : undefined,
+        redactTokens: effectiveInlineKey ? [effectiveInlineKey] : undefined,
       });
       const baseText = en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh;
       const rawNote =
@@ -810,7 +914,9 @@ export default function AiProvidersSection() {
     } finally {
       if (modelsAbortRef.current === ctrl) {
         modelsAbortRef.current = null;
-        setModelsLoading(false);
+        if (mountedRef.current) {
+          setModelsLoading(false);
+        }
       }
     }
   };
@@ -850,12 +956,14 @@ export default function AiProvidersSection() {
         autoSwitchOnModelError: !effectiveLocal,
         abortSignal: ctrl.signal,
       });
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || !mountedRef.current) return;
       let autoSavedNote = '';
       if (typedInline && native) {
         try {
           await saveAssistantProfileKey(targetProfileId, typedInline);
-          setInlineKey('');
+          if (mountedRef.current && activeProfileRef.current.id === targetProfileId) {
+            setInlineKey('');
+          }
           await refreshKeyStatus();
           notifyConfigUpdated();
           autoSavedNote = L(' · 密钥已自动加密保存', ' · Key encrypted & saved');
@@ -863,10 +971,13 @@ export default function AiProvidersSection() {
           // keep test result visible
         }
       }
+      if (ctrl.signal.aborted || !mountedRef.current) return;
       const effectiveModel = result.resolvedModel || targetModel;
       commitStore(prev => {
         const updated =
-          effectiveModel && effectiveModel !== targetModel
+          effectiveModel &&
+          effectiveModel !== targetModel &&
+          prev.activeProfileId === targetProfileId
             ? updateActiveAssistantProfile(prev, { model: effectiveModel })
             : prev;
         return updateProfileCapabilities(updated, targetProfileId, {
@@ -875,6 +986,7 @@ export default function AiProvidersSection() {
           checkedModel: effectiveModel,
         });
       });
+      if (activeProfileRef.current.id !== targetProfileId) return;
       const switchPrefix = result.switchedFromModel
         ? `${en ? result.switchReasonEn : result.switchReasonZh} · `
         : '';
@@ -892,10 +1004,17 @@ export default function AiProvidersSection() {
               ),
       });
     } catch (err) {
-      if (ctrl.signal.aborted || isAbortError(err)) return;
+      if (
+        ctrl.signal.aborted ||
+        isAbortError(err) ||
+        !mountedRef.current ||
+        activeProfileRef.current.id !== targetProfileId
+      ) {
+        return;
+      }
       const diag = classifyAssistantError(err, {
         isLocalEndpoint: effectiveLocal,
-        redactTokens: inlineKey ? [inlineKey] : undefined,
+        redactTokens: typedInline ? [typedInline] : undefined,
       });
       const baseText = en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh;
       const rawNote =
@@ -906,7 +1025,9 @@ export default function AiProvidersSection() {
     } finally {
       if (testAbortRef.current === ctrl) {
         testAbortRef.current = null;
-        setTestBusy(false);
+        if (mountedRef.current) {
+          setTestBusy(false);
+        }
       }
     }
   };

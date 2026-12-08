@@ -1577,7 +1577,7 @@ export function buildTtsRequestSpec(
     };
     if (options?.bearerToken && options.bearerToken.trim()) {
       geminiHeaders['x-goog-api-key'] = options.bearerToken.trim();
-    } else if (keyProfileId) {
+    } else if (!loopback && keyProfileId) {
       geminiHeaders['x-goog-api-key'] = buildProfileKeySentinel(keyProfileId);
     }
 
@@ -1627,6 +1627,10 @@ export function buildTtsRequestSpec(
   }
 
   const loopback = isLoopbackBaseUrl(cleanBase);
+  const isLocalProvider =
+    prefs.ttsProvider === 'ordis_voice_local' ||
+    prefs.ttsProvider === 'fish_speech_local' ||
+    prefs.ttsProvider === 'sherpa_onnx_local';
   if (!loopback && !hasSavedKey && !options?.bearerToken) {
     return {
       ok: false,
@@ -1640,7 +1644,7 @@ export function buildTtsRequestSpec(
   };
   if (options?.bearerToken && options.bearerToken.trim()) {
     headers.Authorization = `Bearer ${options.bearerToken.trim()}`;
-  } else if (hasSavedKey) {
+  } else if (hasSavedKey && !loopback && !isLocalProvider) {
     headers.Authorization = `Bearer ${buildProfileKeySentinel(ORDIS_VOICE_TTS_KEY_PROFILE)}`;
   }
 
@@ -1738,9 +1742,10 @@ export function buildGeminiTranscribeRequestSpec(
   if (!urlCheck.ok) {
     return { ok: false, errorZh: urlCheck.messageZh, errorEn: urlCheck.messageEn };
   }
+  const loopback = isLoopbackBaseUrl(cleanBase);
   const keyProfileId = options.keyProfileId?.trim() || '';
   const apiKeyOverride = options.apiKeyOverride?.trim() || '';
-  if (!isLoopbackBaseUrl(cleanBase) && !keyProfileId && !apiKeyOverride) {
+  if (!loopback && !keyProfileId && !apiKeyOverride) {
     return {
       ok: false,
       errorZh: isOfficialGoogleGeminiHost(cleanBase)
@@ -1757,7 +1762,7 @@ export function buildGeminiTranscribeRequestSpec(
   };
   if (apiKeyOverride) {
     headers['x-goog-api-key'] = apiKeyOverride;
-  } else if (keyProfileId) {
+  } else if (!loopback && keyProfileId) {
     headers['x-goog-api-key'] = buildProfileKeySentinel(keyProfileId);
   }
 

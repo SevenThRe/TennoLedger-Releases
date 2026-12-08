@@ -228,6 +228,7 @@ export async function evaluateStandingWatchersForEvent(params: {
       continue;
     }
 
+    let countedFailure = false;
     params.inFlightWatcherIds?.add(watcher.id);
     try {
       evaluatedCount += 1;
@@ -246,6 +247,7 @@ export async function evaluateStandingWatchersForEvent(params: {
 
       if (!execResult.ok) {
         failedCount += 1;
+        countedFailure = true;
         await recordStandingWatcherEvaluation({
           accountScope: params.accountScope,
           id: watcher.id,
@@ -259,6 +261,7 @@ export async function evaluateStandingWatchersForEvent(params: {
       const shapeCheck = validateStandingWatcherEvaluationShape(execResult.value);
       if (!shapeCheck.ok) {
         failedCount += 1;
+        countedFailure = true;
         await recordStandingWatcherEvaluation({
           accountScope: params.accountScope,
           id: watcher.id,
@@ -281,7 +284,6 @@ export async function evaluateStandingWatchersForEvent(params: {
         continue;
       }
 
-      params.lastFiredByWatcherId?.set(watcher.id, nowMs);
       const summaryText = buildTriggerSummaryText(watcher, evaluation);
       const updatedRecord = await recordStandingWatcherEvaluation({
         accountScope: params.accountScope,
@@ -292,6 +294,7 @@ export async function evaluateStandingWatchersForEvent(params: {
         triggerSummary: summaryText,
         adapter: params.adapter,
       });
+      params.lastFiredByWatcherId?.set(watcher.id, nowMs);
 
       const payload: StandingWatcherFiredPayload = {
         watcher: updatedRecord ?? {
@@ -307,6 +310,10 @@ export async function evaluateStandingWatchersForEvent(params: {
       };
       fired.push(payload);
       emitWatcherFiredEvent(payload, domTarget, params.adapter, params.onWatcherFired);
+    } catch {
+      if (!countedFailure) {
+        failedCount += 1;
+      }
     } finally {
       params.inFlightWatcherIds?.delete(watcher.id);
     }
@@ -372,7 +379,7 @@ export function createStandingWatcherLoop(
       const latestDetail = pendingDetails.get(eventKind);
       pendingDetails.delete(eventKind);
       if (!running) return;
-      void runImmediate(eventKind, latestDetail);
+      void runImmediate(eventKind, latestDetail).catch(() => {});
     }, debounceMs);
     pendingTimers.set(eventKind, timer);
   };

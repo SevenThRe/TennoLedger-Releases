@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildBulkPlan,canUseGroupVisibility,groupVisibilityResults,isGroupEndpointUnsupported,MarketBulkRunner,matchingBulkPrice,bulkOrderFingerprint,type BulkOrder,type BulkQuote,type BulkContext} from '../src/marketBulkModel.ts';
+import {buildBulkPlan,bulkStockKey,canUseGroupVisibility,groupVisibilityResults,isGroupEndpointUnsupported,MarketBulkRunner,matchingBulkPrice,bulkOrderFingerprint,resolveFixOrderQuantity,type BulkOrder,type BulkQuote,type BulkContext} from '../src/marketBulkModel.ts';
 const ctx:BulkContext={accountId:'me',platform:'pc'};
 const order=(id='1',quantity=3):BulkOrder=>({id,itemId:'item',type:'sell',platinum:30,quantity,visible:true,rank:0});
 const plan=(action:'prices'|'show'|'hide'|'fix'|'delete',rows:BulkOrder[],options:any={})=>buildBulkPlan(action,rows,rows,ctx,{id:'task',createdAt:'2026-10-25T00:00:00Z',label:o=>o.id,...options});
@@ -107,4 +107,15 @@ test('group visibility detection requires all scope, all orders, and at least tw
  assert.equal(isGroupEndpointUnsupported(Error('市场 HTTP 405：不支持')),true);
  assert.equal(isGroupEndpointUnsupported(Error('市场 HTTP 429：请求过快')),false);
  assert.equal(isGroupEndpointUnsupported(Error('市场 HTTP 500：失败')),false);
+});
+test('inventory fix shares owned stock across perTrade pack sizes and never updates below perTrade',()=>{
+ const pack1:BulkOrder={...order('p1',8),perTrade:1};
+ const pack5:BulkOrder={...order('p5',5),perTrade:5};
+ assert.equal(bulkStockKey(pack1),bulkStockKey(pack5));
+ const p=plan('fix',[pack1,pack5],{owned:new Map([['p1',10],['p5',10]])});
+ assert.equal(p.items[0].action,null);
+ assert.equal(p.items[1].action,'delete');
+ assert.equal(resolveFixOrderQuantity(pack5,3,[pack5]),0);
+ assert.equal(resolveFixOrderQuantity(pack5,10,[pack1,pack5]),0);
+ assert.equal(resolveFixOrderQuantity({...pack5,quantity:10},7,[{...pack5,quantity:10}]),7);
 });

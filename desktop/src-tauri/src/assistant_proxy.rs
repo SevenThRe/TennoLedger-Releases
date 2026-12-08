@@ -2598,6 +2598,13 @@ fn host_matches_suffix(host: &str, allowed_suffix: &str) -> bool {
             && normalized.as_bytes()[normalized.len() - allowed_suffix.len() - 1] == b'.')
 }
 
+fn is_cloud_voice_profile(profile_id: &str) -> bool {
+    matches!(
+        profile_id.trim().to_ascii_lowercase().as_str(),
+        "voice_tts" | "voice_stt"
+    )
+}
+
 fn validate_profile_host_binding(
     profile_id: Option<&str>,
     url: &reqwest::Url,
@@ -2605,6 +2612,24 @@ fn validate_profile_host_binding(
     let Some(profile_id) = profile_id else {
         return Ok(());
     };
+    if is_cloud_voice_profile(profile_id) {
+        if url.scheme() != "https" {
+            return Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"));
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| crate::i18n_error::code("AI_URL_MISSING_HOST"))?;
+        if is_loopback_host(url)
+            || is_private_lan_hostname(host)
+            || parse_literal_ip(host).is_some_and(|ip| is_disallowed_remote_ip(ip, false))
+        {
+            return Err(crate::i18n_error::with_params(
+                "AI_URL_PRIVATE_IP_BLOCKED",
+                serde_json::json!({ "ip": host }),
+            ));
+        }
+        return Ok(());
+    }
     let Some(allowed_suffixes) = allowed_host_suffixes_for_profile(profile_id) else {
         return Ok(());
     };
@@ -5737,5 +5762,126 @@ mod tests {
                 "must reject custom proxy {bad}"
             );
         }
+    }
+
+    #[test]
+    fn cloud_voice_sentinels_require_public_https_and_reject_loopback_or_private_targets() {
+        let make_voice_req = |url: &str, profile: &str, allow_private: bool| {
+            let mut headers = BTreeMap::new();
+            headers.insert(
+                "Authorization".to_string(),
+                format!("Bearer {SAVED_KEY_PREFIX}{profile}{SAVED_KEY_SUFFIX}"),
+            );
+            AssistantHttpRequest {
+                url: url.to_string(),
+                method: "POST".to_string(),
+                headers,
+                body: Some("{}".to_string()),
+                allow_private_network: Some(allow_private),
+                ..Default::default()
+            }
+        };
+
+        for profile in ["voice_tts", "voice_stt", "VOICE_TTS"] {
+            for blocked_http in [
+                ("http://127.0.0.1:8080/v1/tts", false),
+                ("http://localhost:8000/v1/audio/transcriptions", false),
+                ("http://[::1]:8790/v1/audio/speech", false),
+                ("http://192.168.1.20:8080/v1/tts", true),
+                ("http://ollama.local:8080/v1/tts", true),
+            ] {
+                let req = make_voice_req(blocked_http.0, profile, blocked_http.1);
+                let err = prepare_request(&req, |_| {
+                    panic!("must reject plaintext voice sentinel before decrypting vault")
+                })
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("expected rejection for {profile} on {}", blocked_http.0)
+                });
+                assert_eq!(err, "ERR::AI_URL_HTTPS_REQUIRED");
+            }
+
+            for blocked_private_https in [
+                ("https://127.0.0.1:8443/v1/tts", false),
+                ("https://localhost:8443/v1/tts", false),
+                ("https://[::1]:8443/v1/tts", false),
+                ("https://192.168.1.20/v1/tts", true),
+                ("https://100.64.0.5/v1/tts", true),
+                ("https://voice.local/v1/tts", true),
+                ("https://gpu-box.ts.net/v1/tts", true),
+            ] {
+                let req = make_voice_req(
+                    blocked_private_https.0,
+                    profile,
+                    blocked_private_https.1,
+                );
+                let err = prepare_request(&req, |_| {
+                    panic!("must reject private-host voice sentinel before decrypting vault")
+                })
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected rejection for {profile} on {}",
+                        blocked_private_https.0
+                    )
+                });
+                assert!(
+                    err.starts_with("ERR::AI_URL_PRIVATE_IP_BLOCKED::"),
+                    "unexpected error for {}: {err}",
+                    blocked_private_https.0
+                );
+            }
+
+            let ok_req = make_voice_req("https://api.openai.com/v1/audio/speech", profile, false);
+            let prepared = prepare_request(&ok_req, |p| {
+                Ok(Some((
+                    p.unwrap_or("voice_tts").to_string(),
+                    "sk-cloud-voice-secret".to_string(),
+                )))
+            })
+            .unwrap();
+            assert_eq!(
+                prepared
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.as_str()),
+                Some("Bearer sk-cloud-voice-secret")
+            );
+        }
+
+        // Unscoped sentinel resolving to voice_tts must also be blocked on loopback HTTP.
+        let mut unscoped_headers = BTreeMap::new();
+        unscoped_headers.insert(
+            "Authorization".to_string(),
+            format!("Bearer {SAVED_KEY_SENTINEL}"),
+        );
+        let unscoped_req = AssistantHttpRequest {
+            url: "http://127.0.0.1:8080/v1/tts".into(),
+            method: "POST".into(),
+            headers: unscoped_headers,
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            prepare_request(&unscoped_req, |_| {
+                Ok(Some(("voice_tts".into(), "sk-cloud-voice".into())))
+            })
+            .err()
+            .as_deref(),
+            Some("ERR::AI_URL_HTTPS_REQUIRED")
+        );
+
+        // Plain loopback HTTP without any cloud voice sentinel remains allowed.
+        let mut sidecar_headers = BTreeMap::new();
+        sidecar_headers.insert("Authorization".into(), "Bearer local-sidecar-token".into());
+        let local_req = AssistantHttpRequest {
+            url: "http://127.0.0.1:8789/v1/audio/speech".into(),
+            method: "POST".into(),
+            headers: sidecar_headers,
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        assert!(prepare_request(&local_req, |_| Ok(None)).is_ok());
     }
 }

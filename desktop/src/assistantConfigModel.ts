@@ -1222,6 +1222,38 @@ function sanitizeCapabilities(raw: unknown): AssistantProfileCapabilities | unde
   };
 }
 
+const FORBIDDEN_PROFILE_IDS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+]);
+
+function sanitizeProfileId(rawId: unknown): string | null {
+  if (typeof rawId !== 'string') return null;
+  const safeId = rawId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (!safeId || FORBIDDEN_PROFILE_IDS.has(safeId)) return null;
+  return safeId;
+}
+
+function hasOwnProfile(
+  profiles: Record<string, AssistantProfile>,
+  id: unknown,
+): id is string {
+  return (
+    typeof id === 'string' &&
+    !FORBIDDEN_PROFILE_IDS.has(id) &&
+    Object.hasOwn(profiles, id) &&
+    Boolean(profiles[id]) &&
+    typeof profiles[id] === 'object'
+  );
+}
+
 export function parseStoredAssistantConfigStore(
   rawV2: string | null | undefined,
   rawLegacyV1?: string | null | undefined,
@@ -1239,7 +1271,7 @@ export function parseStoredAssistantConfigStore(
         if (rawProfiles) {
           const profiles: Record<string, AssistantProfile> = {};
           for (const [id, entry] of Object.entries(rawProfiles)) {
-            const safeId = id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+            const safeId = sanitizeProfileId(id);
             if (!safeId || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
             const cfg = parseStoredAssistantConfig(JSON.stringify(entry));
             const caps = sanitizeCapabilities((entry as Record<string, unknown>).capabilities);
@@ -1251,10 +1283,9 @@ export function parseStoredAssistantConfigStore(
           }
           const profileIds = Object.keys(profiles);
           if (profileIds.length > 0) {
-            const requestedActive =
-              typeof obj.activeProfileId === 'string' && profiles[obj.activeProfileId]
-                ? obj.activeProfileId
-                : profileIds[0];
+            const requestedActive = hasOwnProfile(profiles, obj.activeProfileId)
+              ? obj.activeProfileId
+              : profileIds[0];
             const persona: 'ordis' | 'concise' = obj.persona === 'concise' ? 'concise' : 'ordis';
             const showDeveloperTrace = Boolean(obj.showDeveloperTrace);
             return {
@@ -1292,8 +1323,8 @@ export function parseStoredAssistantConfigStore(
 export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): string {
   const profiles: Record<string, AssistantProfile> = {};
   for (const [id, profile] of Object.entries(store.profiles)) {
-    const safeId = id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
-    if (!safeId) continue;
+    const safeId = sanitizeProfileId(id);
+    if (!safeId || !profile || typeof profile !== 'object') continue;
     const presetId: AssistantPresetId = PRESET_MAP.has(profile.presetId) ? profile.presetId : 'custom';
     const protocol: AssistantProtocol = VALID_PROTOCOLS.has(profile.protocol)
       ? profile.protocol
@@ -1319,10 +1350,10 @@ export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): st
       ...(caps ? { capabilities: caps } : {}),
     };
   }
-  const activeProfileId = profiles[store.activeProfileId]
+  const activeProfileId = hasOwnProfile(profiles, store.activeProfileId)
     ? store.activeProfileId
     : Object.keys(profiles)[0] ?? 'deepseek';
-  if (!profiles[activeProfileId]) {
+  if (!hasOwnProfile(profiles, activeProfileId)) {
     profiles[activeProfileId] = buildProfileFromPreset('deepseek');
   }
   const clean: AssistantConfigStoreV2 = {
@@ -1336,11 +1367,15 @@ export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): st
 }
 
 export function getActiveAssistantProfile(store: AssistantConfigStoreV2): AssistantProfile {
-  return (
-    store.profiles[store.activeProfileId] ??
-    Object.values(store.profiles)[0] ??
-    buildProfileFromPreset('deepseek')
-  );
+  if (hasOwnProfile(store.profiles, store.activeProfileId)) {
+    return store.profiles[store.activeProfileId];
+  }
+  for (const [id, profile] of Object.entries(store.profiles)) {
+    if (!FORBIDDEN_PROFILE_IDS.has(id) && profile && typeof profile === 'object') {
+      return profile;
+    }
+  }
+  return buildProfileFromPreset('deepseek');
 }
 
 const VISION_CAPABLE_MODEL_RE =
@@ -1364,7 +1399,7 @@ export function switchActiveAssistantProfile(
   store: AssistantConfigStoreV2,
   presetId: AssistantPresetId,
 ): AssistantConfigStoreV2 {
-  const existing = store.profiles[presetId];
+  const existing = hasOwnProfile(store.profiles, presetId) ? store.profiles[presetId] : undefined;
   const nextProfile = existing ?? buildProfileFromPreset(presetId);
   return {
     ...store,
@@ -1403,7 +1438,7 @@ export function updateProfileCapabilities(
   profileId: string,
   capabilities: AssistantProfileCapabilities,
 ): AssistantConfigStoreV2 {
-  const target = store.profiles[profileId];
+  const target = hasOwnProfile(store.profiles, profileId) ? store.profiles[profileId] : undefined;
   if (!target) return store;
   return {
     ...store,
@@ -1425,11 +1460,6 @@ export function updateActiveProfileCapabilities(
   return updateProfileCapabilities(store, current.id, capabilities);
 }
 
-export function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase();
-  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
-}
-
 function stripIpv6Brackets(hostname: string): string {
   const trimmed = hostname.trim().toLowerCase();
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
@@ -1438,43 +1468,109 @@ function stripIpv6Brackets(hostname: string): string {
   return trimmed;
 }
 
+function parseDottedIpv4Octets(host: string): [number, number, number, number] | null {
+  const dotted = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!dotted) return null;
+  const octets = [Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4])];
+  if (octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    return octets as [number, number, number, number];
+  }
+  return null;
+}
+
+function parseIpv6Bytes(raw: string): Uint8Array | null {
+  const zoneIdx = raw.indexOf('%');
+  const ip = zoneIdx >= 0 ? raw.slice(0, zoneIdx) : raw;
+  if (!ip.includes(':')) return null;
+  const parts = ip.split('::');
+  if (parts.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const words: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (!tok) return null;
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseDottedIpv4Octets(tok);
+        if (!v4) return null;
+        words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+        words.push(parseInt(tok, 16));
+      }
+    }
+    return words;
+  };
+  let hextets: number[];
+  if (parts.length === 2) {
+    const left = parseSide(parts[0]);
+    const right = parseSide(parts[1]);
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    hextets = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    const all = parseSide(parts[0]);
+    if (!all || all.length !== 8) return null;
+    hextets = all;
+  }
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = (hextets[i] >> 8) & 0xff;
+    bytes[i * 2 + 1] = hextets[i] & 0xff;
+  }
+  return bytes;
+}
+
+function isIpv4MappedIpv6Bytes(b: Uint8Array): boolean {
+  for (let i = 0; i < 10; i += 1) {
+    if (b[i] !== 0) return false;
+  }
+  return b[10] === 0xff && b[11] === 0xff;
+}
+
+function isIpv6LoopbackBytes(b: Uint8Array): boolean {
+  for (let i = 0; i < 15; i += 1) {
+    if (b[i] !== 0) return false;
+  }
+  return b[15] === 1;
+}
+
 function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
-  const clean = stripIpv6Brackets(hostname).split('%')[0];
-  const dotted = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (dotted) {
-    const octets = [Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4])];
-    if (octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-      return octets as [number, number, number, number];
-    }
-    return null;
-  }
-  const mappedDotted = clean.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (mappedDotted) {
-    const octets = [
-      Number(mappedDotted[1]),
-      Number(mappedDotted[2]),
-      Number(mappedDotted[3]),
-      Number(mappedDotted[4]),
-    ];
-    if (octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-      return octets as [number, number, number, number];
-    }
-    return null;
-  }
-  const mappedHex = clean.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const hi = Number.parseInt(mappedHex[1], 16);
-    const lo = Number.parseInt(mappedHex[2], 16);
-    if (Number.isInteger(hi) && Number.isInteger(lo)) {
-      return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
+  const dotted = parseDottedIpv4Octets(clean);
+  if (dotted) return dotted;
+  if (clean.includes(':')) {
+    const b = parseIpv6Bytes(clean);
+    if (b && isIpv4MappedIpv6Bytes(b)) {
+      return [b[12], b[13], b[14], b[15]];
     }
   }
   return null;
 }
 
-export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
-  const clean = stripIpv6Brackets(hostname).split('%')[0];
+export function isLoopbackHostname(hostname: string): boolean {
+  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
   if (!clean) return false;
+  if (clean === 'localhost') return true;
+  const v4 = parseIpv4Octets(clean);
+  if (v4) return v4[0] === 127;
+  if (clean.includes(':')) {
+    const b = parseIpv6Bytes(clean);
+    if (!b) return false;
+    return isIpv6LoopbackBytes(b);
+  }
+  return false;
+}
+
+export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
+  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
+  if (!clean || isLoopbackHostname(clean)) return false;
+  if (clean === 'metadata.google.internal' || clean === 'metadata.goog') {
+    return true;
+  }
   const v4 = parseIpv4Octets(clean);
   if (v4) {
     const [a, b] = v4;
@@ -1484,9 +1580,22 @@ export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
     return false;
   }
   if (clean.includes(':')) {
-    if (clean === '::' || /^0(?::0){1,7}$/.test(clean)) return true;
-    if (/^fe[89ab][0-9a-f]:/i.test(clean) || /^fe[89ab][0-9a-f]$/i.test(clean)) return true;
-    if (/^ff[0-9a-f]{2}:/i.test(clean)) return true;
+    const b = parseIpv6Bytes(clean);
+    if (!b) return true;
+    const w0 = (b[0] << 8) | b[1];
+    const w1 = (b[2] << 8) | b[3];
+    const w2 = (b[4] << 8) | b[5];
+    const w3 = (b[6] << 8) | b[7];
+    const w4 = (b[8] << 8) | b[9];
+    const w5 = (b[10] << 8) | b[11];
+    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) return true;
+    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) return true;
+    if (w0 === 0x0064 && w1 === 0xff9b && (w2 === 0 || w2 === 1)) return true;
+    if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true;
+    if (w0 === 0x2001 && (w1 === 0x0000 || w1 === 0x0db8 || (w1 === 0x0002 && w2 === 0))) return true;
+    if (w0 === 0x2002) return true;
+    if (b[0] === 0xfe && ((b[1] & 0xc0) === 0x80 || (b[1] & 0xc0) === 0xc0)) return true;
+    if (b[0] === 0xff) return true;
   }
   return false;
 }
@@ -1495,7 +1604,8 @@ export function isPrivateLanHostname(hostname: string): boolean {
   if (isLoopbackHostname(hostname) || isMetadataOrLinkLocalHostname(hostname)) {
     return false;
   }
-  const clean = stripIpv6Brackets(hostname).split('%')[0];
+  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
+  if (!clean) return false;
   const v4 = parseIpv4Octets(clean);
   if (v4) {
     const [a, b] = v4;
@@ -1506,7 +1616,19 @@ export function isPrivateLanHostname(hostname: string): boolean {
     return false;
   }
   if (clean.includes(':')) {
-    if (/^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+    const b = parseIpv6Bytes(clean);
+    if (!b) return false;
+    return (b[0] & 0xfe) === 0xfc;
+  }
+  if (
+    !clean.includes('.') ||
+    clean.endsWith('.local') ||
+    clean.endsWith('.lan') ||
+    clean.endsWith('.internal') ||
+    clean.endsWith('.home.arpa') ||
+    clean.endsWith('.ts.net')
+  ) {
+    return true;
   }
   return false;
 }

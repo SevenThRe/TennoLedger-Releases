@@ -123,3 +123,18 @@ test('Requiem relic rewards resolve full blueprint, Ayatan Star, and Riven Slive
  assert.equal(zh('/Lotus/Types/Items/MiscItems/RivenFragment'),'裂罅碎块');
  assert.equal(en('/Lotus/Types/Items/MiscItems/RivenFragment'),'Riven Sliver');
 });
+
+test('localized bare weapon part nouns like 锤头 and 弓身 qualify with their unique parent across catalog.json',()=>{
+ const catalog=JSON.parse(readFileSync(new URL('../public/catalog.json',import.meta.url),'utf8')) as {items:{id:string;name:string;zh?:string;category:string;recipe?:{parts:{itemId:string}[]};displayParts?:{itemId:string}[]}[]};
+ const byId=new Map(catalog.items.map(i=>[i.id,i]));
+ const zh=craftingNames(byId,false),en=craftingNames(byId,true);
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/FragorPrimeHead'),'重击巨锤 Prime 锤头');
+ assert.equal(en('/Lotus/Types/Recipes/Weapons/WeaponParts/FragorPrimeHead'),'Fragor Prime Head');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/VolnusPrimeHead'),'创伤 Prime 锤头');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/PrimeBowGrip'),'帕里斯 Prime 弓身');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/PrimeHikouHolster'),'飞扬 Prime 镖袋');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/PrimeHikouStars'),'飞扬 Prime 星镖');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/KogakePrimeBoot'),'科加基 Prime 靴子');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/PrimeVenkaClawsGauntlet'),'凯旋之爪 Prime 手套');
+ assert.equal(zh('/Lotus/Types/Recipes/Weapons/WeaponParts/GrnGhoulSawBlade'),'尸鬼电锯 锯片');
+});

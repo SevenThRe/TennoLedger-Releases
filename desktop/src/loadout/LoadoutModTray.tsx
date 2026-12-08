@@ -3,6 +3,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { Crosshair, Search, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type RefObject } from 'react';
 import {
+  LOADOUT_ARCANE_ARTWORK_FALLBACK,
+  LOADOUT_MOD_ARTWORK_FALLBACK,
   filterLoadoutTrayItems,
   getAvailableTrayTabs,
   type LoadoutTrayEntry,
@@ -21,7 +23,7 @@ import { TabPill } from '../MotionProvider.tsx';
 import ThemeSelect from '../ThemeSelect.tsx';
 import type { Riven } from '../rivenModel.ts';
 import { searchText } from '../searchText.ts';
-import type { LoadoutDragData } from './LoadoutModCard.tsx';
+import { LoadoutCardArtwork, type LoadoutDragData } from './LoadoutModCard.tsx';
 
 export interface LoadoutModTrayProps {
   resolved: ResolvedBuildLoadout;
@@ -141,12 +143,13 @@ function DraggableTrayModCard({
         {...(blocked ? {} : listeners)}
       >
         {entry.cardImage && (
-          <img
+          <LoadoutCardArtwork
             src={entry.cardImage}
-            alt=""
+            fallbacks={entry.cardImageFallbacks}
+            defaultFallback={
+              entry.isArcane ? LOADOUT_ARCANE_ARTWORK_FALLBACK : LOADOUT_MOD_ARTWORK_FALLBACK
+            }
             className="mlbTrayCardArt"
-            loading="lazy"
-            draggable={false}
           />
         )}
         <div className="mlbTrayCardScrim" />

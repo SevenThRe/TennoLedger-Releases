@@ -2362,7 +2362,7 @@ impl AssistantSessionStore {
                  importance = excluded.importance,
                  pinned = excluded.pinned,
                  source = excluded.source,
-                 topic_key = COALESCE(excluded.topic_key, ordis_memories.topic_key),
+                 topic_key = excluded.topic_key,
                  confidence = COALESCE(excluded.confidence, ordis_memories.confidence),
                  seen_count = COALESCE(excluded.seen_count, ordis_memories.seen_count),
                  memory_type = COALESCE(?20, ordis_memories.memory_type),
@@ -6312,5 +6312,59 @@ mod tests {
 
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_upsert_clears_topic_key_when_set_to_none() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        store
+            .memory_upsert(
+                Some("acc-1"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-topic-clear".into(),
+                    category: "preference".into(),
+                    content: "主玩毒妈".into(),
+                    importance: Some(4),
+                    pinned: Some(false),
+                    source: Some("agent".into()),
+                    topic_key: Some("main_frame".into()),
+                    created_at_ms: 1000,
+                    updated_at_ms: 1000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let before = store.memory_list(Some("acc-1"), 20, None).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].topic_key.as_deref(), Some("main_frame"));
+
+        store
+            .memory_upsert(
+                Some("acc-1"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-topic-clear".into(),
+                    category: "preference".into(),
+                    content: "喜欢周日刷仲裁".into(),
+                    importance: Some(4),
+                    pinned: Some(false),
+                    source: Some("manual".into()),
+                    topic_key: None,
+                    created_at_ms: 1000,
+                    updated_at_ms: 2000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let after = store.memory_list(Some("acc-1"), 20, None).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].content, "喜欢周日刷仲裁");
+        assert_eq!(after[0].source, "manual");
+        assert_eq!(after[0].topic_key, None);
+        assert!(store
+            .memory_list(Some("acc-1"), 20, Some("main_frame"))
+            .unwrap()
+            .is_empty());
     }
 }

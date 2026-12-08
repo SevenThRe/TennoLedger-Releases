@@ -1,9 +1,11 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 import { Minus, Plus, Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  LOADOUT_ARCANE_ARTWORK_FALLBACK,
+  LOADOUT_MOD_ARTWORK_FALLBACK,
   classifyModRarityTier,
   getSlotPolarityChoices,
   isSlotEmpty,
@@ -52,6 +54,57 @@ export interface LoadoutArcaneCardProps {
   onCardClick: () => void;
   onSetRank: (rank: number) => void;
   onClearSlot: () => void;
+}
+
+export function LoadoutCardArtwork({
+  src,
+  fallbacks,
+  defaultFallback,
+  className,
+  loading = 'lazy',
+  fallbackNode = null,
+}: {
+  src?: string;
+  fallbacks?: readonly string[];
+  defaultFallback: string;
+  className?: string;
+  loading?: 'lazy' | 'eager';
+  fallbackNode?: ReactNode;
+}) {
+  const candidates = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of [src, ...(fallbacks ?? []), defaultFallback]) {
+      if (typeof candidate !== 'string') continue;
+      const trimmed = candidate.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+    return out;
+  }, [src, fallbacks, defaultFallback]);
+
+  const candidatesKey = candidates.join('\n');
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    setIndex(0);
+  }, [candidatesKey]);
+
+  const current = candidates[index];
+  if (!current) return <>{fallbackNode}</>;
+
+  return (
+    <img
+      src={current}
+      alt=""
+      className={className}
+      loading={loading}
+      draggable={false}
+      onError={() => {
+        setIndex(prev => (prev < candidates.length ? prev + 1 : prev));
+      }}
+    />
+  );
 }
 
 export interface LoadoutDragOverlayCardProps {
@@ -357,7 +410,11 @@ export function LoadoutModCard({
         }}
       >
         {!empty && slot.cardImage && (
-          <img src={slot.cardImage} alt="" className="mlbSlotArt" loading="lazy" draggable={false} />
+          <LoadoutCardArtwork
+            src={slot.cardImage}
+            defaultFallback={LOADOUT_MOD_ARTWORK_FALLBACK}
+            className="mlbSlotArt"
+          />
         )}
         {!empty && <div className="mlbSlotScrim" />}
 
@@ -637,7 +694,11 @@ export function LoadoutArcaneCard({
 
         <div className="mlbArcaneHex">
           {!empty && slot.cardImage ? (
-            <img src={slot.cardImage} alt="" loading="lazy" draggable={false} />
+            <LoadoutCardArtwork
+              src={slot.cardImage}
+              defaultFallback={LOADOUT_ARCANE_ARTWORK_FALLBACK}
+              fallbackNode={<Sparkles size={18} />}
+            />
           ) : (
             <Sparkles size={18} />
           )}
@@ -736,6 +797,8 @@ export function LoadoutDragOverlayCard({
   let title = '';
   let preview = '';
   let image: string | undefined;
+  let imageFallbacks: readonly string[] | undefined;
+  let isArcaneDrag = false;
   let rarityTier = 'common';
   let polarity: ModPolarity = 'none';
   let drainLabel = '';
@@ -750,6 +813,7 @@ export function LoadoutDragOverlayCard({
         : slot.zh || slot.name;
     preview = (slot.effectPreview ?? '').split('\n')[0] ?? '';
     image = slot.cardImage;
+    isArcaneDrag = slot.slotKind === 'arcane';
     rarityTier = classifyModRarityTier({
       name: slot.name,
       rarity: slot.rarity,
@@ -762,6 +826,8 @@ export function LoadoutDragOverlayCard({
     title = dragData.entry.displayName;
     preview = dragData.entry.effectPreview ?? '';
     image = dragData.entry.cardImage;
+    imageFallbacks = dragData.entry.cardImageFallbacks;
+    isArcaneDrag = dragData.entry.isArcane;
     rarityTier = dragData.entry.rarityTier;
     polarity = dragData.entry.polarity;
     drainLabel = dragData.entry.isArcane
@@ -780,7 +846,17 @@ export function LoadoutDragOverlayCard({
   return (
     <div className="mlbDragOverlay">
       <div className={`mlbTrayCard is-rarity-${rarityTier}`}>
-        {image && <img src={image} alt="" className="mlbTrayCardArt" />}
+        {image && (
+          <LoadoutCardArtwork
+            src={image}
+            fallbacks={imageFallbacks}
+            defaultFallback={
+              isArcaneDrag ? LOADOUT_ARCANE_ARTWORK_FALLBACK : LOADOUT_MOD_ARTWORK_FALLBACK
+            }
+            className="mlbTrayCardArt"
+            loading="eager"
+          />
+        )}
         <div className="mlbTrayCardScrim" />
         <div className="mlbTrayCardTop">
           <span className="mlbTrayDrain">

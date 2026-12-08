@@ -159,8 +159,30 @@ export async function upsertOrdisGoal(options: {
     throw new Error('Goal title cannot be empty');
   }
   const nowMs = Date.now();
-  const existing = readLocalGoals(options.accountScope);
-  const existingItem = options.id ? existing.find(g => g.id === options.id) : undefined;
+  const isNative = options.adapter?.forceNative ?? native;
+  const invokeFn =
+    options.adapter?.invokeImpl ??
+    (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
+
+  const targetId = options.id?.trim() || '';
+  let existing = readLocalGoals(options.accountScope);
+  let existingItem = targetId ? existing.find(g => g.id === targetId) : undefined;
+
+  if (isNative && targetId) {
+    const nativeGoals = await listOrdisGoals({
+      accountScope: options.accountScope,
+      limit: MAX_LOCAL_GOALS,
+      adapter: options.adapter,
+    }).catch(() => null);
+    if (nativeGoals) {
+      existing = nativeGoals;
+      const nativeMatch = nativeGoals.find(g => g.id === targetId);
+      if (nativeMatch) {
+        existingItem = nativeMatch;
+      }
+    }
+  }
+
   const targetJson =
     typeof options.target === 'string'
       ? options.target.trim() || '{}'
@@ -169,7 +191,7 @@ export async function upsertOrdisGoal(options: {
         : (existingItem?.targetJson ?? '{}');
 
   const input: OrdisGoalUpsertInput = {
-    id: options.id?.trim() || createOrdisGoalId(nowMs),
+    id: targetId || createOrdisGoalId(nowMs),
     title,
     goalType: normalizeGoalType(options.goalType ?? existingItem?.goalType),
     targetJson,
@@ -180,11 +202,6 @@ export async function upsertOrdisGoal(options: {
     createdAtMs: existingItem?.createdAtMs ?? nowMs,
     updatedAtMs: nowMs,
   };
-
-  const isNative = options.adapter?.forceNative ?? native;
-  const invokeFn =
-    options.adapter?.invokeImpl ??
-    (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
 
   let saved: OrdisGoalRecord = {
     ...input,

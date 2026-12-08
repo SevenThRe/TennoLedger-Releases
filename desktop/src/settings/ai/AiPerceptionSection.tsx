@@ -70,13 +70,11 @@ export default function AiPerceptionSection() {
     (value: string) => {
       const nextConsent = value as AgenticVisionConsent;
       updateDesktopEnvPrefs({ visionConsent: nextConsent });
-      setConfigStore(prev => {
-        const next = updateActiveAssistantProfile(prev, {
-          agenticVisionConsent: nextConsent,
-        });
-        persistConfigStore(next);
-        return next;
+      const next = updateActiveAssistantProfile(loadConfigStore(), {
+        agenticVisionConsent: nextConsent,
       });
+      setConfigStore(next);
+      persistConfigStore(next);
       if (native) {
         const rustConsent =
           nextConsent === 'active_window' ? 'active_foreground' : nextConsent;

@@ -2008,30 +2008,50 @@ export async function requestMainWindowSemanticUiFromFloat(
     unlisten: null,
     timer: null,
   };
+  let settled = false;
 
   try {
     return await new Promise<SemanticUiSnapshot | SemanticUiActResult>((resolve, reject) => {
+      const finishResolve = (value: SemanticUiSnapshot | SemanticUiActResult) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
       cleanup.timer = setTimeout(() => {
-        reject(new Error(`Semantic UI RPC timed out after ${timeoutMs}ms`));
+        finishReject(new Error(`Semantic UI RPC timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       transport
         .listen<SemanticUiRpcResponseWire>(
           ORDIS_AGENT_NATIVE_EVENTS.semanticUiRpcResponse,
           payload => {
-            if (!payload || payload.requestId !== requestId) return;
+            if (settled || !payload || payload.requestId !== requestId) return;
             if (!payload.ok) {
-              reject(new Error(payload.error || 'Semantic UI RPC failed'));
+              finishReject(new Error(payload.error || 'Semantic UI RPC failed'));
               return;
             }
             if (payload.kind === 'snapshot') {
-              resolve(payload.snapshot);
+              finishResolve(payload.snapshot);
             } else {
-              resolve(payload.result);
+              finishResolve(payload.result);
             }
           },
         )
         .then(off => {
+          if (settled) {
+            try {
+              off();
+            } catch {
+              // Ignore late cleanup failure
+            }
+            return;
+          }
           cleanup.unlisten = off;
           const actPayload =
             call.kind === 'act'
@@ -2044,11 +2064,16 @@ export async function requestMainWindowSemanticUiFromFloat(
           return transport.emit(ORDIS_AGENT_NATIVE_EVENTS.semanticUiRpcRequest, wire);
         })
         .catch(err => {
-          reject(err instanceof Error ? err : new Error(String(err)));
+          finishReject(err instanceof Error ? err : new Error(String(err)));
         });
     });
   } finally {
+    settled = true;
     if (cleanup.timer !== null) clearTimeout(cleanup.timer);
-    if (cleanup.unlisten) cleanup.unlisten();
+    if (cleanup.unlisten) {
+      const off = cleanup.unlisten;
+      cleanup.unlisten = null;
+      off();
+    }
   }
 }

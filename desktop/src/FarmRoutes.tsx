@@ -195,12 +195,18 @@ export default function FarmRoutes({
   snapshot,
   en,
   preferencesKey = 'tennoledger.farm-workflow.v1',
+  incomingGoalIds,
+  onConsumeIncomingGoalIds,
+  onSelectedIdsChange,
 }: {
   catalog: PlannerMod[];
   items: Map<string, DetailItem>;
   snapshot: FarmRoutesSnapshot | null;
   en: boolean;
   preferencesKey?: string;
+  incomingGoalIds?: readonly string[];
+  onConsumeIncomingGoalIds?: () => void;
+  onSelectedIdsChange?: (ids: readonly string[]) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { scope } = useAccounts();
@@ -326,6 +332,10 @@ export default function FarmRoutes({
     }
   }, [storageKey, state]);
 
+  useEffect(() => {
+    onSelectedIdsChange?.(state.selectedIds);
+  }, [state.selectedIds, onSelectedIdsChange]);
+
   const commitState = useCallback((updater: (prev: SavedStarChartState) => SavedStarChartState) => {
     setState(prev => {
       const next = updater(prev);
@@ -335,6 +345,49 @@ export default function FarmRoutes({
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (!incomingGoalIds || incomingGoalIds.length === 0) return;
+    const uniqueIncoming = [...new Set(incomingGoalIds.filter(Boolean))];
+    if (!uniqueIncoming.length) {
+      onConsumeIncomingGoalIds?.();
+      return;
+    }
+    let addedCount = 0;
+    commitState(prev => {
+      const existing = new Set(prev.selectedIds);
+      const toAdd = uniqueIncoming.filter(id => !existing.has(id));
+      addedCount = toAdd.length;
+      const merged = [...toAdd, ...prev.selectedIds];
+      return {
+        ...prev,
+        initialized: true,
+        selectedIds: merged,
+      };
+    });
+    const modSet = new Set(catalog.map(m => m.id));
+    if (uniqueIncoming.some(id => modSet.has(id))) {
+      setFilterTab('mod');
+    }
+    if (uniqueIncoming.length === 1) {
+      setFocusedGoalId(uniqueIncoming[0]);
+    } else {
+      setFocusedGoalId(null);
+    }
+    setActivePlanetKey(null);
+    setSelectedNodeId(null);
+    setRightDrawer(null);
+    showSuccessToast(
+      addedCount > 0
+        ? en
+          ? `Added ${addedCount} target${addedCount === 1 ? '' : 's'} to Farm Routes`
+          : `已将 ${addedCount} 项加入刷取路线`
+        : en
+          ? 'Focused existing target in Farm Routes'
+          : '已在刷取路线中定位该目标',
+    );
+    onConsumeIncomingGoalIds?.();
+  }, [incomingGoalIds, onConsumeIncomingGoalIds, commitState, catalog, en]);
 
   const undo = useCallback(() => {
     setPast(h => {

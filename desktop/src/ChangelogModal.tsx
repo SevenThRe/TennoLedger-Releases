@@ -22,6 +22,53 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.24',
+  subtitle:{
+   zh:'刷取路线双视图（工作流 + 3D 星图导航）、MOD 离线刷取闭环与旧版/瑕变体全站治理、核心稳定性加固',
+   en:'Dual-mode Farm Routes (Workflow + 3D Star Chart), MOD offline farm planning & Flawed/Legacy variant cleanup, and P0/P1 core stability fixes',
+  },
+  sections:[
+   {
+    id:'farm-routes-3d-starchart',
+    title:{zh:'刷取路线双视图（工作流 + 3D 星图导航）',en:'Dual-Mode Farm Routes (Workflow + 3D Star Chart)'},
+    items:[
+     {
+      zh:'重构「规划 → 刷取路线」为可自由切换的「工作流 | 3D 星图」双模式：工作流默认呈现「目标装备 → 缺口清单 → 刷取站点」三列联动，精准拆分游戏内商城星币总图、氏族道场实验室、集团/专属商店、系列任务/接合点与仲裁定位器途径，支持一键跨模式定位 3D 星球、撤销/重做（`Ctrl+Z` / `Ctrl+Y`）与待办 HUD 同步。',
+      en:'Rebuilt Planner → Farm Routes with switchable Workflow and 3D Star Chart modes: Workflow delivers a 3-column Targets → Shortfalls → Farming Stops pipeline with accurate Market Credit BP / Clan Dojo Lab / Syndicate Vendor / Quest & Junction source classification, one-click jump to 3D planets, Ctrl+Z/Y undo/redo, and Todo HUD sync.',
+     },
+     {
+      zh:'新增基于 Three.js 的 3D 始源星系星图导航，支持星球自转与星环、平滑 3D 飞入星球节点网络、青蓝呼吸未完成菱形与白点/金色悬停状态、接合点信息条，以及包含场景横幅、阵营徽章、官方敌人等级区间与克制伤害图标的游戏风格任务弹窗。',
+      en:'Added a Three.js 3D Origin System Star Chart with rotating textured planets, smooth 3D fly-in camera transitions, breathing cyan target diamonds and white/gold hover states, Junction info bars, and authentic mission hover cards featuring tileset banners, faction emblems, real enemy level ranges, and recommended damage icons.',
+     },
+    ],
+   },
+   {
+    id:'mod-planner-variants',
+    title:{zh:'MOD 离线规划闭环与旧版 / 瑕变体全站治理',en:'MOD Offline Planning Bridge & Flawed / Legacy Variant Cleanup'},
+    items:[
+     {
+      zh:'修复未同步游戏库存时「MOD 规划」点选「未拥有 / 尚未满级」变成 `0 MOD` 的问题，开启离线刷取规划模式并新增 5 类获取途径快捷筛选与卡片掉落预览；全面打通 `MOD 规划 ↔ 刷取路线` 一键送入与状态回显。',
+      en:'Fixed MOD Planner returning 0 MODs for Not owned / Not maxed when inventory is unsynced by enabling offline planning mode, added 5 acquisition source filters and per-card drop previews, and bridged MOD Planner cards, ModDetails, and Upgrade Plan directly into Farm Routes.',
+     },
+     {
+      zh:'全站区分并去重 258 条旧版及「瑕（破损）」重名 MOD 变体：全局命名自动标注 `（瑕）` / `（旧版）`，刷取路线、MOD 规划与配卡器默认屏蔽不可获取旧卡且不展示伪造掉落，市场交易按名解析永远优先匹配常规可交易 MOD。',
+      en:'Classified and deduplicated 258 Flawed / Legacy duplicate MOD variants app-wide: added explicit (Flawed) / (Legacy) suffixes globally, filtered unobtainable variants out of Farm Routes, MOD Planner, and Loadout Builder, and hardened market name resolution to always prefer standard tradable MODs.',
+     },
+    ],
+   },
+   {
+    id:'wave3-core-stability',
+    title:{zh:'Ordis AI、市场交易与 Rust 后端稳定性加固',en:'Ordis AI, Market Trading & Rust Backend Hardening'},
+    items:[
+     {
+      zh:'集中修复 Ordis AI 代理/会话/语音/记忆/MCP、市场批量改价与交易归因、紫卡库存与世界事件通知、待办 HUD 与前端主题动效一致性等多项 P0/P1 根因问题，并补齐 503 项全量资源索引与铸造项覆盖。',
+      en:'Resolved P0/P1 root causes across Ordis AI proxy/sessions/voice/memory/MCP, market bulk pricing and trade attribution, riven inventory, world notifications, Todo HUD, and theme motion token compliance, alongside refreshing the 503-resource index.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.23',
   subtitle:{
    zh:'可管理动效主题系统与 11 套现代桌面主题、全站 UI/UX 统一治理、Ordis Gemini 语音引擎与 MOD 详情重构',

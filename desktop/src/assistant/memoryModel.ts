@@ -1268,7 +1268,42 @@ export function consolidateMemoryCandidates(
       ...e,
       topicKey: e.topicKey ?? inferTopicKeyFromContent(e.content, e.category),
     }));
-  const ops: MemoryConsolidationOp[] = [];
+  const ops: (MemoryConsolidationOp | null)[] = [];
+  const pendingAddIndex = new Map<string, number>();
+  const emitOp = (next: MemoryConsolidationOp): number => {
+    if (next.action !== 'NOOP' && next.targetId !== undefined) {
+      const addIdx = pendingAddIndex.get(next.targetId);
+      if (addIdx !== undefined) {
+        const queued = ops[addIdx];
+        if (queued) {
+          if (next.action === 'DELETE') {
+            ops[addIdx] = null;
+            pendingAddIndex.delete(next.targetId);
+            return -1;
+          }
+          if (next.action === 'UPDATE') {
+            ops[addIdx] = {
+              action: 'ADD',
+              category: next.category,
+              content: next.content,
+              ...(next.topicKey ?? queued.topicKey
+                ? { topicKey: next.topicKey ?? queued.topicKey }
+                : {}),
+              importance: next.importance ?? queued.importance,
+              confidence: next.confidence ?? queued.confidence,
+              ...(next.memoryType ?? queued.memoryType
+                ? { memoryType: next.memoryType ?? queued.memoryType }
+                : {}),
+              reason: queued.reason,
+            };
+            return addIdx;
+          }
+        }
+      }
+    }
+    ops.push(next);
+    return ops.length - 1;
+  };
 
   for (const rawCandidate of candidates) {
     const content = normalizeMemoryContent(rawCandidate.content);
@@ -1317,7 +1352,7 @@ export function consolidateMemoryCandidates(
           });
           continue;
         }
-        ops.push({
+        emitOp({
           action: 'DELETE',
           targetId: match.id,
           category: match.category,
@@ -1331,7 +1366,7 @@ export function consolidateMemoryCandidates(
         if (rawCandidate.persistNegationRule && rawCandidate.negationTarget) {
           const existingRule = findExistingReminderRule(working, rawCandidate.negationTarget);
           if (!existingRule) {
-            ops.push({
+            const addIdx = emitOp({
               action: 'ADD',
               category: 'preference',
               content,
@@ -1339,8 +1374,10 @@ export function consolidateMemoryCandidates(
               confidence,
               reason: 'durable_negation_rule',
             });
+            const negId = createMemoryEntryId(nowMs, `neg${ops.length}`);
+            pendingAddIndex.set(negId, addIdx);
             working.push({
-              id: createMemoryEntryId(nowMs, `neg${ops.length}`),
+              id: negId,
               category: 'preference',
               content,
               importance,
@@ -1369,7 +1406,7 @@ export function consolidateMemoryCandidates(
             reason: 'already_identical',
           });
         } else {
-          ops.push({
+          const addIdx = emitOp({
             action: 'ADD',
             category: 'preference',
             content,
@@ -1377,8 +1414,10 @@ export function consolidateMemoryCandidates(
             confidence,
             reason: 'durable_negation_rule',
           });
+          const negId = createMemoryEntryId(nowMs, `neg${ops.length}`);
+          pendingAddIndex.set(negId, addIdx);
           working.push({
-            id: createMemoryEntryId(nowMs, `neg${ops.length}`),
+            id: negId,
             category: 'preference',
             content,
             importance,
@@ -1441,7 +1480,7 @@ export function consolidateMemoryCandidates(
           : normalizeMemoryConfidence(Math.max(confidence, 0.82));
         const nextImportance = Math.max(sameTopic.importance, importance);
 
-        ops.push({
+        emitOp({
           action: 'UPDATE',
           targetId: sameTopic.id,
           category,
@@ -1485,7 +1524,7 @@ export function consolidateMemoryCandidates(
             continue;
           }
           const nextConfidence = normalizeMemoryConfidence(Math.max(confidence, 0.82));
-          ops.push({
+          emitOp({
             action: 'UPDATE',
             targetId: replacedEntry.id,
             category,
@@ -1564,7 +1603,7 @@ export function consolidateMemoryCandidates(
       const nextImportance = Math.max(target.importance, importance);
       const nextTopicKey = topicKey ?? target.topicKey;
 
-      ops.push({
+      emitOp({
         action: 'UPDATE',
         targetId: target.id,
         category: target.category,
@@ -1597,7 +1636,7 @@ export function consolidateMemoryCandidates(
     }
 
     // 5. Novel durable candidate -> ADD
-    ops.push({
+    const addIdx = emitOp({
       action: 'ADD',
       category,
       content,
@@ -1608,8 +1647,10 @@ export function consolidateMemoryCandidates(
       reason: rawCandidate.reason ?? 'novel_durable_fact',
     });
 
+    const tmpId = createMemoryEntryId(nowMs, `tmp${ops.length}`);
+    pendingAddIndex.set(tmpId, addIdx);
     working.push({
-      id: createMemoryEntryId(nowMs, `tmp${ops.length}`),
+      id: tmpId,
       category,
       content,
       importance,
@@ -1625,7 +1666,7 @@ export function consolidateMemoryCandidates(
     });
   }
 
-  return ops;
+  return ops.filter((op): op is MemoryConsolidationOp => op !== null);
 }
 
 /**

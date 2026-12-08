@@ -1143,7 +1143,9 @@ export function resolveBuildLoadout(params: {
       maxRank,
       effectiveDrain: drain.effectiveDrain,
       polarityMatch: drain.match,
-      cardImage: item.mod?.cardImage ?? item.image ?? item.mod?.wikiaThumbnail ?? item.imageUrl,
+      cardImage: isArcane
+        ? item.image ?? item.imageUrl
+        : item.mod?.cardImage ?? item.mod?.wikiaThumbnail ?? item.imageUrl ?? item.image,
       ...(effectPreview ? { effectPreview } : {}),
       status,
       ownedCount,

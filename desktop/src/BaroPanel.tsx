@@ -41,9 +41,21 @@ export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];n
   return()=>{alive=false;};
  },[open,lookup.size]);
 
- const time=(v:VoidTrader['Activation'])=>Number(v?.$date?.$numberLong);
- const trader=traders.filter(t=>time(t.Expiry)>now).sort((a,b)=>time(a.Activation)-time(b.Activation))[0];
+ const time=(v:VoidTrader['Activation'])=>{
+  const raw=v?.$date?.$numberLong;
+  if(raw===undefined||raw===null||String(raw).trim()==='')return NaN;
+  const ms=Number(raw);
+  return Number.isFinite(ms)?ms:NaN;
+ };
+ const trader=traders
+  .filter(t=>{
+   const exp=time(t.Expiry),act=time(t.Activation);
+   return Number.isFinite(exp)&&exp>now&&Number.isFinite(act);
+  })
+  .sort((a,b)=>time(a.Activation)-time(b.Activation))[0];
  const present=!!trader&&time(trader.Activation)<=now;
+ const targetMs=trader?time(present?trader.Expiry:trader.Activation):NaN;
+ const targetIso=Number.isFinite(targetMs)?new Date(targetMs).toISOString():null;
  const manifest=present?trader.Manifest??[]:[];
  const labels:Record<string,string>=useMemo(()=>({
   mods:en?'Mods':'MOD',
@@ -59,7 +71,7 @@ export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];n
     <span className="railVendorCopy">
      <strong>{en?"Baro Ki’Teer":"虚空商人"}{present&&<i aria-label={en?'Present':'已抵达'}/>}</strong>
      <time>
-      {trader?(present?(en?'Leaves in ':'离开时间：'):(en?'Arrives in ':'抵达时间：'))+countdown(new Date(time(present?trader.Expiry:trader.Activation)).toISOString(),now,en):(en?'Unavailable':'暂无排期')}
+      {trader&&targetIso?(present?(en?'Leaves in ':'离开时间：'):(en?'Arrives in ':'抵达时间：'))+countdown(targetIso,now,en):(en?'Unavailable':'暂无排期')}
       {stale?' · '+(en?'Cached':'缓存'):''}
      </time>
     </span>
@@ -69,7 +81,7 @@ export default function BaroPanel({traders,now,en,stale}:{traders:VoidTrader[];n
      {open&&(
       <m.div key="baro-popover" ref={panel} id="baro-inventory" className="baroPopover baroPopoverMotion" role="region" aria-label={en?'Baro inventory':'奸商货物'} style={position} {...popoverMotionProps(motion,'bottom')}>
        <div className="baroLocation">
-        <strong>{trader?(present?(en?"Leaves in ":"距离离开："):(en?"Arrives in ":"距离抵达："))+countdown(new Date(time(present?trader.Expiry:trader.Activation)).toISOString(),now,en):(en?"Unavailable":"暂无排期")}</strong>
+        <strong>{trader&&targetIso?(present?(en?"Leaves in ":"距离离开："):(en?"Arrives in ":"距离抵达："))+countdown(targetIso,now,en):(en?"Unavailable":"暂无排期")}</strong>
         <br/>
         Baro Ki’Teer{trader?.Node?' · '+trader.Node:''}
        </div>

@@ -1,5 +1,6 @@
 import type { PlannerMod } from '../modPlannerModel.ts';
 import { modRankOwnership } from '../modUpgradePlan.ts';
+import { appendModVariantLabel, classifyModVariant } from '../modVariantModel.ts';
 import { searchText } from '../searchText.ts';
 import type { CritTierLabel } from './combatMathModel.ts';
 import {
@@ -105,6 +106,34 @@ export type LoadoutTraySort = 'owned' | 'drain_asc' | 'drain_desc' | 'name' | 'r
 
 export type LoadoutTrayItemStatus = 'available' | 'equipped' | 'conflict' | 'incompatible';
 
+export const LOADOUT_MOD_ARTWORK_FALLBACK = '/reference/ui/mods.png';
+export const LOADOUT_ARCANE_ARTWORK_FALLBACK = '/reference/ui/arcane.png';
+
+export function resolveLoadoutCardImageSources(
+  item: Pick<LoadoutCatalogItem, 'category' | 'image' | 'imageUrl' | 'mod'>,
+): string[] {
+  const isArcane = item.category === 'arcane';
+  const raw = isArcane
+    ? [item.image, item.imageUrl, LOADOUT_ARCANE_ARTWORK_FALLBACK]
+    : [
+        item.mod?.cardImage,
+        item.mod?.wikiaThumbnail,
+        item.imageUrl,
+        item.image,
+        LOADOUT_MOD_ARTWORK_FALLBACK,
+      ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of raw) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export type LoadoutTrayEntry = {
   item: LoadoutCatalogItem;
   displayName: string;
@@ -117,6 +146,7 @@ export type LoadoutTrayEntry = {
   maxRank: number;
   maxDrain: number;
   cardImage?: string;
+  cardImageFallbacks?: readonly string[];
   effectPreview?: string;
   owned: boolean;
   ownedHighestRank: number | null;
@@ -1387,6 +1417,16 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
     if (polarityFilter !== 'all' && polarity !== polarityFilter) continue;
 
     const pMod = plannerById.get(item.id);
+    const modVariant = !isArcane
+      ? classifyModVariant({
+          id: item.id,
+          name: item.name,
+          rarity: pMod?.rarity ?? item.mod?.rarity,
+          hidden: pMod?.hidden,
+        })
+      : 'standard';
+    if (modVariant === 'legacy') continue;
+
     const maxRank = isArcane
       ? Math.max(0, item.arcane?.maximumRank ?? 5)
       : Math.max(0, pMod?.maximumRank ?? item.mod?.fusionLimit ?? 5);
@@ -1397,6 +1437,7 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
     const maxDrain = isArcane ? 0 : Math.abs(Math.round(baseDrain)) + maxRank;
 
     const { owned, ownedHighestRank } = getItemOwnershipInfo(item.id, maxRank, isArcane, inventory);
+    if (modVariant === 'flawed' && !owned) continue;
     if (tab === 'owned' && !owned) continue;
     if (tab === 'missing' && owned) continue;
 
@@ -1422,7 +1463,10 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
       continue;
     }
 
-    const displayName = en ? item.name : item.zh || item.name;
+    const baseDisplay = en ? item.name : item.zh || item.name;
+    const displayName = !isArcane
+      ? appendModVariantLabel(baseDisplay, { id: item.id, name: item.name, rarity: pMod?.rarity ?? item.mod?.rarity }, en)
+      : baseDisplay;
     const secondaryName = en ? item.zh || '' : item.name;
     const rarityTier = classifyModRarityTier({
       name: item.name,
@@ -1439,6 +1483,7 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
         ? 'conflict'
         : 'available';
 
+    const cardImageSources = resolveLoadoutCardImageSources(item);
     entries.push({
       item,
       displayName,
@@ -1450,7 +1495,8 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
       polarity,
       maxRank,
       maxDrain,
-      cardImage: item.mod?.cardImage ?? item.image ?? item.mod?.wikiaThumbnail ?? item.imageUrl,
+      cardImage: cardImageSources[0],
+      cardImageFallbacks: cardImageSources.slice(1),
       ...(effectPreview ? { effectPreview } : {}),
       owned,
       ownedHighestRank,

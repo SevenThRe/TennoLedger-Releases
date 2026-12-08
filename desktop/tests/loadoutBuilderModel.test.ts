@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  LOADOUT_ARCANE_ARTWORK_FALLBACK,
+  LOADOUT_MOD_ARTWORK_FALLBACK,
   buildLoadoutStatsPanelModel,
   classifyModRarityTier,
   clearLoadoutDraftSlots,
@@ -13,6 +15,7 @@ import {
   getAvailableTrayTabs,
   getSlotPolarityChoices,
   isExilusMod,
+  resolveLoadoutCardImageSources,
   swapLoadoutSlotMods,
   swapLoadoutSlotPolarities,
 } from '../src/assistant/loadoutBuilderModel.ts';
@@ -379,4 +382,65 @@ test('filterLoadoutTrayItems and empty-slot helpers support tabs, polarity, conf
 
   const tabs = getAvailableTrayTabs('warframe', { hasRivens: false });
   assert.deepEqual(tabs, ['all', 'aura', 'exilus', 'arcane', 'owned', 'missing']);
+});
+
+test('resolveLoadoutCardImageSources prefers mod.cardImage then wikiaThumbnail and imageUrl ahead of missing local artwork', () => {
+  const umbralSources = resolveLoadoutCardImageSources({
+    category: 'mod',
+    image: '/reference/artwork/missing-umbral.png',
+    imageUrl: 'https://cdn.alecaframe.com/warframeData/img/WarframeUmbraModC.jpg',
+    mod: { wikiaThumbnail: 'https://wiki.warframe.com/images/UmbralIntensifyMod.png' },
+  });
+  assert.deepEqual(umbralSources, [
+    'https://wiki.warframe.com/images/UmbralIntensifyMod.png',
+    'https://cdn.alecaframe.com/warframeData/img/WarframeUmbraModC.jpg',
+    '/reference/artwork/missing-umbral.png',
+    LOADOUT_MOD_ARTWORK_FALLBACK,
+  ]);
+
+  const archonSources = resolveLoadoutCardImageSources({
+    category: 'mod',
+    image: '/reference/mod-cards/archon.webp',
+    imageUrl: 'https://warframe.market/archon.webp',
+    mod: {
+      cardImage: '/reference/mod-cards/archon.webp',
+      wikiaThumbnail: 'https://wiki.warframe.com/images/ArchonVitalityMod.png',
+    },
+  });
+  assert.equal(archonSources[0], '/reference/mod-cards/archon.webp');
+  assert.equal(archonSources[1], 'https://wiki.warframe.com/images/ArchonVitalityMod.png');
+
+  const arcaneSources = resolveLoadoutCardImageSources({
+    category: 'arcane',
+    image: '/reference/artwork/arcane-energize.png',
+    imageUrl: 'https://wiki.warframe.com/images/ArcaneEnergize.png',
+  });
+  assert.deepEqual(arcaneSources, [
+    '/reference/artwork/arcane-energize.png',
+    'https://wiki.warframe.com/images/ArcaneEnergize.png',
+    LOADOUT_ARCANE_ARTWORK_FALLBACK,
+  ]);
+
+  const slots = createBlankSlotsForTemplate('warframe');
+  slots[2].itemId = '/Lotus/Upgrades/Mods/Sets/Umbra/WarframeUmbraModB';
+  slots[2].targetRank = 10;
+  const resolved = resolveBuildLoadout({
+    draft: { title: 'Ash', equipmentId: ASH.id, hasCatalystOrReactor: true, slots },
+    catalog: [
+      ASH,
+      {
+        ...UMBRAL_INTENSIFY,
+        image: '/reference/artwork/missing-umbral.png',
+        imageUrl: 'https://cdn.alecaframe.com/warframeData/img/WarframeUmbraModC.jpg',
+        mod: {
+          ...UMBRAL_INTENSIFY.mod,
+          wikiaThumbnail: 'https://wiki.warframe.com/images/UmbralIntensifyMod.png',
+        },
+      },
+    ],
+  });
+  assert.equal(
+    resolved.slots[2].cardImage,
+    'https://wiki.warframe.com/images/UmbralIntensifyMod.png',
+  );
 });

@@ -934,3 +934,29 @@ test('built-in Sherpa-ONNX offline TTS synthesizes with zero HTTP calls and voic
     assert.equal(sherpaCalls[0].voice, '58');
   });
 });
+
+test('ORDIS-35: probeLocalVoiceService never sends cloud voice DPAPI sentinels to loopback voice services', async () => {
+  const seenHeaders: Array<{ url: string; headers: Record<string, string> }> = [];
+  await withMockBrowserVoiceEnv(async ({ setFetchHandler }) => {
+    setFetchHandler(async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seenHeaders.push({ url, headers: { ...headers } });
+      return new Response('{"ok":true}', { status: 200 });
+    });
+
+    const p1 = await probeLocalVoiceService('http://127.0.0.1:8789', 'ordis_voice', 'en');
+    const p2 = await probeLocalVoiceService('http://127.0.0.1:8080', 'fish_speech', 'en');
+    const p3 = await probeLocalVoiceService('http://127.0.0.1:8790/v1', 'sherpa_onnx', 'en');
+    const p4 = await probeLocalVoiceService('http://127.0.0.1:8000/v1', 'whisper', 'en');
+
+    assert.equal(p1.ok, true);
+    assert.equal(p2.ok, true);
+    assert.equal(p3.ok, true);
+    assert.equal(p4.ok, true);
+    assert.equal(seenHeaders.length, 4);
+    for (const call of seenHeaders) {
+      assert.equal(call.headers.Authorization, undefined, `Unexpected Authorization on ${call.url}`);
+      assert.equal(call.headers['x-goog-api-key'], undefined, `Unexpected Gemini key on ${call.url}`);
+    }
+  });
+});

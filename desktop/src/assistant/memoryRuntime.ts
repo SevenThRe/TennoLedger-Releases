@@ -879,6 +879,7 @@ export async function listOrdisMemories(options: {
 export type UpsertOrdisMemoryOptions = MemoryWriteGuardOptions & {
   accountScope?: string | null;
   id?: string;
+  forceNewId?: boolean;
   category?: OrdisMemoryCategory | string;
   content: string;
   importance?: number;
@@ -939,7 +940,7 @@ async function upsertOrdisMemoryUnlocked(
   }
 
   const existingCoreSlotItem =
-    !options.id && normalizedPrelimCoreKey
+    !options.id && !options.forceNewId && normalizedPrelimCoreKey
       ? existing.find(
           e =>
             !isMemoryEntryExpired(e, nowMs) &&
@@ -1063,7 +1064,9 @@ async function upsertOrdisMemoryUnlocked(
     }
 
     const normalizedEntryCoreKey =
-      isCoreMemoryTopicKey(entry.topicKey) && entry.topicKey ? entry.topicKey.toLowerCase() : null;
+      !options.forceNewId && isCoreMemoryTopicKey(entry.topicKey) && entry.topicKey
+        ? entry.topicKey.toLowerCase()
+        : null;
     const filteredExisting = existing.filter(
       e =>
         e.id !== entry.id &&
@@ -1079,6 +1082,15 @@ async function upsertOrdisMemoryUnlocked(
     const kept = sortMemories([...pinned, ...unpinned]);
     writeLocalMemories(options.accountScope, kept);
     pruneOrphanedMemoryMeta(options.accountScope, kept);
+  }
+
+  if (
+    !existingItem ||
+    existingItem.content !== entry.content ||
+    existingItem.category !== entry.category ||
+    existingItem.topicKey !== entry.topicKey
+  ) {
+    getLocalVectorMap(options.accountScope).delete(entry.id);
   }
 
   if (
@@ -1115,6 +1127,11 @@ async function supersedeOrdisMemoryUnlocked(
   if (isMemoryWriteStale(options.accountScope, options)) {
     return false;
   }
+  const oldId = options.oldId.trim();
+  const newId = options.newId.trim();
+  if (!oldId || !newId || oldId === newId) {
+    return false;
+  }
   const nowMs = options.nowMs ?? Date.now();
   const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
   let updated = false;
@@ -1123,8 +1140,8 @@ async function supersedeOrdisMemoryUnlocked(
     try {
       updated = await invokeFn<boolean>('assistant_memory_supersede', {
         scope: options.accountScope ?? null,
-        oldId: options.oldId,
-        newId: options.newId,
+        oldId,
+        newId,
         nowMs,
       });
       nativeAnswered = true;
@@ -1135,12 +1152,12 @@ async function supersedeOrdisMemoryUnlocked(
 
   if (!nativeAnswered) {
     const existing = readLocalMemories(options.accountScope);
-    const idx = existing.findIndex(e => e.id === options.oldId);
+    const idx = existing.findIndex(e => e.id === oldId);
     if (idx >= 0) {
       existing[idx] = {
         ...existing[idx],
         validUntilMs: nowMs,
-        supersededBy: options.newId,
+        supersededBy: newId,
         updatedAtMs: nowMs,
       };
       writeLocalMemories(options.accountScope, existing);
@@ -1238,14 +1255,19 @@ export async function touchOrdisMemoriesUsed(
   return enqueueMemoryWrite(options.accountScope, () => touchOrdisMemoriesUsedUnlocked(options));
 }
 
-const VALID_MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
-const localVectorsByScope = new Map<string, Map<string, number[]>>();
+type CachedLocalMemoryVector = {
+  modelId: string;
+  vector: number[];
+};
 
-function getLocalVectorMap(accountScope?: string | null): Map<string, number[]> {
+const VALID_MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+const localVectorsByScope = new Map<string, Map<string, CachedLocalMemoryVector>>();
+
+function getLocalVectorMap(accountScope?: string | null): Map<string, CachedLocalMemoryVector> {
   const key = scopeKey('vec', accountScope);
   let map = localVectorsByScope.get(key);
   if (!map) {
-    map = new Map<string, number[]>();
+    map = new Map<string, CachedLocalMemoryVector>();
     localVectorsByScope.set(key, map);
   }
   return map;
@@ -1263,7 +1285,10 @@ export async function storeOrdisMemoryVector(options: {
     return false;
   }
   const normalizedVec = normalizeVector(options.vector);
-  getLocalVectorMap(options.accountScope).set(memoryId, normalizedVec);
+  getLocalVectorMap(options.accountScope).set(memoryId, {
+    modelId,
+    vector: normalizedVec,
+  });
   if (!native) return true;
   try {
     return await invoke<boolean>('assistant_memory_store_vector', {
@@ -1456,12 +1481,25 @@ export async function searchOrdisMemoriesHybrid(options: {
   }).catch(() => readLocalMemories(options.accountScope));
 
   const localVectors = getLocalVectorMap(options.accountScope);
+  let matchedVectors: Map<string, readonly number[]> | undefined;
+  if (localVectors.size > 0) {
+    const expectedModelId = remoteQueryVec && remoteModelId ? remoteModelId : LOCAL_EMBED_MODEL_ID;
+    const filtered = new Map<string, readonly number[]>();
+    for (const [memId, cached] of localVectors.entries()) {
+      if (cached.modelId === expectedModelId) {
+        filtered.set(memId, cached.vector);
+      }
+    }
+    if (filtered.size > 0) {
+      matchedVectors = filtered;
+    }
+  }
   const hits = rankMemoriesHybridLocal(allEntries, query, {
     limit,
     includeExpired,
     nowMs,
     ...(remoteQueryVec ? { queryVector: remoteQueryVec } : {}),
-    ...(localVectors.size > 0 ? { vectorsById: localVectors } : {}),
+    ...(matchedVectors ? { vectorsById: matchedVectors } : {}),
   });
 
   if (touchRecalled && hits.length > 0) {
@@ -1697,6 +1735,7 @@ async function applyRuntimeMemoryOpsUnlocked(
         const saved = await upsertOrdisMemoryUnlocked({
           ...guard,
           accountScope,
+          forceNewId: true,
           category: op.category ?? prev.category,
           content: clean,
           importance: op.importance ?? prev.importance,
@@ -1711,19 +1750,23 @@ async function applyRuntimeMemoryOpsUnlocked(
           adapter,
         }).catch(() => null);
         if (saved) {
-          await supersedeOrdisMemoryUnlocked({
-            ...guard,
-            accountScope,
-            oldId: prev.id,
-            newId: saved.id,
-            nowMs,
-            adapter,
-          }).catch(() => false);
-          existingById.delete(prev.id);
+          if (saved.id !== prev.id) {
+            await supersedeOrdisMemoryUnlocked({
+              ...guard,
+              accountScope,
+              oldId: prev.id,
+              newId: saved.id,
+              nowMs,
+              adapter,
+            }).catch(() => false);
+            existingById.delete(prev.id);
+            supersededCount += 1;
+          } else {
+            updatedCount += 1;
+          }
           existingById.set(saved.id, saved);
           applied.push(op);
           touchedIds.push(saved.id);
-          supersededCount += 1;
           if (!isMemoryWriteStale(accountScope, guard)) {
             void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
           }

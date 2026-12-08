@@ -1,4 +1,5 @@
 import {officialItemName} from './officialItemNames.ts';
+import {isLegacyOrFlawedMod} from './modVariantModel.ts';
 type Row=Record<string,any>;
 export function marketDisplayName(item:Row,local:Row|undefined,language='zh-CN'):string{
  const english=item.i18n?.en?.name||item.name||item.slug||'未知物品';
@@ -16,7 +17,16 @@ export function marketDisplayName(item:Row,local:Row|undefined,language='zh-CN')
 export const marketSlug=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
 export function marketCatalogResolver(catalog:Row[],marketSlugs:Record<string,string>={}){
  const byId=new Map<string,Row>(),byName=new Map<string,Row>();
- for(const item of catalog){if(!byId.has(item.id))byId.set(item.id,item);byName.set(marketSlug(item.name),item);}
+ for(const item of catalog){
+  if(!byId.has(item.id))byId.set(item.id,item);
+  const slug=marketSlug(item.name);
+  const legacy=item.category==='mod'&&isLegacyOrFlawedMod({id:String(item.id??''),name:item.name});
+  const existing=byName.get(slug);
+  const existingLegacy=existing?.category==='mod'&&isLegacyOrFlawedMod({id:String(existing.id??''),name:existing.name});
+  if(!existing||(existingLegacy&&!legacy)||(!existingLegacy&&!legacy)){
+   byName.set(slug,item);
+  }
+ }
  const mapped=new Map(Object.entries(marketSlugs).map(([id,slug])=>[slug,byId.get(id)]));
  return (item:Row)=>byId.get(item.gameRef)??mapped.get(item.slug)??byName.get(item.slug)
   ??byName.get(marketSlug(item.i18n?.en?.name??item.name??item.slug??''))??byName.get(String(item.slug).replace(/_set$/,''));

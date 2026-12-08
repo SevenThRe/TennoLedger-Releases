@@ -15,7 +15,7 @@ import {useEscapeHandler} from './escapeStack';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {type Point,type Trade,type Exchange} from './api';
 import TradeHistory from './TradeHistory';
-import {activityDays,activitySummary,balanceFields,calendarMonths,calendarPeriods,dateKey,dateRange,inDateRange,presetRange,statsSeries,validAmount,dayMs,type ActivityDay,type CalendarGroup,type DateRange,type StatsField} from './statsModel';
+import {activityDays,activitySummary,balanceFields,calendarMonths,calendarPeriods,dateKey,dateRange,inDateRange,presetRange,statsChangeTotal,statsSeries,validAmount,dayMs,type ActivityDay,type CalendarGroup,type DateRange,type StatsField} from './statsModel';
 import './assetHistory.css';
 import './statsDashboard.css';
 
@@ -43,7 +43,7 @@ export default function StatsDashboard({points,trades,exchanges=[]}:{points:read
  const label=(key:StatsField)=>labels[key][en?1:0];
  const balance=balanceFields.includes(field as typeof balanceFields[number]);
  const series=useMemo(()=>range?statsSeries(points,days,field,range,mode):[],[points,days,field,range,mode]);
- const amount=field==='played'?summary?.days??0:field==='relicOpened'?summary?.relics.value??null:field==='trades'?summary?.trades.value??null:mode==='balance'?series.at(-1)?.[1]??null:series.length&&series.every(([,n])=>n!==null)?series.reduce((sum,[,n])=>sum+(n??0),0):null;
+ const amount=field==='played'?summary?.days??0:field==='relicOpened'?summary?.relics.value??null:field==='trades'?summary?.trades.value??null:mode==='balance'?series.at(-1)?.[1]??null:statsChangeTotal(series);
  const partial=field==='relicOpened'?summary?.relics.partial:field==='trades'?summary?.trades.partial:false;
  const metricValue=(key:StatsField)=>key==='played'?format(summary?.days??0):key==='relicOpened'?`${summary?.relics.partial&&summary.relics.value!==null?'≥ ':''}${format(summary?.relics.value??null)}`:`${summary?.trades.partial&&summary.trades.value!==null?'≥ ':''}${format(summary?.trades.value??null)}`;
  function selectMetric(key:StatsField){metricChosen.current=true;setField(key);setDetails(null);}

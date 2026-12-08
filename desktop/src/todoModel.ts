@@ -619,6 +619,13 @@ export function toggleTodoComplete(
   };
 }
 
+function isResetKeyCompatible(policy: TodoResetPolicy, key: string | undefined): boolean {
+  if (!key) return false;
+  if (policy === 'daily') return /^\d{4}-\d{2}-\d{2}$/.test(key);
+  if (policy === 'weekly') return /^\d{4}-W\d{2}$/.test(key);
+  return false;
+}
+
 export function applyTodoScheduledResets(
   todos: readonly TodoItem[],
   nowMs = Date.now(),
@@ -632,8 +639,11 @@ export function applyTodoScheduledResets(
     const currentKey = todoResetKeyForPolicy(todo.resetPolicy, safeNowMs);
     if (!currentKey) return todo;
 
+    const compatibleLastKey = isResetKeyCompatible(todo.resetPolicy, todo.lastResetKey)
+      ? todo.lastResetKey
+      : undefined;
     const priorKey =
-      todo.lastResetKey ??
+      compatibleLastKey ??
       todoResetKeyForPolicy(
         todo.resetPolicy,
         Number.isFinite(Date.parse(todo.updatedAt))
@@ -680,7 +690,8 @@ function buildCountdownPair(
   expiry: string | null | undefined,
   nowMs: number,
 ): { expiresAt: string | null; countdownZh: string | null; countdownEn: string | null } {
-  if (!expiry || !Number.isFinite(Date.parse(expiry))) {
+  const expiryMs = expiry ? Date.parse(expiry) : NaN;
+  if (!expiry || !Number.isFinite(expiryMs) || expiryMs <= nowMs) {
     return { expiresAt: null, countdownZh: null, countdownEn: null };
   }
   return {
@@ -733,6 +744,8 @@ function findMatchingCycle(
   });
 
   if (!match) return null;
+  const expiryMs = Date.parse(match.expiry);
+  if (!Number.isFinite(expiryMs) || expiryMs <= nowMs) return null;
   return {
     state: match.state,
     nextState: match.nextState,

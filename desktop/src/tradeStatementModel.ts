@@ -9,11 +9,11 @@ export function tradeType(trade:Trade,catalog:ReadonlyMap<string,StatementCatalo
  if(trade.itemId.startsWith('/AF_Special/Riven'))return 'riven';
  if(statementTypes.includes(trade.category as StatementType)&&trade.category!=='other')return trade.category as StatementType;
  if(name.endsWith(' Set'))return 'set';
- if(name.includes('Prime'))return 'prime';
- if(name.includes('Riven')||item?.category==='riven')return 'riven';
- if(name.includes('Arcane')||item?.category==='arcane')return 'arcane';
- if(name.includes('Relic')||item?.category==='relic')return 'relic';
+ if(item?.category==='riven'||name.includes('Riven'))return 'riven';
+ if(item?.category==='arcane'||name.includes('Arcane'))return 'arcane';
+ if(item?.category==='relic'||name.includes('Relic'))return 'relic';
  if(item?.category==='mod')return 'mod';
+ if(/\bPrime\b/.test(name)||(item?.category==='component'&&/Prime/i.test(trade.itemId)))return 'prime';
  return 'other';
 }
 export function tradeStatement(trades:readonly Trade[],catalog:ReadonlyMap<string,StatementCatalogItem>,order:StatementOrder,exchanges:readonly Exchange[]=[]){

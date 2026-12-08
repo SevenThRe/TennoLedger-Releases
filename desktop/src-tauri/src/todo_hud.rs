@@ -666,32 +666,12 @@ pub fn shutdown() {
 const WM_TODO_HOTKEY_RELOAD: u32 = 0x8002; // WM_APP + 2
 
 #[cfg(windows)]
-fn register_hotkey_on_thread(
-    hotkey_id: i32,
-    spec: Option<&ParsedHotkey>,
-    currently_registered: &mut bool,
-) -> HotkeyStatus {
+fn hotkey_modifiers(
+    parsed: &ParsedHotkey,
+) -> ::windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-        MOD_SHIFT,
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
     };
-
-    if *currently_registered {
-        unsafe {
-            let _ = UnregisterHotKey(None, hotkey_id);
-        }
-        *currently_registered = false;
-    }
-
-    let Some(parsed) = spec else {
-        return HotkeyStatus {
-            shortcut: "off".into(),
-            registered: false,
-            conflict: false,
-            error: None,
-        };
-    };
-
     let mut modifiers = MOD_NOREPEAT;
     if parsed.alt {
         modifiers |= MOD_ALT;
@@ -702,42 +682,134 @@ fn register_hotkey_on_thread(
     if parsed.shift {
         modifiers |= MOD_SHIFT;
     }
-    let modifiers: HOT_KEY_MODIFIERS = modifiers;
+    modifiers
+}
 
-    match unsafe { RegisterHotKey(None, hotkey_id, modifiers, parsed.vk) } {
-        Ok(()) => {
-            *currently_registered = true;
-            HotkeyStatus {
+#[cfg(windows)]
+struct HotkeyBinding {
+    primary_id: i32,
+    secondary_id: i32,
+    active_id: Option<i32>,
+    active_spec: Option<ParsedHotkey>,
+}
+
+#[cfg(windows)]
+impl HotkeyBinding {
+    fn new(primary_id: i32, secondary_id: i32) -> Self {
+        Self {
+            primary_id,
+            secondary_id,
+            active_id: None,
+            active_spec: None,
+        }
+    }
+
+    fn is_registered(&self) -> bool {
+        self.active_id.is_some()
+    }
+
+    fn matches_hotkey_id(&self, id: i32) -> bool {
+        self.active_id == Some(id)
+    }
+
+    fn unregister(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        if let Some(id) = self.active_id.take() {
+            unsafe {
+                let _ = UnregisterHotKey(None, id);
+            }
+        }
+        self.active_spec = None;
+    }
+
+    fn apply(&mut self, spec: Option<&ParsedHotkey>) -> HotkeyStatus {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+
+        let Some(parsed) = spec else {
+            self.unregister();
+            return HotkeyStatus {
+                shortcut: "off".into(),
+                registered: false,
+                conflict: false,
+                error: None,
+            };
+        };
+
+        if self.active_id.is_some() && self.active_spec.as_ref() == Some(parsed) {
+            return HotkeyStatus {
                 shortcut: parsed.normalized.clone(),
                 registered: true,
                 conflict: false,
                 error: None,
-            }
+            };
         }
-        Err(err) => HotkeyStatus {
-            shortcut: parsed.normalized.clone(),
-            registered: false,
-            conflict: true,
-            error: Some(crate::i18n_error::with_params(
-                "TODO_HOTKEY_CONFLICT",
-                serde_json::json!({
-                    "shortcut": parsed.normalized,
-                    "detail": err.to_string(),
-                }),
-            )),
-        },
+
+        let next_id = if self.active_id == Some(self.primary_id) {
+            self.secondary_id
+        } else {
+            self.primary_id
+        };
+        let modifiers = hotkey_modifiers(parsed);
+
+        match unsafe { RegisterHotKey(None, next_id, modifiers, parsed.vk) } {
+            Ok(()) => {
+                if let Some(old_id) = self.active_id.replace(next_id) {
+                    unsafe {
+                        let _ = UnregisterHotKey(None, old_id);
+                    }
+                }
+                self.active_spec = Some(parsed.clone());
+                HotkeyStatus {
+                    shortcut: parsed.normalized.clone(),
+                    registered: true,
+                    conflict: false,
+                    error: None,
+                }
+            }
+            Err(err) => HotkeyStatus {
+                shortcut: parsed.normalized.clone(),
+                registered: false,
+                conflict: true,
+                error: Some(crate::i18n_error::with_params(
+                    "TODO_HOTKEY_CONFLICT",
+                    serde_json::json!({
+                        "shortcut": parsed.normalized,
+                        "detail": err.to_string(),
+                    }),
+                )),
+            },
+        }
     }
+}
+
+#[cfg(windows)]
+fn apply_hotkey_reload(
+    binding: &mut HotkeyBinding,
+    rt: &mut HotkeyRuntime,
+    next_spec: Option<ParsedHotkey>,
+) -> (HotkeyStatus, bool) {
+    let next_status = binding.apply(next_spec.as_ref());
+    if next_status.conflict {
+        if !binding.is_registered() {
+            rt.status = next_status.clone();
+            return (next_status, true);
+        }
+        return (next_status, false);
+    }
+    rt.desired = next_spec;
+    rt.status = next_status.clone();
+    (next_status, true)
 }
 
 #[cfg(windows)]
 fn run_windows_hotkey_loop(app: tauri::AppHandle) {
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
     };
 
-    const HOTKEY_ID: i32 = 0x544C; // "TL"
+    const HOTKEY_ID_PRIMARY: i32 = 0x544C; // "TL"
+    const HOTKEY_ID_SECONDARY: i32 = 0x544D;
 
     // Materialize the Win32 thread message queue before publishing our thread ID
     // so an early shutdown() PostThreadMessageW(WM_QUIT) cannot be dropped.
@@ -753,13 +825,12 @@ fn run_windows_hotkey_loop(app: tauri::AppHandle) {
         return;
     }
 
-    let mut currently_registered = false;
+    let mut binding = HotkeyBinding::new(HOTKEY_ID_PRIMARY, HOTKEY_ID_SECONDARY);
     let initial_spec = {
         let rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
         rt.desired.clone()
     };
-    let initial_status =
-        register_hotkey_on_thread(HOTKEY_ID, initial_spec.as_ref(), &mut currently_registered);
+    let initial_status = binding.apply(initial_spec.as_ref());
     {
         let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
         rt.status = initial_status.clone();
@@ -772,7 +843,7 @@ fn run_windows_hotkey_loop(app: tauri::AppHandle) {
             if status.0 <= 0 {
                 break;
             }
-            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
+            if msg.message == WM_HOTKEY && binding.matches_hotkey_id(msg.wParam.0 as i32) {
                 let focus = !crate::world_notify::notification_game_foreground();
                 let _ = toggle_hud(&app, focus);
             } else if msg.message == WM_TODO_HOTKEY_RELOAD {
@@ -781,28 +852,20 @@ fn run_windows_hotkey_loop(app: tauri::AppHandle) {
                     rt.pending_reload.take()
                 };
                 if let Some((next_spec, reply)) = pending {
-                    let next_status = register_hotkey_on_thread(
-                        HOTKEY_ID,
-                        next_spec.as_ref(),
-                        &mut currently_registered,
-                    );
-                    {
+                    let (next_status, should_emit) = {
                         let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
-                        rt.desired = next_spec;
-                        rt.status = next_status.clone();
+                        apply_hotkey_reload(&mut binding, &mut rt, next_spec)
+                    };
+                    if should_emit {
+                        let _ = app.emit("todo-hud-hotkey-status", &next_status);
                     }
-                    let _ = app.emit("todo-hud-hotkey-status", &next_status);
                     let _ = reply.send(next_status);
                 }
             }
         }
     }
 
-    if currently_registered {
-        unsafe {
-            let _ = UnregisterHotKey(None, HOTKEY_ID);
-        }
-    }
+    binding.unregister();
     HOTKEY_THREAD_ID.store(0, Ordering::SeqCst);
 }
 
@@ -939,5 +1002,69 @@ mod tests {
         assert!(parse_hotkey_spec("T").is_err(), "plain letter without modifier must fail");
         assert!(parse_hotkey_spec("Alt+Ctrl").is_err(), "missing key must fail");
         assert!(parse_hotkey_spec("Alt+T+Y").is_err(), "multiple keys must fail");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conflicting_hotkey_rebind_preserves_previously_registered_hotkey() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+
+        struct HotkeyGuard(Vec<i32>);
+        impl Drop for HotkeyGuard {
+            fn drop(&mut self) {
+                for &id in &self.0 {
+                    unsafe {
+                        let _ = UnregisterHotKey(None, id);
+                    }
+                }
+            }
+        }
+
+        const OCCUPIED_ID: i32 = 0x5499;
+        const PRIMARY_ID: i32 = 0x5497;
+        const SECONDARY_ID: i32 = 0x5498;
+        const PROBE_ID: i32 = 0x549A;
+        let _guard = HotkeyGuard(vec![OCCUPIED_ID, PRIMARY_ID, SECONDARY_ID, PROBE_ID]);
+
+        let occupied = parse_hotkey_spec("Ctrl+Alt+Shift+F11").unwrap().unwrap();
+        let working = parse_hotkey_spec("Ctrl+Alt+Shift+F12").unwrap().unwrap();
+
+        unsafe {
+            RegisterHotKey(None, OCCUPIED_ID, hotkey_modifiers(&occupied), occupied.vk)
+        }
+        .unwrap();
+
+        let mut binding = HotkeyBinding::new(PRIMARY_ID, SECONDARY_ID);
+        let mut rt = HotkeyRuntime::default();
+
+        let (first, emitted_first) = apply_hotkey_reload(&mut binding, &mut rt, Some(working.clone()));
+        assert!(first.registered && !first.conflict && emitted_first);
+        assert!(binding.is_registered());
+        assert_eq!(rt.desired.as_ref(), Some(&working));
+
+        let (second, emitted_second) =
+            apply_hotkey_reload(&mut binding, &mut rt, Some(occupied.clone()));
+        assert!(second.conflict && !second.registered && !emitted_second);
+        assert!(binding.is_registered());
+        assert_eq!(binding.active_spec.as_ref(), Some(&working));
+        assert_eq!(rt.desired.as_ref(), Some(&working));
+        assert_eq!(rt.status.shortcut, working.normalized);
+        assert!(rt.status.registered);
+
+        // Verify the OS still holds the previous working hotkey registered.
+        assert!(unsafe {
+            RegisterHotKey(None, PROBE_ID, hotkey_modifiers(&working), working.vk)
+        }
+        .is_err());
+
+        // Rebinding to the already-active shortcut remains a no-op success.
+        let (same, emitted_same) = apply_hotkey_reload(&mut binding, &mut rt, Some(working.clone()));
+        assert!(same.registered && !same.conflict && emitted_same);
+
+        // Turning the hotkey off unregisters cleanly.
+        let (off, emitted_off) = apply_hotkey_reload(&mut binding, &mut rt, None);
+        assert!(!off.registered && !off.conflict && emitted_off);
+        assert!(!binding.is_registered());
+        assert!(rt.desired.is_none());
     }
 }

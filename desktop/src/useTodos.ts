@@ -9,6 +9,7 @@ import {
   sanitizeTodoTrigger,
   sortTodosForHud,
   stepTodoProgress,
+  todoResetKeyForPolicy,
   toggleTodoComplete,
   type CreateTodoInput,
   type EvaluatedTodo,
@@ -199,7 +200,8 @@ export function useTodos(rawScope?: string | null): UseTodosResult {
 
   const updateTodo = useCallback(
     (id: string, patch: TodoUpdatePatch) => {
-      const nowIso = new Date().toISOString();
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
       mutate(prev =>
         prev.map(item => {
           if (item.id !== id) return item;
@@ -222,6 +224,11 @@ export function useTodos(rawScope?: string | null): UseTodosResult {
             patch.notes !== undefined ? (patch.notes.trim().slice(0, 400) || undefined) : item.notes;
           const nextTrigger =
             patch.trigger !== undefined ? sanitizeTodoTrigger(patch.trigger) : item.trigger;
+          const nextResetPolicy = patch.resetPolicy ?? item.resetPolicy;
+          const nextLastResetKey =
+            patch.resetPolicy !== undefined && patch.resetPolicy !== item.resetPolicy
+              ? todoResetKeyForPolicy(nextResetPolicy, now)
+              : item.lastResetKey;
 
           return {
             ...item,
@@ -231,7 +238,8 @@ export function useTodos(rawScope?: string | null): UseTodosResult {
             target: nextTarget,
             current: nextCurrent,
             completed: nextCompleted,
-            resetPolicy: patch.resetPolicy ?? item.resetPolicy,
+            resetPolicy: nextResetPolicy,
+            lastResetKey: nextLastResetKey,
             notifyEnabled: patch.notifyEnabled ?? item.notifyEnabled,
             linkedItemId: patch.linkedItemId ?? item.linkedItemId,
             trigger: nextTrigger,

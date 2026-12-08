@@ -449,7 +449,7 @@
   border-radius: 2px;
   border: 1px solid rgba(186, 224, 240, 0.18);
   background: rgba(5, 13, 20, 0.72);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 11px;
   letter-spacing: 0.06em;
   color: rgba(196, 222, 236, 0.82);
@@ -505,7 +505,7 @@
   border-radius: 2px;
   border: 1px solid rgba(198, 228, 242, 0.32);
   background: rgba(7, 17, 25, 0.78);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   color: #e6f3f9;
   font-size: 11px;
   font-weight: 600;
@@ -564,7 +564,7 @@
   border-radius: 2px;
   border: 1px solid rgba(198, 228, 242, 0.28);
   background: rgba(7, 17, 25, 0.78);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   color: #d4e8f4;
   flex: none;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -604,7 +604,7 @@
   border-radius: 2px;
   border: 1px solid rgba(198, 228, 242, 0.3);
   background: rgba(8, 19, 28, 0.82);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(var(--motion-blur-sm, 6px));
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -613,7 +613,7 @@
 
 .scSquadTile:hover {
   border-color: #ffffff;
-  transform: translateY(-1px);
+  transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .scSquadTile.is-focused {
@@ -675,7 +675,7 @@
   border-radius: 2px;
   border: 1px solid rgba(190, 224, 240, 0.22);
   background: rgba(6, 15, 22, 0.78);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 12px;
   letter-spacing: 0.14em;
 }
@@ -696,7 +696,7 @@
   border-radius: 2px;
   border: 1px solid rgba(190, 224, 240, 0.24);
   background: rgba(6, 15, 22, 0.8);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   gap: 2px;
 }
 
@@ -732,7 +732,7 @@
   border-radius: 2px;
   border: 1px solid rgba(190, 224, 240, 0.24);
   background: rgba(6, 15, 22, 0.8);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
   color: rgba(210, 232, 244, 0.86);
   font-size: 11px;
   font-weight: 500;
@@ -777,7 +777,7 @@
   border: 1px solid rgba(190, 226, 244, 0.34);
   border-left: 3px solid #8be0ff;
   background: rgba(6, 16, 24, 0.92);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(var(--motion-blur-md, 12px));
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
   pointer-events: none;
   display: flex;
@@ -1096,7 +1096,7 @@
   border-radius: 3px;
   border: 1px solid rgba(190, 224, 240, 0.24);
   background: rgba(7, 17, 25, 0.93);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--motion-blur-lg, 14px));
   box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
   overflow: hidden;
 }
@@ -1113,7 +1113,7 @@
   border-radius: 3px;
   border: 1px solid rgba(190, 224, 240, 0.24);
   background: rgba(7, 17, 25, 0.92);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(var(--motion-blur-lg, 14px));
   box-shadow: -10px 12px 34px rgba(0, 0, 0, 0.58);
   overflow: hidden;
 }

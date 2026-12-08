@@ -1432,7 +1432,8 @@ fn parse_trade(
     if partner.is_empty()
         || partner.chars().count() > 64
         || !receive
-        || tx.is_empty() && rx.is_empty()
+        || tx.is_empty()
+        || rx.is_empty()
     {
         complete = false;
     }
@@ -1598,14 +1599,49 @@ fn record(
                     item_id: p.item_id.unwrap_or_default(),
                     quantity: p.quantity,
                 };
+                let sent_items: Vec<ExchangeItem> = finished.sent.into_iter().map(part).collect();
+                let received_items: Vec<ExchangeItem> =
+                    finished.received.into_iter().map(part).collect();
+                let is_currency = |id: &str| {
+                    id == "/AF_Special/Platinum" || id.starts_with("/AF_Special/Credits")
+                };
+                let reference_item = match finished.kind.as_str() {
+                    "sale" => {
+                        let non_currency_sent: Vec<_> =
+                            sent_items.iter().filter(|i| !is_currency(&i.item_id)).collect();
+                        let non_currency_rx = received_items
+                            .iter()
+                            .filter(|i| !is_currency(&i.item_id))
+                            .count();
+                        if non_currency_sent.len() == 1 && non_currency_rx == 0 {
+                            Some(non_currency_sent[0].clone())
+                        } else {
+                            None
+                        }
+                    }
+                    "purchase" => {
+                        let non_currency_rx: Vec<_> = received_items
+                            .iter()
+                            .filter(|i| !is_currency(&i.item_id))
+                            .collect();
+                        let non_currency_sent =
+                            sent_items.iter().filter(|i| !is_currency(&i.item_id)).count();
+                        if non_currency_rx.len() == 1 && non_currency_sent == 0 {
+                            Some(non_currency_rx[0].clone())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 let exchange = Exchange {
                     id: finished.id,
                     ts: finished.captured_at,
                     partner: finished.partner,
                     kind: finished.kind,
-                    sent: finished.sent.into_iter().map(part).collect(),
-                    received: finished.received.into_iter().map(part).collect(),
-                    reference_item: None,
+                    sent: sent_items,
+                    received: received_items,
+                    reference_item,
                 };
                 let matches: Vec<_> = data
                     .trades
@@ -3681,5 +3717,63 @@ mod tests {
             .unwrap();
         assert_eq!(trade_rows, 0);
         assert_eq!(point_rows, 1);
+    }
+
+    #[test]
+    fn one_sided_trade_does_not_roll_back_record_and_vanish() {
+        let catalog = crate::collection::catalog().unwrap();
+        let recv_only_lines = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering".into(),
+            "and will receive from Clanmate the following:".into(),
+            "Platinum x 10, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let recv_only = parse_trade(
+            "one-sided-rx".into(),
+            "legacy-unassigned".into(),
+            &recv_only_lines,
+            &catalog,
+            "2026-11-01T10:00:00Z".into(),
+        );
+        assert!(!recv_only.complete);
+        assert!(recv_only.sent.is_empty());
+        assert_eq!(recv_only.received.len(), 1);
+
+        let send_only_lines = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering".into(),
+            "Platinum x 10".into(),
+            "and will receive from Clanmate the following:, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let send_only = parse_trade(
+            "one-sided-tx".into(),
+            "legacy-unassigned".into(),
+            &send_only_lines,
+            &catalog,
+            "2026-11-01T10:05:00Z".into(),
+        );
+        assert!(!send_only.complete);
+        assert_eq!(send_only.sent.len(), 1);
+        assert!(send_only.received.is_empty());
+
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        for finished in [&recv_only, &send_only] {
+            let recorded = record(
+                &store,
+                "legacy-unassigned",
+                &finished.id,
+                "trade",
+                &serde_json::to_value(finished).unwrap(),
+                &finished.captured_at,
+            );
+            assert_eq!(recorded, Ok(true));
+        }
+
+        let confirmed_rows: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM confirmed_game_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(confirmed_rows, 2);
+        let data = store.load().unwrap();
+        assert_eq!(data.general_data_points.len(), 2);
+        assert!(data.exchanges.is_empty());
     }
 }

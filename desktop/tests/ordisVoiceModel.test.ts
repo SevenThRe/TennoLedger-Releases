@@ -898,3 +898,113 @@ test('Gemini 3.8 TTS and Gemini 3.5 Transcribe specs, key reuse, and response ex
     'Check Axi relics',
   );
 });
+
+test('ORDIS-35: local and loopback voice providers never attach cloud voice_tts or voice_stt DPAPI sentinels', () => {
+  const base = defaultOrdisVoicePrefs();
+
+  const fishReq = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'fish_speech_local',
+      ttsBaseUrl: 'http://127.0.0.1:8080',
+    },
+    'Local fish speech test',
+    true,
+  );
+  assert.equal(fishReq.ok, true);
+  if (fishReq.ok) {
+    assert.equal(fishReq.headers.Authorization, undefined);
+  }
+
+  const sherpaReq = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'sherpa_onnx_local',
+      ttsBaseUrl: 'http://127.0.0.1:8790/v1',
+    },
+    'Local sherpa HTTP test',
+    true,
+  );
+  assert.equal(sherpaReq.ok, true);
+  if (sherpaReq.ok) {
+    assert.equal(sherpaReq.headers.Authorization, undefined);
+  }
+
+  const ordisNoTokenReq = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'ordis_voice_local',
+      ttsBaseUrl: 'http://127.0.0.1:8789',
+    },
+    'Local Ordis sidecar test',
+    true,
+  );
+  assert.equal(ordisNoTokenReq.ok, true);
+  if (ordisNoTokenReq.ok) {
+    assert.equal(ordisNoTokenReq.headers.Authorization, undefined);
+  }
+
+  const ordisWithTokenReq = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'ordis_voice_local',
+      ttsBaseUrl: 'http://127.0.0.1:8789',
+    },
+    'Local Ordis sidecar with token',
+    true,
+    { bearerToken: 'sidecar-ephemeral-token' },
+  );
+  assert.equal(ordisWithTokenReq.ok, true);
+  if (ordisWithTokenReq.ok) {
+    assert.equal(ordisWithTokenReq.headers.Authorization, 'Bearer sidecar-ephemeral-token');
+  }
+
+  const loopbackOpenAiReq = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'openai_tts',
+      ttsBaseUrl: 'http://127.0.0.1:8880/v1',
+    },
+    'Loopback OpenAI-compatible TTS',
+    true,
+  );
+  assert.equal(loopbackOpenAiReq.ok, true);
+  if (loopbackOpenAiReq.ok) {
+    assert.equal(loopbackOpenAiReq.headers.Authorization, undefined);
+  }
+
+  const loopbackGeminiTts = buildTtsRequestSpec(
+    {
+      ...base,
+      ttsEnabled: true,
+      ttsProvider: 'gemini_tts',
+      ttsBaseUrl: 'http://127.0.0.1:9000',
+    },
+    'Loopback Gemini proxy',
+    true,
+    { keyProfileId: ORDIS_VOICE_TTS_KEY_PROFILE },
+  );
+  assert.equal(loopbackGeminiTts.ok, true);
+  if (loopbackGeminiTts.ok) {
+    assert.equal(loopbackGeminiTts.headers['x-goog-api-key'], undefined);
+  }
+
+  const loopbackGeminiStt = buildGeminiTranscribeRequestSpec(
+    {
+      ...base,
+      sttProvider: 'gemini_transcribe',
+      sttBaseUrl: 'http://127.0.0.1:9000',
+    },
+    'UklGRg==',
+    { keyProfileId: ORDIS_VOICE_STT_KEY_PROFILE },
+  );
+  assert.equal(loopbackGeminiStt.ok, true);
+  if (loopbackGeminiStt.ok) {
+    assert.equal(loopbackGeminiStt.headers['x-goog-api-key'], undefined);
+  }
+});

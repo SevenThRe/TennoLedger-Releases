@@ -1,6 +1,7 @@
 import type {BountyPreferences,BountySyndicate} from './bountyModel.ts';
 import {defaultBountyPreferences} from './bountyModel.ts';
 import type {FissureMode} from './fissureModes.ts';
+import {itemName} from './itemNames.ts';
 export type {BountyPreferences,BountySyndicate};
 export type WorldEvent={id:string;kind:string;nodeId:string;node:string;planet:string;missionType:string;faction:string;tier?:string|null;steelPath:boolean;voidStorm?:boolean;activation:string;expiry:string;rewards:string[];rating?:string|null;predicted:boolean};
 export type Cycle={id:string;name:string;state:string;nextState:string;expiry:string};
@@ -18,8 +19,8 @@ export function rewardDisplayName(reward:Pick<WorldReward,'id'|'name'|'category'
  if(reward.id==='@credits')return en?'Credits':'现金';
  const leaf=reward.id.split('/').at(-1)??'',special:Record<string,[string,string]>={OrokinCatalyst:['奥罗金催化剂','Orokin Catalyst'],OrokinReactor:['奥罗金反应堆','Orokin Reactor'],UtilityUnlocker:['特殊功能槽连接器','Exilus Adapter'],WeaponUtilityUnlocker:['武器特殊功能槽连接器','Exilus Weapon Adapter']};
  const base=leaf.replace(/Blueprint$/,'');if(['catalyst','reactor','exilus'].includes(reward.category)&&special[base])return special[base][en?1:0]+(leaf.endsWith('Blueprint')?(en?' Blueprint':'蓝图'):'');
- const name=item?(en?item.name:item.zh||item.name):reward.name;
- if(parents.length&&(reward.category==='weapon'||item?.category==='component')){const parent=[...new Set(parents.map(p=>en?p.name:p.zh||p.name))].slice(0,3).filter(p=>!name.toLowerCase().includes(p.toLowerCase()));if(parent.length)return parent.join(' / ')+' '+name;}
+ const name=item?itemName({...item,id:reward.id},en):itemName({id:reward.id,name:reward.name},en);
+ if(parents.length&&(reward.category==='weapon'||item?.category==='component')){const parent=[...new Set(parents.map(p=>itemName(p,en)))].slice(0,3).filter(p=>!name.toLowerCase().includes(p.toLowerCase()));if(parent.length)return parent.join(' / ')+' '+name;}
  return name;
 }
 export type Subscriptions={fissureEnabled:boolean;fissureAll?:boolean;fissureRules:FissureRule[];alertEnabled:boolean;alertRewards:string[];arbitrationEnabled:boolean;arbitrationTiers:string[];arbitrationNodes:string[];arbitrationPreferences?:import('./arbitrationModel').ArbitrationPreferences|null;cycleStates:string[];timerLeadMinutes?:number;rewardPreferences?:RewardPreferences;bountyPreferences?:BountyPreferences;delivery?:DeliverySettings};

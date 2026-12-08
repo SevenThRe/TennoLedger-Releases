@@ -646,3 +646,49 @@ test('reorderTodos, stepTodoProgress, toggleTodoComplete, sortTodosForHud, and p
   assert.deepEqual(parseTodoList({ notAnArray: true }), []);
   assert.ok(TODO_QUICK_PRESETS.length >= 4);
 });
+
+test('expired cached non-Duviri cycles stay waiting without notices and policy-mismatched reset keys preserve progress', () => {
+  const expiredWorld = makeWorld({
+    cycles: [
+      {
+        id: 'cetus',
+        name: 'Plains of Eidolon',
+        state: 'night',
+        nextState: 'day',
+        expiry: new Date(NOW_MS - 30 * 60_000).toISOString(),
+      },
+    ],
+  });
+  const nightTodo = createTodoItem(
+    {
+      id: 'expired-cetus',
+      title: '三傻',
+      notifyEnabled: true,
+      trigger: { kind: 'cycle', cycleId: 'cetus', targetState: 'night' },
+    },
+    0,
+    NOW_ISO,
+  );
+  const ev = evaluateTodoAvailability(nightTodo, expiredWorld, NOW_MS, false);
+  assert.equal(ev.status, 'waiting');
+  assert.equal(ev.isTriggeredWindow, false);
+  assert.equal(ev.expiresAt, null);
+  assert.equal(ev.countdownZh, null);
+  assert.equal(ev.countdownEn, null);
+  assert.equal(collectTriggeredTodoNotices([nightTodo], expiredWorld, new Set(), NOW_MS, false).length, 0);
+
+  let switched = createTodoItem(
+    { id: 'switch-policy', title: '切换重置周期', target: 5, resetPolicy: 'daily' },
+    0,
+    NOW_ISO,
+  );
+  switched = stepTodoProgress(switched, 3, new Date(NOW_MS + 10_000).toISOString());
+  const withStaleDailyKey: TodoItem = {
+    ...switched,
+    resetPolicy: 'weekly',
+    updatedAt: new Date(NOW_MS + 20_000).toISOString(),
+  };
+  const checked = applyTodoScheduledResets([withStaleDailyKey], NOW_MS + 80_000);
+  assert.equal(checked.todos[0].current, 3);
+  assert.equal(checked.todos[0].lastResetKey, todoResetKeyForPolicy('weekly', NOW_MS + 80_000));
+});

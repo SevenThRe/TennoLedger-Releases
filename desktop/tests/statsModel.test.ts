@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {activityDays,activitySummary,calendarMonths,calendarPeriods,confirmedEvents,dateRange,inDateRange,parseDateInput,presetRange,statsSeries} from '../src/statsModel.ts';
+import {activityDays,activitySummary,calendarMonths,calendarPeriods,confirmedEvents,dateRange,inDateRange,parseDateInput,presetRange,statsChangeTotal,statsSeries} from '../src/statsModel.ts';
 import type {Trade,Exchange} from '../src/api';
 const time=(day:string)=>Date.parse(day+'T00:00:00Z');
 const trade:Trade={id:'confirmed-1',ts:'2026-10-24T23:59:59Z',itemId:'x',name:'X',side:'sale',quantity:1,platinum:8,partner:'A',category:'other'};
@@ -49,3 +49,16 @@ test('monthly/yearly period records obey the selected range and count unique day
 });
 
  test('mixed counter observations retain known counts and mark incomplete coverage',()=>{const days=activityDays([{ts:'2026-10-24T01:00:00Z',trades:2,relicOpened:3},{ts:'2026-10-24T02:00:00Z',plat:50}],[],[]);assert.equal(days[0].trades,2);assert.equal(days[0].relics,3);const summary=activitySummary(days,dateRange('2026-10-24','2026-10-24')!);assert.deepEqual(summary.trades,{value:2,partial:true});assert.deepEqual(summary.relics,{value:3,partial:true});});
+test('change mode omits day-zero baseline so all-time net change computes cleanly while preserving gap safety',()=>{
+ const points=[{ts:'2026-10-20T12:00:00Z',plat:100},{ts:'2026-10-21T12:00:00Z',plat:250},{ts:'2026-10-22T12:00:00Z',plat:600}];
+ const days=activityDays(points,[],[]),allTime=dateRange('2026-10-20','2026-10-22')!;
+ const series=statsSeries(points,days,'plat',allTime,'change');
+ assert.deepEqual(series.map(p=>p[1]),[150,350]);
+ assert.equal(statsChangeTotal(series),500);
+ const singleDay=statsSeries([points[0]],activityDays([points[0]],[],[]),'plat',dateRange('2026-10-20','2026-10-20')!,'change');
+ assert.deepEqual(singleDay,[]);
+ assert.equal(statsChangeTotal(singleDay),null);
+ const gapped=[{ts:'2026-10-20T12:00:00Z',plat:100},{ts:'2026-10-21T12:00:00Z',plat:null},{ts:'2026-10-22T12:00:00Z',plat:250},{ts:'2026-10-23T12:00:00Z',plat:300}];
+ const gapSeries=statsSeries(gapped,activityDays(gapped,[],[]),'plat',dateRange('2026-10-20','2026-10-23')!,'change');
+ assert.equal(statsChangeTotal(gapSeries),null);
+});

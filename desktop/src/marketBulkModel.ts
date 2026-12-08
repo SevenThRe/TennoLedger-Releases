@@ -9,7 +9,15 @@ export type BulkScope='all'|'filtered';
 export type BulkPlan={id:string;context:BulkContext;createdAt:string;action:BulkAction;items:BulkItem[];scope?:BulkScope;totalOrders?:number};
 export const sameBulkContext=(a:BulkContext,b:BulkContext)=>!!a.accountId&&a.accountId===b.accountId&&a.platform===b.platform;
 export const bulkVariant=(o:BulkOrder)=>JSON.stringify([o.itemId,o.type,o.rank??null,o.subtype??'',o.charges??null,o.amberStars??null,o.cyanStars??null,Math.max(1,o.perTrade??1)]);
+export const bulkStockKey=(o:BulkOrder)=>JSON.stringify([o.itemId,o.rank??null,o.subtype??'',o.charges??null,o.amberStars??null,o.cyanStars??null]);
 export const bulkOrderFingerprint=(o:BulkOrder)=>JSON.stringify([o.id,bulkVariant(o),o.platinum,o.quantity,o.visible!==false]);
+export function resolveFixOrderQuantity(target:BulkOrder,owned:number,allOrders:readonly BulkOrder[]):number{
+ if(target.type!=='sell')return target.quantity;
+ const key=bulkStockKey(target);
+ const used=allOrders.reduce((sum,o)=>o.id!==target.id&&o.type==='sell'&&bulkStockKey(o)===key?sum+o.quantity:sum,0);
+ const available=Math.min(target.quantity,Math.max(0,owned-used));
+ return available<Math.max(1,target.perTrade??1)?0:available;
+}
 const BULK_SUPPLY_WALL_MIN_QUANTITY=3;
 type BulkOffer={price:number;quantity:number};
 function trimUpperBulkOutliers(offers:BulkOffer[]):BulkOffer[]{
@@ -52,7 +60,7 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
  const ids=new Set<string>();
  const chosen=selected.filter(o=>{if(!o.id||ids.has(o.id))return false;ids.add(o.id);return true;});
  const reserved=new Map<string,number>();
- if(action==='fix')for(const o of all)if(!ids.has(o.id)&&o.type==='sell')reserved.set(bulkVariant(o),(reserved.get(bulkVariant(o))??0)+o.quantity);
+ if(action==='fix')for(const o of all)if(!ids.has(o.id)&&o.type==='sell')reserved.set(bulkStockKey(o),(reserved.get(bulkStockKey(o))??0)+o.quantity);
  const plannedPrices=new Set<string>();
  const items=chosen.map(original=>{
   const order=structuredClone(original),item:BulkItem={order,label:options.label(order),action:null,body:{},reason:'',source:action==='prices'?'WFM · 游戏中 · 相同规格（深度参考价）':action==='fix'?'本次完整库存':'当前订单'};
@@ -62,7 +70,7 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
   if(action==='fix'){
    if(order.type!=='sell'){item.reason='收购订单无需库存修正';return item;}
    if(options.ownedDetails?.has(order.id))item.detail=options.ownedDetails.get(order.id);
-   const owned=options.owned?.get(order.id),key=bulkVariant(order),used=reserved.get(key)??0;
+   const owned=options.owned?.get(order.id),key=bulkStockKey(order),used=reserved.get(key)??0;
    if(owned==null||!Number.isSafeInteger(owned)||owned<0){item.reason='库存或物品规格待核实';return item;}
    item.inventoryOwned=owned;
    let quantity=Math.min(order.quantity,Math.max(0,owned-used));if(quantity<Math.max(1,order.perTrade??1))quantity=0;

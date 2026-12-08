@@ -504,11 +504,14 @@ impl WorldService {
             delivery_error: None,
             system_state: None,
         };
-        // Serialize with refresh so its earlier network snapshot cannot erase this history entry.
+        let delivery_settings = {
+            let shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
+            shared.subscriptions.delivery.clone()
+        };
+        notice.system_state = Some(crate::world_notify::policy_state(&delivery_settings));
+        notice.delivery_error = deliver(&notice).err();
         let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         let c = db(&self.path)?;
-        notice.system_state = Some(crate::world_notify::policy_state(&shared.subscriptions.delivery));
-        notice.delivery_error = deliver(&notice).err();
         c.execute(
             "INSERT INTO world_notices VALUES(?,?)",
             params![
@@ -546,10 +549,14 @@ impl WorldService {
             delivery_error: None,
             system_state: None,
         };
+        let delivery_settings = {
+            let shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
+            shared.subscriptions.delivery.clone()
+        };
+        notice.system_state = Some(crate::world_notify::policy_state(&delivery_settings));
+        notice.delivery_error = deliver(&notice).err();
         let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         let c = db(&self.path)?;
-        notice.system_state = Some(crate::world_notify::policy_state(&shared.subscriptions.delivery));
-        notice.delivery_error = deliver(&notice).err();
         c.execute(
             "INSERT INTO world_notices VALUES(?,?)",
             params![
@@ -2764,6 +2771,45 @@ mod tests {
             .unwrap();
         assert_eq!(row_count, 100);
         drop(c);
+        drop(service);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn test_notifications_release_status_lock_during_delivery() {
+        let path = std::env::temp_dir().join(format!(
+            "myframe-test-lock-{}-{}.sqlite3",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = WorldService::new(path.clone()).unwrap();
+        let mut generic_lock_free = false;
+        let generic = service
+            .test_notification_with(|_| {
+                assert!(service.status.try_lock().is_ok());
+                let _snapshot = service.status();
+                generic_lock_free = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(generic_lock_free);
+
+        let mut bounty_lock_free = false;
+        let bounty = service
+            .test_bounty_notification_with(|_| {
+                assert!(service.status.try_lock().is_ok());
+                let _snapshot = service.status();
+                bounty_lock_free = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(bounty_lock_free);
+
+        let notices = service.status().notifications;
+        assert!(notices.iter().any(|n| n.id == generic.id));
+        assert!(notices.iter().any(|n| n.id == bounty.id));
         drop(service);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

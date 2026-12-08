@@ -1687,24 +1687,33 @@ export default function Bounties({
                className={'bountyTrackPill'+(selectedModeTracked?' active':'')}
                disabled={!b.canEdit}
                aria-pressed={!!selectedModeTracked}
-               title={L('追踪此档该任务类型','Track this mission type at this tier')}
+               title={L(
+                `仅在${tierLabel(selectedJob.tierKey,false)}轮换到「${bountyMissionLabel(selectedJobMission,false)}」时提醒`,
+                `Alert only when ${tierLabel(selectedJob.tierKey,true)} rotates to ${bountyMissionLabel(selectedJobMission,true)}`,
+               )}
                onClick={()=>void b.toggleSubscription(selectedModeTarget)}
               >
                <MissionTypeIcon type={selectedJobMission} syndicate={selectedJob.syndicate}/>
-               {selectedModeTracked?L('已追玩法','Mode tracked'):L('追此玩法','Track mode')}
+               {selectedModeTracked
+                ?L(`已追 ${tierLabel(selectedJob.tierKey,false)}·${bountyMissionLabel(selectedJobMission,false)}`,`Tracked ${tierLabel(selectedJob.tierKey,true)} · ${bountyMissionLabel(selectedJobMission,true)}`)
+                :L(`追 ${tierLabel(selectedJob.tierKey,false)}·${bountyMissionLabel(selectedJobMission,false)}`,`Track ${tierLabel(selectedJob.tierKey,true)} · ${bountyMissionLabel(selectedJobMission,true)}`)}
               </button>
              )}
-             {selectedTierTarget&&(
+             {selectedTierTarget&&(!selectedJobMission||selectedTierTracked)&&(
               <button
                type="button"
                className={'bountyTrackPill'+(selectedTierTracked?' active':'')}
                disabled={!b.canEdit}
                aria-pressed={!!selectedTierTracked}
-               title={L('追踪此档全部赏金','Track entire tier')}
+               title={selectedJobMission
+                ?L(`移除旧的${tierLabel(selectedJob.tierKey,false)}整档（不限玩法）追踪`,`Remove legacy ${tierLabel(selectedJob.tierKey,true)} all-modes subscription`)
+                :L('追踪此档全部赏金','Track entire tier')}
                onClick={()=>void b.toggleSubscription(selectedTierTarget)}
               >
                <BellIcon/>
-               {selectedTierTracked?L('已追踪','Tracked'):L('整档','Tier')}
+               {selectedJobMission
+                ?L(`取消 ${tierLabel(selectedJob.tierKey,false)}整档`,`Remove ${tierLabel(selectedJob.tierKey,true)} all`)
+                :(selectedTierTracked?L('已追整档','Tier tracked'):L('追整档','Track tier'))}
               </button>
              )}
             </div>

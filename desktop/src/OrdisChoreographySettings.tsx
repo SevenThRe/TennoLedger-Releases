@@ -26,6 +26,7 @@ import { showErrorToast, showSuccessToast } from './appToast';
 import {
   BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS,
   buildLocalAiChoreographySpec,
+  localizeChoreographyClip,
   parseChoreographyPackJson,
   serializeChoreographyPack,
   type OrdisChoreographyClip,
@@ -169,54 +170,57 @@ export default function OrdisChoreographySettings() {
     }
   };
 
-  const renderClipRow = (clip: OrdisChoreographyClip, isBuiltin: boolean) => (
-    <div key={`${isBuiltin ? 'builtin' : 'custom'}-${clip.id}`} className="ordisChoreoCard">
-      <div className="ordisChoreoCardMain">
-        <div className="ordisChoreoCardHead">
-          <strong>{clip.name}</strong>
-          <span className="ordisChoreoBadge">
-            {clip.steps.length} {L('拍', 'beats')}
-          </span>
-          {!isBuiltin && (
-            <span className="ordisChoreoBadge is-custom">
-              {clip.source === 'ai' ? 'AI' : L('自定义', 'Custom')}
+  const renderClipRow = (clip: OrdisChoreographyClip, isBuiltin: boolean) => {
+    const view = localizeChoreographyClip(clip, en);
+    return (
+      <div key={`${isBuiltin ? 'builtin' : 'custom'}-${clip.id}`} className="ordisChoreoCard">
+        <div className="ordisChoreoCardMain">
+          <div className="ordisChoreoCardHead">
+            <strong>{view.title}</strong>
+            <span className="ordisChoreoBadge">
+              {clip.steps.length} {L('拍', 'beats')}
             </span>
+            {!isBuiltin && (
+              <span className="ordisChoreoBadge is-custom">
+                {clip.source === 'ai' ? 'AI' : L('自定义', 'Custom')}
+              </span>
+            )}
+          </div>
+          {view.description && <small className="ordisChoreoDesc">{view.description}</small>}
+          {view.triggers.length > 0 && (
+            <div className="ordisChoreoTriggers">
+              {view.triggers.map(t => (
+                <span key={t} className="ordisChoreoTriggerChip">
+                  {t}
+                </span>
+              ))}
+            </div>
           )}
         </div>
-        {clip.description && <small className="ordisChoreoDesc">{clip.description}</small>}
-        {clip.triggers.length > 0 && (
-          <div className="ordisChoreoTriggers">
-            {clip.triggers.map(t => (
-              <span key={t} className="ordisChoreoTriggerChip">
-                {t}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="ordisChoreoCardActions">
-        <button
-          type="button"
-          className="ordisSettingsResetBtn"
-          title={L('立即在 Ordis 上预览演出', 'Preview on live Ordis')}
-          onClick={() => playClip(clip)}
-        >
-          <Play size={12} aria-hidden="true" />
-          <span>{L('试演', 'Play')}</span>
-        </button>
-        {!isBuiltin && (
+        <div className="ordisChoreoCardActions">
           <button
             type="button"
-            className="ordisSettingsResetBtn is-danger"
-            aria-label={L(`删除 ${clip.name}`, `Delete ${clip.name}`)}
-            onClick={() => removeClip(clip.id)}
+            className="ordisSettingsResetBtn"
+            title={L('立即在 Ordis 上预览演出', 'Preview on live Ordis')}
+            onClick={() => playClip(clip)}
           >
-            <Trash2 size={12} aria-hidden="true" />
+            <Play size={12} aria-hidden="true" />
+            <span>{L('试演', 'Play')}</span>
           </button>
-        )}
+          {!isBuiltin && (
+            <button
+              type="button"
+              className="ordisSettingsResetBtn is-danger"
+              aria-label={L(`删除 ${view.title}`, `Delete ${view.title}`)}
+              onClick={() => removeClip(clip.id)}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <section className="settingGroup ordisChoreoGroup">

@@ -2,7 +2,7 @@ export type NavigationDetail =
  | {page:'analytics';view:'personal'|'market'}
  | {page:'resources';view:'inventory'|'plan'|'mining'|'shards'}
  | {page:'market';view:'orders'|'contracts'}
- | {page:'planner';view:'mods'|'endo'|'loadout'}
+ | {page:'planner';view:'mods'|'endo'|'loadout'|'farm-routes'}
  | {page:'rivens';view:'veiled'|'unveiled'|'finder'|'mine'|'sniper'}
  | {page:'bounties';view:'active'|'subscriptions'};
 export type NavigationChild={detail:NavigationDetail;zh:string;en:string};
@@ -10,7 +10,7 @@ export const navigationChildren:Readonly<Record<string,readonly NavigationChild[
  analytics:[{detail:{page:'analytics',view:'personal'},zh:'我的交易',en:'Your trading'},{detail:{page:'analytics',view:'market'},zh:'市场活动',en:'Market activity'}],
  market:[{detail:{page:'market',view:'orders'},zh:'我的订单',en:'My orders'},{detail:{page:'market',view:'contracts'},zh:'我的合约',en:'My contracts'}],
  resources:[{detail:{page:'resources',view:'inventory'},zh:'资源库存',en:'Resource inventory'},{detail:{page:'resources',view:'plan'},zh:'制造助手',en:'Crafting helper'},{detail:{page:'resources',view:'mining'},zh:'采矿规划',en:'Mining planner'},{detail:{page:'resources',view:'shards'},zh:'源力石',en:'Archon shards'}],
- planner:[{detail:{page:'planner',view:'mods'},zh:'MOD 规划',en:'MOD planner'},{detail:{page:'planner',view:'endo'},zh:'Endo 助手',en:'Endo helper'},{detail:{page:'planner',view:'loadout'},zh:'模组装配',en:'Loadout Builder'}],
+ planner:[{detail:{page:'planner',view:'mods'},zh:'MOD 规划',en:'MOD planner'},{detail:{page:'planner',view:'endo'},zh:'Endo 助手',en:'Endo helper'},{detail:{page:'planner',view:'loadout'},zh:'模组装配',en:'Loadout Builder'},{detail:{page:'planner',view:'farm-routes'},zh:'刷取路线',en:'Farm Routes'}],
  rivens:[{detail:{page:'rivens',view:'unveiled'},zh:'已揭示库存',en:'Unveiled stash'},{detail:{page:'rivens',view:'veiled'},zh:'未揭示库存',en:'Veiled stash'},{detail:{page:'rivens',view:'finder'},zh:'查找',en:'Finder'},{detail:{page:'rivens',view:'sniper'},zh:'狙击',en:'Sniper'}],
  bounties:[{detail:{page:'bounties',view:'active'},zh:'当前赏金',en:'Active'},{detail:{page:'bounties',view:'subscriptions'},zh:'追踪列表',en:'Tracked'}],
 };

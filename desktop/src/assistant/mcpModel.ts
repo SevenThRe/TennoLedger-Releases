@@ -84,7 +84,7 @@ function stripBrackets(hostname: string): string {
 }
 
 export function isMcpLoopbackHostname(hostname: string): boolean {
-  const host = stripBrackets(hostname);
+  const host = stripBrackets(hostname).replace(/\.+$/, '');
   return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
@@ -263,13 +263,20 @@ export function validateMcpServerUrl(rawUrl: string): McpUrlValidationResult {
   };
 }
 
-function sanitizeIdentifierPart(raw: string, fallback: string): string {
-  const cleaned = raw
-    .trim()
+function sanitizeIdentifierPart(
+  raw: string,
+  fallback: string,
+): { value: string; lossyFallback: boolean } {
+  const trimmed = raw.trim();
+  const hasNonAscii = /[^\x00-\x7f]/.test(trimmed);
+  const cleaned = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return cleaned || fallback;
+  return {
+    value: cleaned || fallback,
+    lossyFallback: !cleaned || hasNonAscii,
+  };
 }
 
 function shortStableHash(input: string): string {
@@ -281,20 +288,36 @@ function shortStableHash(input: string): string {
   return (h >>> 0).toString(36).padStart(6, '0').slice(0, 6);
 }
 
-export function buildExternalMcpToolName(serverId: string, toolName: string): string {
+export function buildExternalMcpToolName(
+  serverId: string,
+  toolName: string,
+  options?: { forceHash?: boolean; disambiguator?: string },
+): string {
   const safeServer = sanitizeIdentifierPart(serverId, 'server');
   const safeTool = sanitizeIdentifierPart(toolName, 'tool');
-  const full = `mcp__${safeServer}__${safeTool}`;
-  if (full.length <= 64) {
+  const full = `mcp__${safeServer.value}__${safeTool.value}`;
+  const needsHash =
+    Boolean(options?.forceHash) ||
+    Boolean(options?.disambiguator) ||
+    full.length > 64 ||
+    safeServer.lossyFallback ||
+    safeTool.lossyFallback;
+  if (!needsHash) {
     return full;
   }
-  const hash = shortStableHash(`${serverId}::${toolName}`);
-  const maxServerLen = 20;
-  const trimmedServer = safeServer.slice(0, maxServerLen).replace(/_+$/g, '') || 'server';
-  const prefix = `mcp__${trimmedServer}__`;
+  const hashInput = options?.disambiguator
+    ? `${serverId}::${toolName}::${options.disambiguator}`
+    : `${serverId}::${toolName}`;
+  const hash = shortStableHash(hashInput);
   const suffix = `_${hash}`;
+  if (full.length + suffix.length <= 64) {
+    return `${full}${suffix}`;
+  }
+  const maxServerLen = 20;
+  const trimmedServer = safeServer.value.slice(0, maxServerLen).replace(/_+$/g, '') || 'server';
+  const prefix = `mcp__${trimmedServer}__`;
   const remaining = Math.max(1, 64 - prefix.length - suffix.length);
-  const trimmedTool = safeTool.slice(0, remaining).replace(/_+$/g, '') || 'tool';
+  const trimmedTool = safeTool.value.slice(0, remaining).replace(/_+$/g, '') || 'tool';
   return `${prefix}${trimmedTool}${suffix}`.slice(0, 64);
 }
 

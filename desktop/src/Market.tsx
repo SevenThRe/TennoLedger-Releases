@@ -6,14 +6,14 @@ import {showErrorToast,showSuccessToast} from './appToast';
 import {useAppPreferences} from './useAppPreferences';
 import {useMarketPreferences} from './MarketPreferences';
 import MarketIcon from './MarketIcon';
-import {marketOrderCategory,orderMissing,canCopyMarketPrice,significantMarketPrice} from './marketWorkspaceModel';
+import {marketOrderCategory,orderMissing,canCopyMarketPrice,normalizeCopyMarketPrice,significantMarketPrice} from './marketWorkspaceModel';
 import {saveMarketBook} from './marketPreferencesModel';
 import MarketQA from './MarketQA';
 import TradeSidebar from './TradeSidebar';
 import {openInventoryTrade} from './inventoryTrade';
 import TradeFinishPanel from './TradeFinishPanel';
 import {inventorySetState,type InventorySet} from './inventorySetsModel';
-import {isGroupEndpointUnsupported} from './marketBulkModel';
+import {isGroupEndpointUnsupported,resolveFixOrderQuantity} from './marketBulkModel';
 import MarketBulk from './MarketBulk';
 import {searchText} from './searchText';
 import {rivenInventoryRefresh as inventoryRefresh} from './rivenInventoryRefresh';
@@ -151,13 +151,14 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
      const fresh=await invoke<Row|null>('load_collection');
      const amount=fresh?bulkOwned(target,fresh):null;
      if(amount===null)throw Error(L('库存或账号无法核实，请刷新后重试','Inventory or account could not be verified; refresh and retry'));
-     if(amount===0){
+     const nextQuantity=resolveFixOrderQuantity(target as any,amount,rowsRef.current as any);
+     if(nextQuantity===0){
       await scopedRequest('delete',task.orderId,{},task.context);
       return null;
      }
-     if(amount<target.quantity){
-      const reply=await scopedRequest('update',task.orderId,{quantity:amount},task.context);
-      return reply?.data&&typeof reply.data==='object'?reply.data:{quantity:amount};
+     if(nextQuantity<target.quantity){
+      const reply=await scopedRequest('update',task.orderId,{quantity:nextQuantity},task.context);
+      return reply?.data&&typeof reply.data==='object'?reply.data:{quantity:nextQuantity};
      }
      return {quantity:target.quantity};
     }
@@ -347,7 +348,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const goodPrices=marketGoodPrices(shownQuotes);
  async function browse(m:Row,type='sell',order?:Row){
   const defaults=marketTradeDefaults(m,order),generation=++browseGeneration.current,revision=priceRevision.current;
-  setItem(m);setSide(type);setRank(defaults.rank);if(rail!=null&&m.slug)openInventoryTrade({id:m.gameRef??m.id,slug:m.slug,name:displayName(m),englishName:marketName(m),...(m.maxRank!=null?{rank:defaults.rank}:{}),platform:effectivePlatform});setPrice(defaults.price);setExtra(defaults.extras);setBook([]);setQuantity(defaults.quantity);
+  setItem(m);setSide(type);setRank(defaults.rank);if(rail!=null&&m.slug)openInventoryTrade({...defaults.extras,id:m.gameRef??m.id,slug:m.slug,name:displayName(m),englishName:marketName(m),...(m.maxRank!=null?{rank:defaults.rank}:{}),platform:effectivePlatform});setPrice(defaults.price);setExtra(defaults.extras);setBook([]);setQuantity(defaults.quantity);
   const response=qa?await fetch('/qa/market.json').then(r=>r.json()).then(f=>({data:f.books?.[m.slug]??[],fetchedAt:''})):await request('book',m.slug);
   if(generation!==browseGeneration.current)return;
   const result=orders(response.data);if(!qa)saveMarketBook(localStorage,m.slug,effectivePlatform,result,response.fetchedAt||undefined);setBook(result);if(response.fetchedAt)setStamp(response.fetchedAt);
@@ -418,13 +419,13 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
     {!!filtered.length&&<div className="marketOrderColumns"><span className="marketOrderColumnCheck"><input ref={masterCheckRef} type="checkbox" className="marketOrderCheck" aria-label={L('全选当前列表','Select all visible orders')} disabled={!visibleSelectableIds.length||accountLoading||bulkRunning||!session.connected} checked={allVisibleSelected} onChange={toggleAllVisible}/><span>{L('物品','Item')}</span></span>{[L('可见性','Visibility'),L('数量','Quantity'),L('单价','Price / item'),'',L('最低卖价','Lowest sell'),L('操作','Actions')].map((label,n)=><span key={n}>{label}</span>)}</div>}
     {filtered.map(r=>{
      const projected=projectedById.get(r.id)??projectOrderState(r,queueState.tasks);
-     const row=projected.row,i=info(r),owned=ownership(row),quote=lowest[orderQuoteKey(r)],quoted=typeof quote==='number'?quote:null,copyPrice=quoted===null?null:quoted*(r.perTrade??1),canCopy=canCopyMarketPrice(copyPrice,editing?.id===r.id?editPrice:row.platinum),missing=orderMissing(row,owned),isEditing=editing?.id===r.id,rowLocked=accountLoading||bulkRunning||!session.connected||projected.deleting,isSelected=selectedIds.has(r.id),rowFailure=queueState.failed.find(f=>f.orderId===r.id);
+     const row=projected.row,i=info(r),owned=ownership(row),quote=lowest[orderQuoteKey(r)],quoted=typeof quote==='number'?quote:null,copyPrice=quoted===null?null:quoted*(r.perTrade??1),roundedCopyPrice=normalizeCopyMarketPrice(copyPrice),canCopy=canCopyMarketPrice(copyPrice,editing?.id===r.id?editPrice:row.platinum),missing=orderMissing(row,owned),isEditing=editing?.id===r.id,rowLocked=accountLoading||bulkRunning||!session.connected||projected.deleting,isSelected=selectedIds.has(r.id),rowFailure=queueState.failed.find(f=>f.orderId===r.id);
      return <article key={r.id} data-order-id={r.id} className={'marketOrder'+(row.visible===false?' hiddenListing':'')+(isEditing?' editing':'')+(isSelected?' selected':'')+(projected.deleting?' deleting':'')+(projected.pendingCount>0&&!projected.deleting?' busy':'')}>
      <div className="marketOrderBody"><div className="marketIdentity"><input type="checkbox" className="marketOrderCheck" aria-label={L('选择 ','Select ')+i.name} checked={isSelected} disabled={rowLocked} onMouseDown={e=>{shiftHeldRef.current=e.shiftKey;}} onChange={()=>{const shift=shiftHeldRef.current;shiftHeldRef.current=false;toggleRowSelection(r.id,shift);}}/><button className="marketArtwork" title={L('查看市场挂牌','View market listings')} onClick={()=>void runSide(()=>browse(i.market,r.type,row))}><Artwork item={i.local}/></button><div className="marketIdentityText"><h3 title={i.name}>{i.name}</h3><div className="marketIdentityMeta"><span className={'marketType '+r.type}>{r.type==='sell'?L('卖出','Sell'):L('买入','Buy')}</span>{(r.subtype||r.rank!==undefined)&&<span className="marketRank">{r.subtype?(en?r.subtype:marketSubtypeLabel(r.subtype)):L('等级 ','Rank ')+r.rank}</span>}{projected.deleting?<span className="marketQueueBadge deleting" title={L('正在按队列顺序从 warframe.market 移除','Queued to be removed sequentially from warframe.market')}>{projected.runningKind==='delete'||projected.runningKind==='fix'||projected.runningKind==='close'?L('删除中…','Deleting…'):L('待删除','Queued')}</span>:projected.pendingCount>0?<span className="marketQueueBadge pending" title={L('正在后台按顺序同步修改','Syncing queued edits sequentially')}>{projected.runningKind?L('同步中','Syncing'):L('排队中','Queued')}</span>:null}</div></div></div>
       <div className={'marketVisibility'+(row.visible!==false?' visible':'')}><span className="marketVisibilityState"><MarketIcon name={row.visible!==false?'eye':'hidden'}/><strong>{row.visible!==false?L('可见','Visible'):L('隐藏','Hidden')}</strong></span><button className="marketVisibilityToggle" disabled={rowLocked||isEditing} onClick={()=>enqueueOrderOp(r,'update',{visible:row.visible===false})}>{row.visible!==false?L('隐藏','Hide'):L('显示','Show')}</button></div>
       <div className="marketQuantity"><span className="marketMobileLabel">{L('数量','Quantity')}</span><strong>{row.quantity}</strong><small title={owned===null?L('此物品的库存暂不可用','Ownership is unavailable for this item'):L('最新库存中的份数','Copies in your latest inventory')}>{owned??'—'} {L('拥有','owned')}</small></div>
       <div className="marketUnitPrice"><span className="marketMobileLabel">{L('单价','Price / item')}</span><MarketPrice value={orderUnitPrice(row)} language={i18n.language}/></div>
-      <button className={'marketIconButton marketCopyLowest'+(canCopy&&copyPrice!==null&&significantMarketPrice(copyPrice,isEditing?editPrice:row.platinum)?' significant':'')} disabled={rowLocked||!canCopy} title={r.type==='buy'?L('将收购价格设为最高买价','Set order price to highest buy'):L('将挂牌价格设为最低卖价','Set listing price to lowest sell')} onClick={()=>{if(!canCopy||copyPrice===null)return;const rounded=Math.max(1,Math.round(copyPrice));if(isEditing)setEditPrice(rounded);else enqueueOrderOp(r,'update',{platinum:rounded});}}><MarketIcon name="arrow"/></button>
+      <button className={'marketIconButton marketCopyLowest'+(canCopy&&roundedCopyPrice!==null&&significantMarketPrice(roundedCopyPrice,isEditing?editPrice:row.platinum)?' significant':'')} disabled={rowLocked||!canCopy} title={r.type==='buy'?L('将收购价格设为最高买价','Set order price to highest buy'):L('将挂牌价格设为最低卖价','Set listing price to lowest sell')} onClick={()=>{if(!canCopy||roundedCopyPrice===null)return;if(isEditing)setEditPrice(roundedCopyPrice);else enqueueOrderOp(r,'update',{platinum:roundedCopyPrice});}}><MarketIcon name="arrow"/></button>
       <button className="marketComparison" title={L('对比市场实时报价','Compare live market listings')} onClick={()=>void runSide(()=>browse(i.market,r.type,row))}><span className="marketMobileLabel">{r.type==='buy'?L('最高买价','Highest buy'):L('最低卖价','Lowest sell')}</span><MarketPrice value={quoted} language={i18n.language}/><span className="marketCompareLabel">{L('对比','Compare')}<MarketIcon name="arrow"/></span></button>
       <div className="marketRowActions"><button className="itemDetailsButton marketComplete" disabled={rowLocked||isEditing} title={r.type==='sell'?L('登记已卖出1份','Mark one copy as sold'):L('登记已买入1份','Mark one copy as bought')} onClick={()=>{if(confirmation?.id===r.id)setConfirmation(null);enqueueOrderOp(r,'close',{quantity:1});}}><MarketIcon name="check"/>{r.type==='sell'?L('卖出1份','Sold 1'):L('买入1份','Bought 1')}</button><button className="itemDetailsButton" disabled={rowLocked||isEditing} onClick={()=>edit(row)}><MarketIcon name="edit"/>{L('编辑','Edit')}</button><button className="marketIconButton marketAddOne" disabled={rowLocked||isEditing||row.quantity>=9998} title={L('挂牌数量加1','Increase listed quantity by 1')} onClick={()=>enqueueOrderOp(r,'update',{quantity:row.quantity+1})}>+1</button>{projected.deleting&&projected.canUndoQueued?<button type="button" className="itemDetailsButton marketUndoButton" title={L('撤销排队中的删除','Undo queued delete')} onClick={()=>orderQueueRef.current?.cancelOrder(r.id)}>{L('撤销','Undo')}</button>:<button className="marketIconButton marketRemove" disabled={rowLocked||isEditing} title={L('移除订单','Remove order')} aria-label={L('移除 ','Remove ')+i.name} onClick={()=>setConfirmation({id:r.id,action:'delete'})}><MarketIcon name="trash"/></button>}</div>
      </div>

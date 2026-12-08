@@ -534,12 +534,17 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
         if r.quantity == 0 || r.quantity > 1_000_000_000 {
             return Err(crate::i18n_error::code("RIVEN_QUANTITY_INVALID"));
         }
+        let quarantined = !r.tradeable && r.blocked_reason.is_some();
         if r.id.is_empty()
             || r.id.len() > 600
             || !ids.insert(&r.id)
-            || r.rank > 8
+            || if quarantined { r.rank > 64 } else { r.rank > 8 }
             || r.max_rank != 8
-            || r.mastery_level > 16
+            || if quarantined {
+                r.mastery_level > 100
+            } else {
+                r.mastery_level > 16
+            }
             || r.attributes.len() > 4
             || r.challenge.as_ref().is_some_and(|c| !r.veiled || c.id.len()>600 || c.group.len()>2000 || c.description.len()>4000 || [c.progress,c.required].iter().flatten().any(|v|!v.is_finite()||*v<0.0))
             || r.attributes.iter().any(|a| invalid_attribute(a,r.rank))
@@ -556,6 +561,7 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
                 || r.blocked_reason.is_some()
                 || r.weapon_slug.is_none()
                 || r.attributes.iter().filter(|a| a.positive).count() < 2
+                || r.rank > 8
                 || !(8..=16).contains(&r.mastery_level)
                 || !["madurai", "vazarin", "naramon"].contains(&r.polarity.as_str())
                 || r.attributes
@@ -915,5 +921,59 @@ mod tests {
         let r_comp = normalize(&serde_json::json!({"Upgrades":[{"ItemType":verglas["rivenUID"],"ItemId":"comp1","UpgradeFingerprint":fp_comp.to_string()}]}));
         assert_eq!(r_comp[0].category.as_deref(), Some("companion weapon"));
         assert!(validate(&r_comp).is_ok());
+    }
+
+    #[test]
+    fn out_of_range_riven_is_quarantined_without_aborting_inventory_validation() {
+        let cat: Value =
+            serde_json::from_str(include_str!("../../public/riven-catalog.json")).unwrap();
+        let soma = cat["weapons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["name"] == "Soma")
+            .unwrap();
+        let fp = serde_json::json!({
+            "compat": soma["id"], "lvlReq": 20, "lvl": 9, "rerolls": 0, "pol": "AP_ATTACK",
+            "buffs": [
+                {"Tag": "WeaponCritChanceMod", "Value": 536870910},
+                {"Tag": "WeaponCritDamageMod", "Value": 536870910}
+            ],
+            "curses": []
+        });
+        let rows = normalize(&serde_json::json!({
+            "Upgrades": [{
+                "ItemType": soma["rivenUID"],
+                "ItemId": "r-future",
+                "UpgradeFingerprint": fp.to_string()
+            }]
+        }));
+        assert!(!rows[0].tradeable);
+        assert_eq!(
+            rows[0].blocked_reason.as_deref(),
+            Some("ERR::RIVEN_FIELDS_INVALID")
+        );
+        assert!(validate(&rows).is_ok());
+
+        let mut insane_rank = rows.clone();
+        insane_rank[0].rank = 65;
+        assert_eq!(
+            validate(&insane_rank).unwrap_err(),
+            "ERR::RIVEN_INVENTORY_INVALID"
+        );
+
+        let mut insane_mr = rows.clone();
+        insane_mr[0].mastery_level = 101;
+        assert_eq!(
+            validate(&insane_mr).unwrap_err(),
+            "ERR::RIVEN_INVENTORY_INVALID"
+        );
+
+        let mut unquarantined = rows.clone();
+        unquarantined[0].blocked_reason = None;
+        assert_eq!(
+            validate(&unquarantined).unwrap_err(),
+            "ERR::RIVEN_INVENTORY_INVALID"
+        );
     }
 }

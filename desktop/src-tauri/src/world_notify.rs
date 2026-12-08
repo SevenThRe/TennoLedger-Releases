@@ -66,14 +66,15 @@ impl ClientDiagnostics {
     pub fn record(&self, event: serde_json::Value) {
         use std::io::Write;
         if let Ok(_lock) = self.lock.lock() {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-            {
-                if file.metadata().is_ok_and(|m| m.len() > 512 * 1024) {
-                    let _ = file.set_len(0);
-                }
+            let truncate = std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 512 * 1024);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true);
+            if truncate {
+                opts.write(true).truncate(true);
+            } else {
+                opts.append(true);
+            }
+            if let Ok(mut file) = opts.open(&self.path) {
                 let row = serde_json::json!({"time":chrono::Utc::now().to_rfc3339(),"pid":std::process::id(),"event":event});
                 let _ = writeln!(file, "{}", row);
             }
@@ -225,9 +226,38 @@ pub fn notice_icon(notice: &Notice) -> &'static str {
         _ => "app",
     }
 }
-pub fn render_message(settings:&DeliverySettings,notice:&Notice)->String{if notice.kind=="conversation"{notice.body.chars().take(1900).collect()}else{settings.message_template.replace("{title}",&notice.title).replace("{body}",&notice.body).replace("{kind}",&notice.kind).chars().take(1900).collect()}}
-fn configured_mentions(settings:&DeliverySettings,notice:&Notice)->serde_json::Value{
- let template=if notice.kind=="conversation"{&settings.conversation_template}else{&settings.message_template};
+pub fn render_message(settings: &DeliverySettings, notice: &Notice) -> String {
+    if matches!(notice.kind.as_str(), "conversation" | "wfm-message") {
+        return notice.body.chars().take(1900).collect();
+    }
+    let template = settings.message_template.as_str();
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("{title}") {
+            out.push_str(&notice.title);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("{body}") {
+            out.push_str(&notice.body);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("{kind}") {
+            out.push_str(&notice.kind);
+            rest = after;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    out.chars().take(1900).collect()
+}
+fn configured_mentions(settings: &DeliverySettings, notice: &Notice) -> serde_json::Value {
+    let template = match notice.kind.as_str() {
+        "conversation" => &settings.conversation_template,
+        "wfm-message" => &settings.wfm_message_template,
+        _ => &settings.message_template,
+    };
  let mut users=std::collections::BTreeSet::new();let mut roles=std::collections::BTreeSet::new();
  let mentions=regex::Regex::new(r"<@([!&]?)([0-9]{1,24})>").unwrap();for capture in mentions.captures_iter(template){if &capture[1]=="&"{if roles.len()<100{roles.insert(capture[2].to_owned());}}else if users.len()<100{users.insert(capture[2].to_owned());}}
  // Only literal mentions in the user-saved template are authorized; event text
@@ -689,6 +719,61 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
    live.active_window_category.as_str(),
    "warframe" | "tennoledger" | "browser" | "media" | "editor" | "chat" | "other"
   ));
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn client_diagnostics_truncates_trace_file_above_512kb_on_windows() {
+  let dir = std::env::temp_dir().join(format!(
+   "tennoledger-trace-cap-{}-{}",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+  ));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  let diag = ClientDiagnostics::new(&dir);
+  std::fs::write(&diag.path, vec![b'x'; 520 * 1024]).unwrap();
+  diag.record(serde_json::json!({"stage": "ready"}));
+  let len = std::fs::metadata(&diag.path).unwrap().len();
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(len < 4096, "expected trace file to truncate at 512KB, got {len} bytes");
+ }
+
+ #[test]
+ fn wfm_message_uses_own_template_mentions_and_never_expands_untrusted_placeholders() {
+  let mut settings = DeliverySettings::default();
+  settings.message_template = "{title}".into();
+  settings.wfm_message_template = "<@123456789> WFM: <WFM_MESSAGE>".into();
+  let wfm_notice = Notice {
+   id: "wfm-message:acc:1".into(),
+   title: "Warframe.market 消息 · Buyer{body}".into(),
+   body: "<@123456789> WFM: Buyer{body}: what {kind} of riven?".into(),
+   kind: "wfm-message".into(),
+   created_at: "2026-11-01T00:00:00Z".into(),
+   delivery_error: None,
+   system_state: None,
+  };
+  assert_eq!(
+   configured_mentions(&settings, &wfm_notice)["users"],
+   serde_json::json!(["123456789"])
+  );
+  let wfm_rendered = render_message(&settings, &wfm_notice);
+  assert_eq!(wfm_rendered, wfm_notice.body);
+
+  settings.message_template = "{title}: {body} [{kind}]".into();
+  let generic_notice = Notice {
+   id: "reward:1".into(),
+   title: "Alert {body}".into(),
+   body: "what {kind} of {title}?".into(),
+   kind: "reward".into(),
+   created_at: "2026-11-01T00:00:00Z".into(),
+   delivery_error: None,
+   system_state: None,
+  };
+  assert_eq!(
+   render_message(&settings, &generic_notice),
+   "Alert {body}: what {kind} of {title}? [reward]"
+  );
  }
 
 }

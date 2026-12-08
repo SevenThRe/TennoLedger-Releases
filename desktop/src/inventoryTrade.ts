@@ -7,7 +7,7 @@ export function inventoryTradeTarget(value:unknown):InventoryTradeTarget|null{
  const v=value as Record<string,unknown>;
  if(typeof v.id!=='string'||!v.id||typeof v.slug!=='string'||! /^[a-z0-9_]+$/.test(v.slug)||typeof v.name!=='string'||!v.name||typeof v.englishName!=='string'||!v.englishName)return null;
  if(v.rank!==undefined&&(!Number.isInteger(v.rank)||Number(v.rank)<0||Number(v.rank)>100))return null;
- if(v.subtype!==undefined&&(typeof v.subtype!=='string'||!['intact','exceptional','flawless','radiant'].includes(v.subtype)))return null;
+ if(v.subtype!==undefined&&(typeof v.subtype!=='string'||!/^[a-z0-9_]{1,32}$/.test(v.subtype)))return null;
  let normalizedPlatform:string|undefined;
  if(v.platform!==undefined){
   if(typeof v.platform!=='string')return null;

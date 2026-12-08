@@ -27,9 +27,13 @@ export const MAX_CHOREOGRAPHY_TRIGGERS = 8;
 export type OrdisChoreographyClip = {
   id: string;
   name: string;
+  titleEn?: string;
   description?: string;
+  descriptionEn?: string;
   triggers: string[];
+  triggersEn?: string[];
   caption?: string;
+  captionEn?: string;
   steps: OrdisDirectorStep[];
   source: 'builtin' | 'custom' | 'ai';
   createdAtMs: number;
@@ -59,9 +63,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'orokin-bow',
     name: '奥罗金礼仪鞠躬 / Orokin Salutation',
+    titleEn: 'Orokin Salutation',
     description: '优雅歪头致意 + 眨眼 + 轻微低头鞠躬，适合打招呼或感谢指挥官',
+    descriptionEn: 'Graceful head tilt, blink, and gentle bow for greeting or thanking the Operator',
     triggers: ['鞠躬', '行礼', '致敬', 'salute', 'bow'],
+    triggersEn: ['salute', 'bow'],
     caption: '指挥官，奥迪斯随时听候调遣！',
+    captionEn: 'Operator, Ordis stands ready at your command!',
     steps: [
       { mood: 'curious', turnX: -0.55, lookY: -0.25, blink: true, durationMs: 420 },
       { mood: 'happy', turnX: 0, lookY: 0.65, diveTilt: 0.45, durationMs: 780 },
@@ -73,9 +81,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'market-jackpot',
     name: '大单暴富炫耀 / Platinum Jackpot Show',
+    titleEn: 'Platinum Jackpot Show',
     description: '借用白金杂耍热身 → 克隆尼篮筐暴扣 → 开心转圈庆祝',
+    descriptionEn: 'Platinum juggle warm-up -> Grineer hoop slam dunk -> celebratory spin',
     triggers: ['炫富', '暴富', '庆祝大单', 'jackpot', 'show off'],
+    triggersEn: ['jackpot', 'show off'],
     caption: '这波白金入账，奥迪斯的光学传感器都在发光！',
+    captionEn: 'With that Platinum haul, Ordis optical sensors are glowing!',
     steps: [
       { mood: 'smug', action: 'prop_juggle', propKind: 0, durationMs: 2450 },
       { mood: 'happy', action: 'prop_dunk', propKind: 0, durationMs: 2420 },
@@ -87,9 +99,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'glitch-bonk-apology',
     name: '抽风撞屏道歉 / Glitch Bonk Apology',
+    titleEn: 'Glitch Bonk Apology',
     description: '中枢信号抽风 → 一头撞上屏幕 → 歪头眨眼温柔道歉',
+    descriptionEn: 'Cephalon signal glitch -> headfirst screen bonk -> gentle apologetic tilt and blink',
     triggers: ['撞屏道歉', '表演撞墙', '卖蠢', 'bonk apology'],
+    triggersEn: ['bonk apology', 'screen bonk'],
     caption: '警告——系统过热——哎哟！指挥官，你的显示器还结实吧？',
+    captionEn: 'Warning - system overheating - ouch! Operator, is your display still intact?',
     steps: [
       { mood: 'glitch', action: 'idle_glitch', durationMs: 1250 },
       { mood: 'glitch', action: 'screen_bonk', diveTilt: 0.75, durationMs: 2100 },
@@ -101,9 +117,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'void-relic-jackpot',
     name: '虚空开核桃庆典 / Void Relic Gold Drop',
+    titleEn: 'Void Relic Gold Drop',
     description: '凝聚虚空反应物启封后纪遗物 → 金色稀有掉落破壳而出 → 欢呼转圈',
+    descriptionEn: 'Gather Void Reactant to crack an Axi Relic -> gold rare drop bursts out -> celebratory spin',
     triggers: ['开核桃', '开遗物', '出金庆典', 'relic crack', 'gold drop'],
+    triggersEn: ['relic crack', 'gold drop'],
     caption: '十份虚空反应物齐聚——金色稀有掉落析出！',
+    captionEn: 'Ten Void Reactant gathered - a rare golden drop emerges!',
     steps: [
       { mood: 'curious', turnX: -0.35, lookY: -0.18, blink: true, durationMs: 420 },
       { mood: 'happy', action: 'relic_crack', durationMs: 2520 },
@@ -115,9 +135,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'owl-hunter-sweep',
     name: '夜枭猎手巡检 / Tactical Scanner Sweep',
+    titleEn: 'Tactical Scanner Sweep',
     description: '展开全息锥形扫描阵列横掠左中右扇区 → 双重锁定确认 → 自信颔首',
+    descriptionEn: 'Deploy holographic cone scanner across sectors -> double lock confirmation -> confident nod',
     triggers: ['全息扫描', '夜枭巡检', '战术扫描', 'scanner sweep', 'owl scan'],
+    triggersEn: ['scanner sweep', 'owl scan'],
     caption: '全域光学探针巡检完毕，周边扇区轨迹已锁定。',
+    captionEn: 'Full-spectrum optical sweep complete. Surrounding sector trajectories locked.',
     steps: [
       { mood: 'curious', action: 'scanner_sweep', durationMs: 2320 },
       { mood: 'smug', turnX: 0.36, lookY: -0.12, blink: true, durationMs: 950 },
@@ -128,9 +152,13 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
   {
     id: 'shawzin-chamber-jam',
     name: '三线琴摸鱼小调 / Orokin Shawzin Jam',
+    titleEn: 'Orokin Shawzin Jam',
     description: '伴随五拍奥罗金五声音阶拨弦节拍律动摇摆 → 温柔致意收尾',
+    descriptionEn: 'Sway along to a five-beat Orokin pentatonic Shawzin riff -> gentle closing nod',
     triggers: ['三线琴', '弹三线琴', '奏乐', 'shawzin', 'shawzin jam'],
+    triggersEn: ['shawzin', 'shawzin jam'],
     caption: '拨一段奥罗金五声小调，愿弦音平复漫长航程。',
+    captionEn: 'Strumming an Orokin pentatonic tune to ease a long voyage, Operator.',
     steps: [
       { mood: 'happy', action: 'shawzin_jam', durationMs: 2620 },
       { mood: 'comfort', turnX: -0.25, lookY: 0.18, blink: true, durationMs: 900 },
@@ -139,6 +167,36 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
     createdAtMs: 0,
   },
 ];
+
+export function localizeChoreographyClip(
+  clip: OrdisChoreographyClip,
+  en: boolean,
+): {
+  title: string;
+  description?: string;
+  caption?: string;
+  triggers: string[];
+} {
+  const slashParts = clip.name.includes(' / ') ? clip.name.split(' / ') : null;
+  const title = en
+    ? clip.titleEn || (slashParts ? slashParts.slice(1).join(' / ').trim() : clip.name)
+    : slashParts
+      ? slashParts[0].trim()
+      : clip.name;
+  const description = en ? clip.descriptionEn ?? clip.description : clip.description;
+  const caption = en ? clip.captionEn ?? clip.caption : clip.caption;
+  const triggers = en
+    ? clip.triggersEn && clip.triggersEn.length > 0
+      ? [...clip.triggersEn]
+      : [...clip.triggers]
+    : [...clip.triggers];
+  return {
+    title,
+    ...(description ? { description } : {}),
+    ...(caption ? { caption } : {}),
+    triggers,
+  };
+}
 
 function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -184,27 +242,35 @@ export function normalizeChoreographyClip(
   }
 
   const name = sanitizeText(rec.name ?? rec.title ?? rec.id, 60) || `Custom Action #${fallbackIndex}`;
+  const titleEn = sanitizeText(rec.titleEn, 60) || undefined;
   const rawId = sanitizeText(rec.id, 48);
   const id = slugifyChoreographyId(rawId || name, fallbackIndex);
   const description = sanitizeText(rec.description, 160) || undefined;
+  const descriptionEn = sanitizeText(rec.descriptionEn, 160) || undefined;
   const caption = sanitizeText(rec.caption, 120) || undefined;
+  const captionEn = sanitizeText(rec.captionEn, 120) || undefined;
 
-  const rawTriggers = Array.isArray(rec.triggers)
-    ? rec.triggers
-    : typeof rec.triggers === 'string'
-      ? rec.triggers.split(/[,，\n]/)
-      : [];
-  const triggerSet = new Set<string>();
-  const triggers: string[] = [];
-  for (const item of rawTriggers) {
-    const t = sanitizeText(item, 32);
-    if (!t) continue;
-    const key = t.toLowerCase();
-    if (triggerSet.has(key)) continue;
-    triggerSet.add(key);
-    triggers.push(t);
-    if (triggers.length >= MAX_CHOREOGRAPHY_TRIGGERS) break;
-  }
+  const parseTriggerList = (sourceList: unknown): string[] => {
+    const items = Array.isArray(sourceList)
+      ? sourceList
+      : typeof sourceList === 'string'
+        ? sourceList.split(/[,，\n]/)
+        : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of items) {
+      const t = sanitizeText(item, 32);
+      if (!t) continue;
+      const key = t.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+      if (out.length >= MAX_CHOREOGRAPHY_TRIGGERS) break;
+    }
+    return out;
+  };
+  const triggers = parseTriggerList(rec.triggers);
+  const triggersEn = parseTriggerList(rec.triggersEn);
 
   const source: OrdisChoreographyClip['source'] =
     rec.source === 'builtin' || rec.source === 'custom' || rec.source === 'ai'
@@ -219,9 +285,13 @@ export function normalizeChoreographyClip(
     clip: {
       id,
       name,
+      ...(titleEn ? { titleEn } : {}),
       ...(description ? { description } : {}),
+      ...(descriptionEn ? { descriptionEn } : {}),
       triggers,
+      ...(triggersEn.length > 0 ? { triggersEn } : {}),
       ...(caption ? { caption } : {}),
+      ...(captionEn ? { captionEn } : {}),
       steps,
       source,
       createdAtMs,
@@ -448,12 +518,16 @@ export function upsertChoreographyClips(
   return Array.from(byId.values()).slice(-MAX_CUSTOM_CHOREOGRAPHY_CLIPS);
 }
 
-export function compileChoreographyClipToCue(clip: OrdisChoreographyClip): OrdisDirectorCue {
+export function compileChoreographyClipToCue(
+  clip: OrdisChoreographyClip,
+  en = false,
+): OrdisDirectorCue {
+  const caption = localizeChoreographyClip(clip, en).caption;
   return {
     id: `pack-${clip.id}-${Date.now()}-${Math.round(Math.random() * 1e5)}`,
     source: 'custom_pack',
     steps: clip.steps.map(step => ({ ...step })),
-    ...(clip.caption ? { caption: clip.caption } : {}),
+    ...(caption ? { caption } : {}),
   };
 }
 
@@ -481,7 +555,10 @@ export function matchChoreographyClipByText(
     if (clip.name && lower.includes(clip.name.toLowerCase())) {
       return clip;
     }
-    for (const trig of clip.triggers) {
+    if (clip.titleEn && lower.includes(clip.titleEn.toLowerCase())) {
+      return clip;
+    }
+    for (const trig of [...clip.triggers, ...(clip.triggersEn ?? [])]) {
       if (trig.length >= 2 && lower.includes(trig.toLowerCase())) {
         return clip;
       }

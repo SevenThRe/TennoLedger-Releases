@@ -32,6 +32,9 @@ builds/
 build-staging/
 desktop/dist/
 desktop/src-tauri/target/
+desktop/src-tauri/target-pre/
+.audit/
+.idea/
 desktop/src-tauri/gen/
 desktop/src-tauri/icons/
 desktop/src-tauri/collector-bin/
@@ -47,6 +50,8 @@ desktop/public/*
 !desktop/public/mod-card-placeholder.svg
 !desktop/public/ordis-widget-host.js
 !desktop/public/ordis-pcm-worklet.js
+!desktop/public/starchart/
+!desktop/public/starchart/**
 *.key
 *.sig
 *.sqlite3*

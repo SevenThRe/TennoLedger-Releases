@@ -295,6 +295,7 @@ test('InventorySale exposes 3-state controls, ThemeSelect, Favorites-only warnin
   '@tauri-apps/api/core':{invoke:async()=>({data:[]})},
   './api':{native:false},
   './MarketAccount':{useMarketSession:()=>({connected:false,platform:'pc'})},
+  './MarketPreferences':{useMarketPreferences:()=>({preferences:{},update:()=>{}})},
   './saleAvailability':{saleAvailability:()=>[]},
   './saleFilter':{buildListedBySlug,countOverlisted,resolveListedForItem},
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},

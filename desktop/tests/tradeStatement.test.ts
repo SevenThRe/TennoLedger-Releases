@@ -13,3 +13,13 @@ test('category statement sums actual totals and excludes negative net from the p
  const prime=rows.find(r=>r.type==='prime')!;assert.deepEqual(prime,{type:'prime',revenue:20,expenses:30,net:-10,graphValue:0});
  const expenses=tradeStatement([trade('Ash Prime','purchase',30)],new Map(),'expenses');assert.equal(expenses[0].graphValue,30);
 });
+test('Primed Mods classify as mod rather than prime',()=>{
+ const catalog=new Map([
+  ['Primed Flow',{id:'Primed Flow',name:'Primed Flow',category:'mod'}],
+  ['Primed Continuity',{id:'Primed Continuity',name:'Primed Continuity',category:'mod'}],
+ ]);
+ assert.equal(tradeType(trade('Primed Flow'),catalog),'mod');
+ assert.equal(tradeType(trade('Primed Continuity'),catalog),'mod');
+ assert.equal(tradeType(trade('Prime Laser Rifle'),catalog),'prime');
+ assert.equal(tradeType(trade('Ash Prime Set'),catalog),'set');
+});

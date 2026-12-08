@@ -9,6 +9,7 @@ import {useOfficialWiki} from './useOfficialWiki';
 import {useDropLocation} from './useDropLocation';
 import type {DetailItem} from './ItemDetails';
 import {modCategoryLabel,modRarityLabel,modRarityTone,type PlannerMod,type ModPlannerSnapshot} from './modPlannerModel';
+import {classifyModVariant,modVariantBadge} from './modVariantModel';
 import {modRankOwnership,modUpgradeCost} from './modUpgradePlan';
 import {itemName} from './itemNames';
 import {searchText} from './searchText';
@@ -62,7 +63,7 @@ function releaseBodyInert(locked:readonly HTMLElement[]):void{
  }
 }
 
-export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,busy=false}:{mod:PlannerMod;items:Map<string,DetailItem>;snapshot:ModPlannerSnapshot|null;en:boolean;onClose:()=>void;onFavorite?:(id:string,enabled:boolean)=>void;busy?:boolean}){
+export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,onPlanFarm,inFarmRoute=false,busy=false}:{mod:PlannerMod;items:Map<string,DetailItem>;snapshot:ModPlannerSnapshot|null;en:boolean;onClose:()=>void;onFavorite?:(id:string,enabled:boolean)=>void;onPlanFarm?:(id:string)=>void;inFarmRoute?:boolean;busy?:boolean}){
  const L=(zh:string,english:string)=>en?english:zh;
  const num=(n:number|null|undefined)=>n==null?'—':n.toLocaleString();
  const motion = useMotion(); const {reduced} = motion;
@@ -96,6 +97,8 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
  const favorite=!!snapshot?.favorites?.includes(mod.id);
  const ranks=Object.entries(snapshot?.upgradeCountsByRank?.[mod.id]??{}).filter(([,count])=>count>0).sort(([a],[b])=>Number(b)-Number(a));
  const rarityTone=modRarityTone(mod.rarity);
+ const variant=classifyModVariant({id:mod.id,name:item?.name,rarity:mod.rarity,hidden:mod.hidden});
+ const isRetiredVariant=variant!=='standard';
  const categoryText=modCategoryLabel(mod.category,en);
  const rarityText=modRarityLabel(mod.rarity,en);
 
@@ -117,11 +120,14 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
 
  const equippedOn=useMemo(()=>((snapshot?.modUsedBy?.[mod.id])??[]).filter(Boolean),[snapshot?.modUsedBy,mod.id]);
 
- const localizedSources=useMemo(()=>mod.sources.map(s=>{
-  const localized=locationName(s.location);
-  const rot=formatRotation(s.rotation,en);
-  return {...s,localized,rot};
- }).sort((a,b)=>(b.chance??-1)-(a.chance??-1)),[mod.sources,locationName,en]);
+ const localizedSources=useMemo(()=>{
+  if(isRetiredVariant)return [];
+  return mod.sources.map(s=>{
+   const localized=locationName(s.location);
+   const rot=formatRotation(s.rotation,en);
+   return {...s,localized,rot};
+  }).sort((a,b)=>(b.chance??-1)-(a.chance??-1));
+ },[mod.sources,locationName,en,isRetiredVariant]);
 
  const filteredSources=useMemo(()=>localizedSources.filter(s=>searchText(query,s.localized,s.location,s.reward??'',s.rotation??'',s.rot)),[localizedSources,query]);
  const progressPct=ownership.known&&ownership.owned?(mod.maximumRank?Math.min(100,Math.round((currentRank/mod.maximumRank)*100)):100):0;
@@ -167,6 +173,7 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
        <span className={`modDetailBadge rarity-${rarityTone}`}>{rarityText}</span>
        <span className="modDetailBadge">{L(`最高等级 ${mod.maximumRank}`,`Max Rank ${mod.maximumRank}`)}</span>
        <span className={`modDetailBadge status-${statusClass}`}>{statusLabel}</span>
+       {isRetiredVariant&&<span className="modDetailBadge status-legacy">{modVariantBadge(variant,en)}</span>}
       </div>
      </div>
      <div className="modDetailHeaderActions">
@@ -279,6 +286,12 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
 
      <div className="modDetailLinksRow">
       {item&&<WikiLinks name={item.name} zh={item.zh} en={en} itemId={item.id} category={item.category} officialWiki={officialWiki}/>}
+      {onPlanFarm&&!isRetiredVariant&&(
+       <button type="button" className={`modDetailActionBtn modDetailFarmBtn${inFarmRoute?' active':''}`} onClick={()=>{onClose();onPlanFarm(mod.id);}}>
+        <img src="/reference/ui/galaxy.png" alt=""/>
+        <span>{inFarmRoute?L('已在刷取路线 · 去查看','In Farm Route · View'):L('加入刷取路线','Plan Farm Route')}</span>
+       </button>
+      )}
       <button type="button" className="modDetailActionBtn" onClick={askOrdis}>
        <img src="/reference/ui/mods.png" alt=""/>
        <span>{L('问奥迪斯配装与刷法','Ask Ordis for builds & farm')}</span>
@@ -289,9 +302,9 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
       <div className="modDetailSourcesHead">
        <div className="modDetailCardHead">
         <h4>{L('获取途径','Acquisition sources')}</h4>
-        <span className="modDetailCardMeta">{mod.sources.length>0?`${filteredSources.length} / ${mod.sources.length}`:'0'}</span>
+        <span className="modDetailCardMeta">{!isRetiredVariant&&mod.sources.length>0?`${filteredSources.length} / ${mod.sources.length}`:'0'}</span>
        </div>
-       {mod.sources.length>0&&(
+       {!isRetiredVariant&&mod.sources.length>0&&(
         <SearchInput className="modDetailSourceSearch" value={query} onChange={setQuery} ariaLabel={L('搜索来源','Search sources')} clearLabel={L('清空来源搜索','Clear source search')} placeholder={L('搜索掉落节点、敌人或轮次…','Search drop nodes, enemies, or rotations…')}/>
        )}
       </div>
@@ -309,7 +322,15 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
         </div>
        ))}
        {!filteredSources.length&&(
-        <p className="modDetailEmptySources">{mod.sources.length?L('没有匹配的获取途径','No matching acquisition sources'):L('暂无官方掉落来源记录（可能来自活动、商店或集团兑换）','No drop sources listed (may come from events, vendors, or syndicates)')}</p>
+        <p className="modDetailEmptySources">
+         {variant==='flawed'
+          ?L('该 MOD 为旧版「瑕（破损）」变体，已从星图任务掉落中移除且无法交易（仅可在地球铁醒杂货堆以 5,000 星币购买纪念），请查看常规版本。','Retired Flawed MOD variant: removed from Star Chart drops and untradable (only available as a novelty in Iron Wake for 5,000 Credits). Use the standard version instead.')
+          :variant==='legacy'
+           ?L('该条目为 Warframe 旧版内部变体，游戏内已无法常规获取或交易，请查看同名常规版本。','Legacy internal Warframe MOD variant: unobtainable and untradable in-game. Use the standard version instead.')
+           :mod.sources.length
+            ?L('没有匹配的获取途径','No matching acquisition sources')
+            :L('暂无官方掉落来源记录（可能来自活动、商店或集团兑换）','No drop sources listed (may come from events, vendors, or syndicates)')}
+        </p>
        )}
       </div>
      </section>
@@ -322,6 +343,12 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
        :L('仅收藏追踪，不计入升级预算','Tracked in favorites only')}
      </span>
      <div className="modDetailFooterBtns">
+      {onPlanFarm&&!isRetiredVariant&&(
+       <button type="button" className={`modDetailPlanBtn modDetailFarmBtn${inFarmRoute?' active':''}`} onClick={()=>{onClose();onPlanFarm(mod.id);}}>
+        <img src="/reference/ui/galaxy.png" alt=""/>
+        <span>{inFarmRoute?L('查看刷取路线','View Farm Route'):L('加入刷取路线','Plan Farm Route')}</span>
+       </button>
+      )}
       <button type="button" className={`modDetailPlanBtn${favorite?' active':''}`} disabled={!onFavorite||busy} onClick={()=>onFavorite?.(mod.id,!favorite)}>
        <img src={`/reference/ui/${favorite?'star2.png':'starEmpty.png'}`} alt=""/>
        <span>{favorite?L('取消收藏','Remove favorite'):mod.upgradeSupported?L('加入升级计划','Add to upgrade plan'):L('加入收藏','Favorite')}</span>

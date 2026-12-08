@@ -241,6 +241,7 @@ test('InventorySaleSummary renders focusable trigger without nested raw title ov
   '@tauri-apps/api/core':{invoke:async()=>({data:[]})},
   './api':{native:false},
   './MarketAccount':{useMarketSession:()=>({connected:false,platform:'pc'})},
+  './MarketPreferences':{useMarketPreferences:()=>({preferences:{},update:()=>{}})},
   './saleAvailability':{saleAvailability:()=>[]},
   './saleFilter':{buildListedBySlug:()=>null,countOverlisted:()=>0,resolveListedForItem:()=>null},
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},

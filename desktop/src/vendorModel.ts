@@ -1,6 +1,6 @@
 export type VendorItem={id:string;name:string;zh:string;image:string;imageUrl?:string;category:string};
 export const vendorId=(id:string)=>id.replace('/StoreItems/','/');
-export function vendorGroup(item:VendorItem|undefined,id:string){if(item?.category==='mod'||id.includes('/Mods/'))return 'mods';if(['primary','secondary','melee','archgun','archmelee'].includes(item?.category??''))return 'weapons';if(item?.category==='cosmetic'||id.includes('/Skins/'))return 'cosmetics';return 'other';}
+export function vendorGroup(item:VendorItem|undefined,id:string){if(item?.category==='mod'||id.includes('/Mods/'))return 'mods';if(['primary','secondary','melee','archgun','archmelee','amp'].includes(item?.category??''))return 'weapons';if(item?.category==='cosmetic'||id.includes('/Skins/'))return 'cosmetics';return 'other';}
 export type VendorOffer={itemId:string;expiry:string;quantity:number;prices:{itemId:string;quantity:number}[];purchaseLimit:number|null;element:string|null;bonusPercent:number|null};
 export type VendorSnapshot={id:string;capturedAt:string;expiry:string|null;offers:VendorOffer[];error:string|null};
 export const currencyIds={steel:'/Lotus/Types/Items/MiscItems/SteelEssence',holokey:'/Lotus/Types/Items/MiscItems/GranumBucks',coda:'/Lotus/Types/Items/MiscItems/CodaWeaponBucks'};

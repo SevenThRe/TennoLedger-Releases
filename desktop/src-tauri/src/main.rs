@@ -1001,6 +1001,8 @@ fn main() {
             ordis_voice_sidecar::ordis_voice_pack_download,
             ordis_voice_sidecar::ordis_voice_pack_remove,
             ordis_voice_sidecar::ordis_sapi_tts_synthesize,
+            ordis_voice_sidecar::ordis_sherpa_tts_synthesize,
+            ordis_voice_sidecar::ordis_sherpa_stt_transcribe,
             audio_session::audio_session_duck,
             audio_session::audio_session_vc_active,
             audio_session::audio_session_output_level,

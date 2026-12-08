@@ -428,7 +428,12 @@ impl Store {
   tx.commit().map_err(|e|e.to_string())?;Ok(Self{db,collection_cache:Mutex::new(HashMap::new())})
  }
  pub fn load(&self)->Result<Dataset,String>{self.load_scope(&self.active_scope()?)}
- pub fn save(&self,data:&Dataset)->Result<(),String>{write_data(&self.db,&self.active_scope()?,data)}
+ pub fn save(&self,data:&Dataset)->Result<(),String>{
+  let scope=self.active_scope()?;
+  let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;
+  write_data(&tx,&scope,data)?;
+  tx.commit().map_err(|e|e.to_string())
+ }
  pub fn export_backup(&self)->Result<String,String>{
   let (active, accounts) = self.collect_account_backups()?;
   let active_account = accounts

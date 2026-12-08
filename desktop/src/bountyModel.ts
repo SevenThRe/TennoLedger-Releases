@@ -274,8 +274,6 @@ export type BountyFarmingRecommendation={
  titleEn:string;
  playstyleZh:string;
  playstyleEn:string;
- summaryZh:string;
- summaryEn:string;
  ayaRateLabelZh:string;
  ayaRateLabelEn:string;
  target:BountySubscriptionTarget;
@@ -291,7 +289,10 @@ export type BountyJobOption={
 
 export const CETUS_SEARCH_AND_RESCUE_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc';
 export const CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache';
-export const CETUS_AYA_FARM_TIERS=['tier5','steelPath'] as const;
+export const VENUS_NETWORK_COLLAPSE_JOB_TYPE='/Lotus/Types/Gameplay/Venus/Jobs/VenusCullJobAssassinate';
+export const VENUS_HUNTER_KILLER_JOB_TYPE='/Lotus/Types/Gameplay/Venus/Jobs/VenusCullJobExterminate';
+export const AYA_FARM_TIERS=['tier5','steelPath'] as const;
+export const CETUS_AYA_FARM_TIERS=AYA_FARM_TIERS;
 
 export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation[]=[
  {
@@ -299,18 +300,16 @@ export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation
   goal:'aya',
   syndicate:'CetusSyndicate',
   jobType:CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
-  tierKeys:CETUS_AYA_FARM_TIERS,
+  tierKeys:AYA_FARM_TIERS,
   titleZh:'搜索并救援',
   titleEn:'Search and Rescue',
   playstyleZh:'单刷 / 组队',
   playstyleEn:'Solo / Squad',
-  summaryZh:'强制罚站等待阶段最少，最终阶段为救援人质，配合 Volt/Nova 加速或 Archwing 几秒即可结束，单刷和组队都很丝滑。',
-  summaryEn:'Fewest forced wait stages; final hostage rescue finishes in seconds with Volt/Nova speed or Archwing — smooth solo and in squads.',
   ayaRateLabelZh:'5级 / 钢铁 · 阿耶 33% / 终段 38.8%',
   ayaRateLabelEn:'T5 / SP · Aya 33% / Final 38.8%',
   target:{
    syndicate:'CetusSyndicate',
-   tierKeys:CETUS_AYA_FARM_TIERS,
+   tierKeys:AYA_FARM_TIERS,
    rarity:'all',
    itemId:null,
    jobTypes:[CETUS_SEARCH_AND_RESCUE_JOB_TYPE],
@@ -321,22 +320,60 @@ export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation
   goal:'aya',
   syndicate:'CetusSyndicate',
   jobType:CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
-  tierKeys:CETUS_AYA_FARM_TIERS,
+  tierKeys:AYA_FARM_TIERS,
   titleZh:'找出遗失的器物',
   aliasZh:'寻找隐藏的神器',
   titleEn:'Find the Hidden Artifact',
   playstyleZh:'极限车队',
   playstyleEn:'Speedrun Squad',
-  summaryZh:'极限速刷车队首选，只要随出的阶段里没有「洞穴储藏箱」，全程无卡点，刷取阿耶效率极高。',
-  summaryEn:'Speedrun squad favorite — as long as no Cave Cache stage rolls, there are zero bottlenecks for top Aya farming speed.',
   ayaRateLabelZh:'5级 / 钢铁 · 阿耶 33% / 终段 38.8%',
   ayaRateLabelEn:'T5 / SP · Aya 33% / Final 38.8%',
   target:{
    syndicate:'CetusSyndicate',
-   tierKeys:CETUS_AYA_FARM_TIERS,
+   tierKeys:AYA_FARM_TIERS,
    rarity:'all',
    itemId:null,
    jobTypes:[CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE],
+  },
+ },
+ {
+  id:'solaris-aya-network-collapse',
+  goal:'aya',
+  syndicate:'SolarisSyndicate',
+  jobType:VENUS_NETWORK_COLLAPSE_JOB_TYPE,
+  tierKeys:AYA_FARM_TIERS,
+  titleZh:'网络崩溃',
+  titleEn:'Network Collapse',
+  playstyleZh:'单刷 / 组队',
+  playstyleEn:'Solo / Squad',
+  ayaRateLabelZh:'5级 / 钢铁 · 阿耶 20% / 终段 33.3%',
+  ayaRateLabelEn:'T5 / SP · Aya 20% / Final 33.3%',
+  target:{
+   syndicate:'SolarisSyndicate',
+   tierKeys:AYA_FARM_TIERS,
+   rarity:'all',
+   itemId:null,
+   jobTypes:[VENUS_NETWORK_COLLAPSE_JOB_TYPE],
+  },
+ },
+ {
+  id:'solaris-aya-hunter-killer',
+  goal:'aya',
+  syndicate:'SolarisSyndicate',
+  jobType:VENUS_HUNTER_KILLER_JOB_TYPE,
+  tierKeys:AYA_FARM_TIERS,
+  titleZh:'猎人杀手',
+  titleEn:'Hunter-Killer',
+  playstyleZh:'单刷 / 组队',
+  playstyleEn:'Solo / Squad',
+  ayaRateLabelZh:'5级 / 钢铁 · 阿耶 20% / 终段 33.3%',
+  ayaRateLabelEn:'T5 / SP · Aya 20% / Final 33.3%',
+  target:{
+   syndicate:'SolarisSyndicate',
+   tierKeys:AYA_FARM_TIERS,
+   rarity:'all',
+   itemId:null,
+   jobTypes:[VENUS_HUNTER_KILLER_JOB_TYPE],
   },
  },
 ];
@@ -1140,7 +1177,7 @@ export function subscriptionIconVisual(sub:BountySubscription):BountySubscriptio
  const singleMissionIcon=missions.length===1
   ?missionTypeIconPath(missions[0],sub.syndicate)
   :null;
- const isAyaRec=isCetusAyaRecommendedSubscription(sub);
+ const isAyaRec=isAyaRecommendedSubscription(sub);
  const overlayIcon=isAyaRec
   ?'/reference/ui/aya.webp'
   :(singleMissionIcon
@@ -2002,17 +2039,26 @@ export function findRecommendationSubscriptionState(
  return {exact,coveredBy};
 }
 
-export function isCetusAyaRecommendedSubscription(sub:BountySubscription):boolean{
- if(sub.syndicate!=='CetusSyndicate'||sub.itemId)return false;
+export function recommendedAyaJobTypesForSyndicate(syndicate:string):string[]{
+ return BOUNTY_FARMING_RECOMMENDATIONS
+  .filter(rec=>rec.syndicate===syndicate)
+  .map(rec=>rec.jobType);
+}
+
+export function isAyaRecommendedSubscription(sub:BountySubscription):boolean{
+ if(sub.itemId||sub.syndicate==='all')return false;
  const jobTypes=effectiveSubscriptionJobTypes(sub);
  if(jobTypes.length===0)return false;
- const ayaJobs=new Set<string>([
-  CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
-  CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
- ]);
- if(!jobTypes.every(jt=>ayaJobs.has(jt)))return false;
  const tiers=effectiveSubscriptionTiers(sub);
- return tiers.every(t=>t==='tier5'||t==='steelPath');
+ if(tiers.length===0)return false;
+ return jobTypes.every(jt=>{
+  const rec=RECOMMENDATION_BY_ID.get(`${sub.syndicate}|${jt}`);
+  return Boolean(rec&&tiers.every(t=>rec.tierKeys.includes(t)));
+ });
+}
+
+export function isCetusAyaRecommendedSubscription(sub:BountySubscription):boolean{
+ return sub.syndicate==='CetusSyndicate'&&isAyaRecommendedSubscription(sub);
 }
 
 export function listSyndicateJobOptions(
@@ -2383,7 +2429,7 @@ export function describeBountySubscription(
  }
 
  const hubHasModes=(SYNDICATE_CANONICAL_MISSIONS[sub.syndicate]?.length??0)>0;
- const ayaFastTag=isCetusAyaRecommendedSubscription(sub)
+ const ayaFastTag=isAyaRecommendedSubscription(sub)
   ?(en?'Aya Fast Farm':'阿耶速刷')
   :'';
  const title=filterText

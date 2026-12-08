@@ -55,40 +55,60 @@ impl Limiter {
     }
 
     fn wait_interactive(&self) -> Result<(), String> {
-        let sleep_for = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut slot = if let Some(until) = state.backoff_until {
+            if until > now {
+                let candidate = state.next_slot.max(until);
+                let wait = candidate.saturating_duration_since(now);
+                if wait > self.interactive_fail_fast {
+                    let secs = until.saturating_duration_since(now).as_secs().max(1);
+                    return Err(crate::i18n_error::with_params(
+                        "WM_RATE_LIMIT_COOLDOWN",
+                        serde_json::json!({"seconds": secs}),
+                    ));
+                }
+                candidate
+            } else {
+                state.backoff_until = None;
+                state.next_slot.max(now)
+            }
+        } else {
+            state.next_slot.max(now)
+        };
+        state.next_slot = slot + self.slot_spacing;
+        state.interactive_grace_until = Some(slot + self.interactive_grace);
+        self.notify.notify_all();
+
+        loop {
             let now = Instant::now();
-            let sleep_for = if let Some(until) = state.backoff_until {
+            if let Some(until) = state.backoff_until {
                 if until > now {
-                    let remaining = until - now;
-                    if remaining > self.interactive_fail_fast {
-                        let secs = remaining.as_secs().max(1);
-                        return Err(crate::i18n_error::with_params("WM_RATE_LIMIT_COOLDOWN", serde_json::json!({"seconds": secs})));
+                    if until > slot {
+                        slot = until;
                     }
-                    let slot = state.next_slot.max(until);
-                    state.next_slot = slot + self.slot_spacing;
-                    state.interactive_grace_until = Some(slot + self.interactive_grace);
-                    slot.saturating_duration_since(now)
+                    let wait = slot.saturating_duration_since(now);
+                    if wait > self.interactive_fail_fast {
+                        let secs = until.saturating_duration_since(now).as_secs().max(1);
+                        return Err(crate::i18n_error::with_params(
+                            "WM_RATE_LIMIT_COOLDOWN",
+                            serde_json::json!({"seconds": secs}),
+                        ));
+                    }
                 } else {
                     state.backoff_until = None;
-                    let slot = state.next_slot.max(now);
-                    state.next_slot = slot + self.slot_spacing;
-                    state.interactive_grace_until = Some(slot + self.interactive_grace);
-                    slot.saturating_duration_since(now)
                 }
-            } else {
-                let slot = state.next_slot.max(now);
-                state.next_slot = slot + self.slot_spacing;
-                state.interactive_grace_until = Some(slot + self.interactive_grace);
-                slot.saturating_duration_since(now)
-            };
-            self.notify.notify_all();
-            sleep_for
-        };
-        if !sleep_for.is_zero() {
-            std::thread::sleep(sleep_for);
+            }
+            if now >= slot {
+                return Ok(());
+            }
+            let remaining = slot.saturating_duration_since(now);
+            let (next_state, _) = self
+                .notify
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next_state;
         }
-        Ok(())
     }
 
     fn wait_background_cancellable(&self, stop: &AtomicBool) -> bool {

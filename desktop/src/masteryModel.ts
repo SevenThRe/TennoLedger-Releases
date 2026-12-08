@@ -162,8 +162,8 @@ export function projectedPreviewWidths(p:ProjectedProgress,favorites:number,hove
   hoverTargetRank,
  };
 }
-export const knownRank=(s:MasterySnapshot|null,id:string):number|null=>s?.ranks[id]??(s?.masteryAccount?.ranksComplete?0:null);
-export const knownCount=(s:MasterySnapshot|null,id:string):number|null=>s?(s.counts[id]??(isInventoryAvailable(s)?0:null)):null;
+export const knownRank=(s:MasterySnapshot|null,id:string):number|null=>s?.ranks?.[id]??(s?.masteryAccount?.ranksComplete?0:null);
+export const knownCount=(s:MasterySnapshot|null,id:string):number|null=>s?(s.counts?.[id]??(isInventoryAvailable(s)?0:null)):null;
 export type MasteryPart={itemId:string;quantity:number;ownedItemId?:string};
 // Blueprints and already-built equivalents satisfy the same acquisition requirement.
 export function masteryPartCount(s:MasterySnapshot|null,p:MasteryPart):number|null{
@@ -194,7 +194,7 @@ export const potential=(i:MasteryItem,s:MasterySnapshot|null)=>{const r=knownRan
 export const founderIds=new Set(["/Lotus/Powersuits/Excalibur/ExcaliburPrime","/Lotus/Weapons/Tenno/Pistol/LatoPrime","/Lotus/Weapons/Tenno/Melee/LongSword/SkanaPrime"]);
 export function summary(items:MasteryItem[],s:MasterySnapshot|null,hideFounders=false){
  items=items.filter(i=>!hideFounders||!founderIds.has(i.id)||(knownCount(s,i.id)??0)>0);
- const groups=[['warframe','archwing'],['primary','secondary','melee','archgun','archmelee'],['pet','sentinel','sentinelweapon']];
+ const groups=[['warframe','archwing'],['primary','secondary','melee','archgun','archmelee','amp'],['pet','sentinel','sentinelweapon']];
  const content=groups.map(g=>{const list=items.filter(i=>g.includes(i.category)&&i.maxRank>0&&!i.name.startsWith('Kavasa Prime'));return {current:list.filter(i=>(knownRank(s,i.id)??-1)>=i.maxRank).length,max:list.length,known:list.every(i=>knownRank(s,i.id)!==null)};});
  const prime=items.filter(i=>i.prime&&i.maxRank>0&&['warframe','archwing','primary','secondary','melee','archgun','archmelee','pet'].includes(i.category));
  const unlocked=(i:MasteryItem)=>(knownCount(s,i.id)??0)>0||(knownRank(s,i.id)??-1)>=i.maxRank;

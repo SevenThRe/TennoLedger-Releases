@@ -16,10 +16,10 @@ import {
 } from './motionModel';
 
 const PROFILE_LABELS: Record<MotionProfileId, [string, string]> = {
-  orokin: ['奥罗金精密', 'Orokin Crisp'],
-  fluid: ['灵动弹簧', 'Fluid Spring'],
-  snappy: ['极速干脆', 'Tactical Snappy'],
-  reduced: ['轻量淡入', 'Subtle Reduced'],
+  orokin: ['标准均衡', 'Standard'],
+  fluid: ['柔和弹簧', 'Fluid Spring'],
+  snappy: ['极速干脆', 'Snappy'],
+  reduced: ['轻量淡入', 'Reduced'],
 };
 
 type PreviewTab = 'foundry' | 'market' | 'relic';

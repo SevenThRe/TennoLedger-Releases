@@ -417,25 +417,20 @@ export function createReleaseControlServer(options = {}) {
         }
 
         const signedConfig = getSignedConfig(channel);
-        const manifestEnvelope = selected
+        const manifest = selected
           ? {
-              manifest: {
-                channel: selected.channel,
-                version: selected.version,
-                downloadUrl: selected.downloadUrl,
-                sha256: selected.sha256,
-                signature: selected.signature,
-                notes: selected.notes,
-              },
-              controlSignature: signControlPayload(
-                {
-                  channel: selected.channel,
-                  version: selected.version,
-                  downloadUrl: selected.downloadUrl,
-                  sha256: selected.sha256,
-                },
-                keypair.privateKeyPem,
-              ),
+              channel: selected.channel,
+              version: selected.version,
+              downloadUrl: selected.downloadUrl,
+              sha256: selected.sha256,
+              signature: selected.signature,
+              notes: selected.notes,
+            }
+          : null;
+        const manifestEnvelope = manifest
+          ? {
+              manifest,
+              controlSignature: signControlPayload(manifest, keypair.privateKeyPem),
             }
           : null;
 

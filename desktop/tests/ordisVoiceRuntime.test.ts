@@ -814,3 +814,123 @@ test('speakOrdisText synthesizes Gemini 3.8 TTS Interactions JSON WAV and probes
     assert.equal(fetchCalls[3].url, 'http://127.0.0.1:8788/v1beta/models');
   });
 });
+
+test('cloud TTS auto-falls back to local synthesizer on HTTP 429 when ttsCloudFallbackLocal is enabled', async () => {
+  const localWav = makeTinyWavBytes();
+
+  await withMockBrowserVoiceEnv(async ({ setFetchHandler }) => {
+    setFetchHandler(async () => {
+      return new Response(JSON.stringify({ error: { code: 429, message: 'Quota exceeded' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const fallbackCalls: string[] = [];
+    const basePrefs = {
+      ...defaultOrdisVoicePrefs(),
+      ttsEnabled: true,
+      ...buildTtsProviderSwitchPatch('gemini_tts'),
+      ttsBaseUrl: 'http://127.0.0.1:8788/v1beta',
+      ttsCloudFallbackLocal: true,
+    };
+
+    // 1. Enabled fallback recovers seamlessly on HTTP 429
+    await speakOrdisText('指挥官，系统一切正常。', basePrefs, 'zh', {
+      localFallbackSynth: async text => {
+        fallbackCalls.push(text);
+        return localWav;
+      },
+    });
+    assert.equal(fallbackCalls.length, 1);
+
+    // 2. Disabled fallback surfaces the HTTP 429 error directly
+    await assert.rejects(
+      () =>
+        speakOrdisText(
+          '指挥官，系统一切正常。',
+          { ...basePrefs, ttsCloudFallbackLocal: false },
+          'zh',
+          {
+            localFallbackSynth: async text => {
+              fallbackCalls.push(text);
+              return localWav;
+            },
+          },
+        ),
+      /429/,
+    );
+    assert.equal(fallbackCalls.length, 1);
+
+    // 3. Fallback prefers installed offline Sherpa-ONNX neural TTS before Windows SAPI
+    const order: string[] = [];
+    await speakOrdisText('指挥官，离线神经语音接管播报。', basePrefs, 'zh', {
+      sherpaOfflineSynth: async () => {
+        order.push('sherpa');
+        return localWav;
+      },
+      localFallbackSynth: async () => {
+        order.push('sapi');
+        return localWav;
+      },
+    });
+    assert.deepEqual(order, ['sherpa']);
+
+    // 4. If offline Sherpa is unavailable, seamlessly falls through to Windows SAPI
+    const order2: string[] = [];
+    await speakOrdisText('指挥官，回退至系统语音。', basePrefs, 'zh', {
+      sherpaOfflineSynth: async () => {
+        order2.push('sherpa_err');
+        throw new Error('not installed');
+      },
+      localFallbackSynth: async () => {
+        order2.push('sapi');
+        return localWav;
+      },
+    });
+    assert.deepEqual(order2, ['sherpa_err', 'sapi']);
+  });
+});
+
+test('built-in Sherpa-ONNX offline TTS synthesizes with zero HTTP calls and voice pack status normalizes component flags', async () => {
+  const localWav = makeTinyWavBytes();
+
+  const status = normalizeVoicePackStatusPayload({
+    installed: true,
+    packDir: 'C:\\Users\\Test\\voice-packs',
+    engineKind: 'sherpa_onnx',
+    totalBytes: 345_000_000,
+    downloading: true,
+    progressPct: 48.6,
+    error: null,
+    runtimeInstalled: true,
+    ttsInstalled: true,
+    sttInstalled: false,
+    stageLabel: 'stt',
+  });
+  assert.equal(status.runtimeInstalled, true);
+  assert.equal(status.ttsInstalled, true);
+  assert.equal(status.sttInstalled, false);
+  assert.equal(status.stageLabel, 'stt');
+
+  await withMockBrowserVoiceEnv(async ({ fetchCalls }) => {
+    const sherpaCalls: Array<{ text: string; voice: string; rate: number }> = [];
+    const prefs = {
+      ...defaultOrdisVoicePrefs(),
+      ttsEnabled: true,
+      ...buildTtsProviderSwitchPatch('sherpa_onnx_local'),
+      ttsVoice: '58',
+    };
+
+    await speakOrdisText('指挥官，本地离线神经语音已就绪。', prefs, 'zh', {
+      sherpaOfflineSynth: async (text, voice, rate) => {
+        sherpaCalls.push({ text, voice, rate });
+        return localWav;
+      },
+    });
+
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(sherpaCalls.length, 1);
+    assert.equal(sherpaCalls[0].voice, '58');
+  });
+});

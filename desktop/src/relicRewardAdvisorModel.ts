@@ -305,31 +305,40 @@ function evaluateCandidate(candidate: RelicRewardCandidate): EvaluatedRelicRewar
   };
 }
 
+function progressionTotalScore(item: EvaluatedRelicReward): number {
+  return (
+    (item.effectivePrice ?? 0) +
+    (item.vaulted ? PROGRESSION_VAULTED_BONUS_PLAT : 0) +
+    item.rarityRank * OVERWHELMING_PRICE_DIFF
+  );
+}
+
+function ownedTotalScore(item: EvaluatedRelicReward): number {
+  const base =
+    item.effectivePrice !== null
+      ? ownedDucatAdjustedScore(item.effectivePrice, item.effectiveDucats)
+      : 0;
+  return base + (item.vaulted ? OWNED_VAULTED_TIE_BAND_PLAT : 0);
+}
+
 function compareProgressionNeeded(a: EvaluatedRelicReward, b: EvaluatedRelicReward): number {
-  const pA = a.effectivePrice;
-  const pB = b.effectivePrice;
-  if (pA !== null && pB !== null) {
-    const hi = Math.max(pA, pB);
-    const lo = Math.min(pA, pB);
-    if (hi - lo >= OVERWHELMING_PRICE_DIFF && hi >= OVERWHELMING_PRICE_RATIO * lo) {
-      return pB - pA;
-    }
-  }
+  const scoreA = progressionTotalScore(a);
+  const scoreB = progressionTotalScore(b);
+  if (Math.abs(scoreA - scoreB) > 1e-9) return scoreB - scoreA;
 
   if (a.rarityRank !== b.rarityRank) {
     return b.rarityRank - a.rarityRank;
   }
 
-  if (pA !== null && pB !== null) {
-    const scoreA = pA + (a.vaulted ? PROGRESSION_VAULTED_BONUS_PLAT : 0);
-    const scoreB = pB + (b.vaulted ? PROGRESSION_VAULTED_BONUS_PLAT : 0);
-    if (scoreA !== scoreB) return scoreB - scoreA;
-    if (a.vaulted !== b.vaulted) return a.vaulted ? -1 : 1;
-  } else if (pA !== null || pB !== null) {
+  const pA = a.effectivePrice;
+  const pB = b.effectivePrice;
+  if ((pA !== null) !== (pB !== null)) {
     return pA !== null ? -1 : 1;
-  } else if (a.vaulted !== b.vaulted) {
-    return a.vaulted ? -1 : 1;
   }
+  if (pA !== null && pB !== null && pA !== pB) {
+    return pB - pA;
+  }
+  if (a.vaulted !== b.vaulted) return a.vaulted ? -1 : 1;
 
   const dA = a.effectiveDucats ?? 0;
   const dB = b.effectiveDucats ?? 0;
@@ -341,19 +350,18 @@ function compareProgressionNeeded(a: EvaluatedRelicReward, b: EvaluatedRelicRewa
 function compareOwnedOrFallback(a: EvaluatedRelicReward, b: EvaluatedRelicReward): number {
   const pA = a.effectivePrice;
   const pB = b.effectivePrice;
+  if ((pA !== null) !== (pB !== null)) {
+    return pA !== null ? -1 : 1;
+  }
   if (pA !== null && pB !== null) {
-    if (Math.abs(pA - pB) <= OWNED_VAULTED_TIE_BAND_PLAT && a.vaulted !== b.vaulted) {
-      return a.vaulted ? -1 : 1;
-    }
-    const scoreA = ownedDucatAdjustedScore(pA, a.effectiveDucats);
-    const scoreB = ownedDucatAdjustedScore(pB, b.effectiveDucats);
+    const scoreA = ownedTotalScore(a);
+    const scoreB = ownedTotalScore(b);
     if (Math.abs(scoreA - scoreB) > 1e-9) return scoreB - scoreA;
+    if (a.vaulted !== b.vaulted) return a.vaulted ? -1 : 1;
     const dA = a.effectiveDucats ?? 0;
     const dB = b.effectiveDucats ?? 0;
     if (dA !== dB) return dB - dA;
     if (pA !== pB) return pB - pA;
-  } else if (pA !== null || pB !== null) {
-    return pA !== null ? -1 : 1;
   }
 
   if (a.vaulted !== b.vaulted) return a.vaulted ? -1 : 1;
@@ -422,7 +430,7 @@ function buildReasonTags(
       } else if (topPrice - item.effectivePrice > 0 && topPrice - item.effectivePrice <= OWNED_DUCATS_MAX_BONUS_PLAT) {
         zh.push('同价高杜卡德');
         en.push('Ducat tie-break');
-      } else {
+      } else if (item.effectivePrice === topPrice) {
         zh.push('最高价');
         en.push('Top price');
       }

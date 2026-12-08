@@ -141,7 +141,9 @@ function openGrantStore(storagePath, nowFn) {
     }
   }
 
-  const countStmt = db.prepare('SELECT COUNT(*) AS count FROM grants');
+  const activeCountStmt = db.prepare(
+    'SELECT COUNT(*) AS count FROM grants WHERE revoked = 0 AND expires_at > ?',
+  );
   const listStmt = db.prepare(
     'SELECT id, client_tag, title, fields_json, expires_at, updated_at, revoked FROM grants ORDER BY rowid ASC',
   );
@@ -184,7 +186,7 @@ function openGrantStore(storagePath, nowFn) {
     createGrant({ id, tokenHash, clientTag, title, fields, expiresAt, updatedAt, snapshot }) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        const current = Number(countStmt.get()?.count ?? 0);
+        const current = Number(activeCountStmt.get(new Date(nowFn()).toISOString())?.count ?? 0);
         if (current >= MAX_SHARES) {
           throw new BadRequestError('Share limit reached');
         }

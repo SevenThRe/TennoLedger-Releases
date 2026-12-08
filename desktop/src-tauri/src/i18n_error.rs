@@ -178,6 +178,26 @@ fn pre_webview_template(err_code: &str, zh: bool) -> Option<&'static str> {
             "本地离线语音包正在下载中，请稍候。",
             "Local offline voice pack download is currently in progress.",
         ),
+        "ORDIS_SHERPA_TTS_NOT_INSTALLED" => (
+            "尚未下载 Sherpa-ONNX 离线神经语音包（TTS），请先在语音设置中一键下载。",
+            "Sherpa-ONNX offline neural TTS pack is not installed yet; download it in Voice Settings first.",
+        ),
+        "ORDIS_SHERPA_TTS_FAILED" => (
+            "Sherpa-ONNX 本地离线语音合成失败：{detail}",
+            "Sherpa-ONNX offline speech synthesis failed: {detail}",
+        ),
+        "ORDIS_SHERPA_STT_NOT_INSTALLED" => (
+            "尚未下载 Sherpa-ONNX 离线语音识别包（SenseVoice），请先在语音设置中一键下载。",
+            "Sherpa-ONNX offline STT pack (SenseVoice) is not installed yet; download it in Voice Settings first.",
+        ),
+        "ORDIS_SHERPA_STT_FAILED" => (
+            "Sherpa-ONNX 本地离线语音识别失败：{detail}",
+            "Sherpa-ONNX offline speech recognition failed: {detail}",
+        ),
+        "ORDIS_SHERPA_AUDIO_INVALID" => (
+            "待识别的音频格式无效或超过大小上限。",
+            "Input audio for offline recognition is invalid or exceeds size limit.",
+        ),
         "WINDOW_CAPTURE_REGION_INVALID" => (
             "框选截屏区域尺寸无效。",
             "Selected screen capture region dimensions are invalid.",

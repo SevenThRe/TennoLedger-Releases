@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stripJsCommentsForSecurityScan } from './jsScanModel.ts';
 import type { AssistantToolRunRecord } from '../../assistantConfigModel.ts';
 import type { AssistantContext } from '../../assistantModel.ts';
 import {
@@ -745,130 +746,8 @@ export function validateArgsAgainstJsonSchema(
   return { ok: true, value: args };
 }
 
-function stripJsCommentsForForgeScan(source: string): {
-  rawStrings: string;
-  maskedStrings: string;
-} {
-  let rawOut = '';
-  let maskedOut = '';
-  let i = 0;
-  const n = source.length;
-  let quote: '"' | "'" | '`' | null = null;
-  let inLineComment = false;
-  let inBlockComment = false;
-  const templateBraceStack: number[] = [];
-
-  while (i < n) {
-    const ch = source[i];
-    const next = i + 1 < n ? source[i + 1] : '';
-
-    if (inLineComment) {
-      if (ch === '\n') {
-        inLineComment = false;
-        rawOut += '\n';
-        maskedOut += '\n';
-      } else {
-        rawOut += ' ';
-        maskedOut += ' ';
-      }
-      i += 1;
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (ch === '*' && next === '/') {
-        inBlockComment = false;
-        rawOut += '  ';
-        maskedOut += '  ';
-        i += 2;
-      } else if (ch === '\n') {
-        rawOut += '\n';
-        maskedOut += '\n';
-        i += 1;
-      } else {
-        rawOut += ' ';
-        maskedOut += ' ';
-        i += 1;
-      }
-      continue;
-    }
-
-    if (quote !== null) {
-      if (ch === '\\' && i + 1 < n) {
-        rawOut += ch + next;
-        maskedOut += ' ' + (next === '\n' ? '\n' : ' ');
-        i += 2;
-        continue;
-      }
-      if (quote === '`' && ch === '$' && next === '{') {
-        quote = null;
-        templateBraceStack.push(0);
-        rawOut += '${';
-        maskedOut += '${';
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        rawOut += ch;
-        maskedOut += ch;
-      } else {
-        rawOut += ch;
-        maskedOut += ch === '\n' ? '\n' : ' ';
-      }
-      i += 1;
-      continue;
-    }
-
-    if (templateBraceStack.length > 0) {
-      if (ch === '{') {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-      } else if (ch === '}') {
-        const depth = templateBraceStack[templateBraceStack.length - 1];
-        if (depth === 0) {
-          templateBraceStack.pop();
-          quote = '`';
-          rawOut += '}';
-          maskedOut += '}';
-          i += 1;
-          continue;
-        }
-        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
-      }
-    }
-
-    if (ch === '/' && next === '/') {
-      inLineComment = true;
-      rawOut += '  ';
-      maskedOut += '  ';
-      i += 2;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      inBlockComment = true;
-      rawOut += '  ';
-      maskedOut += '  ';
-      i += 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch;
-      rawOut += ch;
-      maskedOut += ch;
-      i += 1;
-      continue;
-    }
-
-    rawOut += ch;
-    maskedOut += ch;
-    i += 1;
-  }
-
-  return { rawStrings: rawOut, maskedStrings: maskedOut };
-}
-
 export function scanForbiddenSandboxConstructs(code: string): string[] {
-  const { rawStrings, maskedStrings } = stripJsCommentsForForgeScan(code);
+  const { rawStrings, maskedStrings } = stripJsCommentsForSecurityScan(code);
   const violations: string[] = [];
   for (const rule of FORBIDDEN_CODE_RULES) {
     const target = rule.scanRawStrings ? rawStrings : maskedStrings;
@@ -2218,7 +2097,7 @@ export function classifyCustomToolSafetyTier(record: {
   sandboxCode: string;
   lastVerifyReportJson?: string;
 }): CapabilitySafetyTier {
-  const scanned = stripJsCommentsForForgeScan(record.sandboxCode);
+  const scanned = stripJsCommentsForSecurityScan(record.sandboxCode);
   if (
     STAGED_ACTION_HINT_RE.test(scanned.maskedStrings) ||
     STAGED_ACTION_RAW_HINT_RE.test(scanned.rawStrings)

@@ -613,6 +613,25 @@ export function computeCryoticNeed(
   const byId = new Map<string, RoutineCatalogItem>();
   for (const item of catalog) byId.set(item.id, item);
 
+  const pendingOutputIds = new Set<string>();
+  for (const [k, qty] of Object.entries(pending)) {
+    if ((qty ?? 0) > 0) pendingOutputIds.add(k);
+  }
+  for (const item of catalog) {
+    const parts = item.recipe?.parts;
+    if (!parts) continue;
+    for (const part of parts) {
+      if (
+        part?.itemId &&
+        /Blueprint$/i.test(part.itemId) &&
+        (pending[part.itemId] ?? 0) > 0
+      ) {
+        pendingOutputIds.add(item.id);
+      }
+    }
+  }
+  const isPending = (id: string) => (pending[id] ?? 0) > 0 || pendingOutputIds.has(id);
+
   const cryoticPerUnit = (
     itemId: string,
     qty: number,
@@ -621,7 +640,7 @@ export function computeCryoticNeed(
   ): number => {
     if (qty <= 0 || path.size > 16) return 0;
     if (itemId === CRYOTIC_ITEM_ID) return qty;
-    if (!skipOwnedCheck && ((counts[itemId] ?? 0) > 0 || (pending[itemId] ?? 0) > 0)) {
+    if (!skipOwnedCheck && ((counts[itemId] ?? 0) > 0 || isPending(itemId))) {
       return 0;
     }
     const item = byId.get(itemId);
@@ -650,7 +669,7 @@ export function computeCryoticNeed(
     const maxRank = item.maxRank && item.maxRank > 0 ? item.maxRank : 30;
     const rank = ranks[item.id] ?? 0;
     if (rank >= maxRank) continue;
-    if ((counts[item.id] ?? 0) > 0 || (pending[item.id] ?? 0) > 0) continue;
+    if ((counts[item.id] ?? 0) > 0 || isPending(item.id)) continue;
 
     const cryotic = cryoticPerUnit(item.id, 1, new Set(), true);
     if (cryotic > 0) {
@@ -971,12 +990,12 @@ function isInCurrentUtcWeek(iso: string | null | undefined, now: number): boolea
   return ts >= start && ts < start + 7 * 86_400_000;
 }
 
-function isInCurrentUtcWeekInclusive(iso: string | null | undefined, now: number): boolean {
+function isInCurrentUtcWeekResetDeadline(iso: string | null | undefined, now: number): boolean {
   if (!iso) return false;
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return false;
   const start = utcWeekStartMs(now);
-  return ts >= start && ts <= start + 7 * 86_400_000;
+  return ts > start && ts <= start + 7 * 86_400_000 && ts > now;
 }
 
 function isInWindow(iso: string | null | undefined, activation: string, expiry: string): boolean {
@@ -1065,7 +1084,6 @@ export function evaluateRoutineTasks(options: {
     const sortieSnapshotFresh = Boolean(
       activity &&
         (sortieIdMatched ||
-          activityCurrentDaily ||
           (sortie
             ? isInWindow(activity.capturedAt, sortie.activation, sortie.expiry)
             : isInSortieResetWindow(activity.capturedAt, resets.sortie))),
@@ -1111,15 +1129,6 @@ export function evaluateRoutineTasks(options: {
             n => completedSet.has(n) || completedSet.has(`${n}_${sortie.id}`),
           ).length;
           if (nodeStages > stagesDone) stagesDone = nodeStages;
-          if (
-            stagesDone === 0 &&
-            !rewardIdContradictsSortie &&
-            !activity.lastSortieRewardId &&
-            activity.lastSortieRewardAt &&
-            isInCurrentUtcDay(activity.lastSortieRewardAt, now)
-          ) {
-            stagesDone = 3;
-          }
         }
       }
     }
@@ -1488,7 +1497,7 @@ export function evaluateRoutineTasks(options: {
     if (activityCurrentWeekly && activity) {
       source = 'inventory';
       const resetCurrent =
-        !activity.entratiVaultResetAt || isInCurrentUtcWeekInclusive(activity.entratiVaultResetAt, now);
+        !activity.entratiVaultResetAt || isInCurrentUtcWeekResetDeadline(activity.entratiVaultResetAt, now);
       const vaultUsed =
         resetCurrent && typeof activity.entratiVaultCount === 'number'
           ? Math.max(0, activity.entratiVaultCount)

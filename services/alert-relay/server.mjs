@@ -155,8 +155,11 @@ export function createAlertRelayServer(options = {}) {
   );
   const deleteRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ?');
   const deleteOwnerRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ? AND owner_id = ?');
-  const markTriggeredStmt = db.prepare(
-    'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ?',
+  const claimCooldownStmt = db.prepare(
+    'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ? AND (last_triggered_at_ms = 0 OR (? - last_triggered_at_ms) >= cooldown_sec * 1000)',
+  );
+  const revertCooldownStmt = db.prepare(
+    'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ? AND last_triggered_at_ms = ?',
   );
   const insertDeliveryStmt = db.prepare(
     'INSERT INTO delivery_log (id, rule_id, channel, title, status, http_status, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -363,15 +366,17 @@ export function createAlertRelayServer(options = {}) {
             if (matchedRuleIds.has(rule.id)) continue;
             const alert = matchRuleAgainstEvent(rule, event, nowMs);
             if (!alert) continue;
+            const claimed = claimCooldownStmt.run(nowMs, rule.id, nowMs);
+            if (claimed.changes === 0) continue;
             matchedRuleIds.add(rule.id);
-            tasks.push({ rule, alert });
+            tasks.push({ rule, alert, prevTriggeredAtMs: rule.lastTriggeredAtMs });
           }
         }
 
         const deliveries = await runWithConcurrency(
           tasks,
           dispatchConcurrency,
-          async ({ rule, alert }) => {
+          async ({ rule, alert, prevTriggeredAtMs }) => {
             const dispatchReq = buildChannelDispatchRequest(rule.channel, rule.target, alert);
             let statusText = 'sent';
             let httpStatus = 200;
@@ -407,7 +412,8 @@ export function createAlertRelayServer(options = {}) {
 
             if (statusText === 'sent') {
               rule.lastTriggeredAtMs = nowMs;
-              markTriggeredStmt.run(nowMs, rule.id);
+            } else {
+              revertCooldownStmt.run(prevTriggeredAtMs, rule.id, nowMs);
             }
             const deliveryId = randomUUID();
             const deliveredAt = new Date(nowMs).toISOString();

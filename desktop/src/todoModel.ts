@@ -350,7 +350,11 @@ export function sanitizeTodoTrigger(raw: unknown): TodoTrigger {
     case 'bounty_reward': {
       const query = sanitizeText(obj.query, 100);
       const itemId = sanitizeOptionalText(obj.itemId, 180);
-      const syndicateTag = sanitizeOptionalText(obj.syndicateTag, 64);
+      const rawSyndicateTag = sanitizeOptionalText(obj.syndicateTag, 64);
+      const syndicateTag =
+        rawSyndicateTag?.toLowerCase() === 'ostronsyndicate'
+          ? 'CetusSyndicate'
+          : rawSyndicateTag;
       if (!query && !itemId && !syndicateTag) {
         return { kind: 'always' };
       }

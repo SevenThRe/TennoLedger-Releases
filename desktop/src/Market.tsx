@@ -361,7 +361,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
   if(String(m.slug).endsWith('_set')){const matches=setContracts.filter(s=>s.slug===m.slug&&s.parentId===m.gameRef);return matches.length===1?inventorySetState(matches[0],inventory as any).ready:null;}
   if(String(m.slug).endsWith('_relic'))return marketRelicOwned(inventory as any,relics,m.slug,r.subtype);
   if(r.subtype!=null)return null;
-  if(m.maxRank!=null){if(r.rank==null)return null;return orderOwned(m,undefined,inventory,null,r);}
+  if(m.maxRank!=null){if(r.rank==null)return null;return orderOwned(m,catalogById.get(m.gameRef),inventory,null,r);}
   const local=catalogById.get(m.gameRef);
   if(local&&['mod','arcane'].includes(local.category))return null;
   if(local?.maxRank>0){const counts=inventory.unrankedEquipmentCounts;if(!counts)return null;const n=counts[m.gameRef]??0;return Number.isSafeInteger(n)&&n>=0?n:null;}

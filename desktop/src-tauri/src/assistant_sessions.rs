@@ -45,7 +45,12 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_JSON_BYTES: usize = 512 * 1024;
 const DEFAULT_PRUNE_KEEP: usize = 60;
 
-struct ManagedConnection(Mutex<Option<Connection>>);
+const MAX_RECALL_COUNT: i64 = 1_000_000_000;
+
+struct ManagedConnection {
+    slot: Mutex<Option<Connection>>,
+    db_path: PathBuf,
+}
 
 struct ManagedConnectionGuard<'a>(MutexGuard<'a, Option<Connection>>);
 
@@ -64,14 +69,22 @@ impl DerefMut for ManagedConnectionGuard<'_> {
 }
 
 impl ManagedConnection {
-    fn new(conn: Connection) -> Self {
-        Self(Mutex::new(Some(conn)))
+    fn new(conn: Connection, db_path: PathBuf) -> Self {
+        Self {
+            slot: Mutex::new(Some(conn)),
+            db_path,
+        }
     }
 
     fn lock(&self) -> Result<ManagedConnectionGuard<'_>, ()> {
-        let guard = self.0.lock().map_err(|_| ())?;
+        let mut guard = self.slot.lock().map_err(|_| ())?;
         if guard.is_none() {
-            return Err(());
+            if self.db_path == Path::new(":memory:") {
+                return Err(());
+            }
+            let reopened = AssistantSessionStore::open_initialized_connection(&self.db_path)
+                .map_err(|_| ())?;
+            *guard = Some(reopened);
         }
         Ok(ManagedConnectionGuard(guard))
     }
@@ -1421,7 +1434,7 @@ impl AssistantSessionStore {
         let conn = Self::open_initialized_connection(path)?;
         Ok(Self {
             db_path: path.to_path_buf(),
-            db: ManagedConnection::new(conn),
+            db: ManagedConnection::new(conn, path.to_path_buf()),
             migrated_scopes: Mutex::new(HashSet::new()),
         })
     }
@@ -1432,7 +1445,7 @@ impl AssistantSessionStore {
     ) -> Result<T, String> {
         let mut guard = self
             .db
-            .0
+            .slot
             .lock()
             .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         if self.db_path == Path::new(":memory:") {
@@ -2266,7 +2279,7 @@ impl AssistantSessionStore {
             .map(str::trim)
             .filter(|s| valid_id(s))
             .map(str::to_string);
-        let safe_recall_count = input.recall_count.unwrap_or(0).max(0);
+        let safe_recall_count = input.recall_count.unwrap_or(0).clamp(0, MAX_RECALL_COUNT);
         let last_used = input.last_used_at_ms.unwrap_or(input.updated_at_ms);
         let (explicit_entities_json, explicit_relations_json) =
             sanitize_memory_entities_and_relations(input);
@@ -2814,14 +2827,15 @@ impl AssistantSessionStore {
                 let changed = tx
                     .execute(
                         "UPDATE ordis_memories
-                         SET last_used_at_ms = ?1, recall_count = recall_count + 1
+                         SET last_used_at_ms = ?1,
+                             recall_count = CASE WHEN recall_count < 1000000000 THEN recall_count + 1 ELSE 1000000000 END
                          WHERE id = ?2 AND account_scope = ?3",
                         params![now_ms, &hit.record.id, &safe_scope],
                     )
                     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
                 if changed > 0 {
                     hit.record.last_used_at_ms = now_ms;
-                    hit.record.recall_count += 1;
+                    hit.record.recall_count = hit.record.recall_count.saturating_add(1).min(MAX_RECALL_COUNT);
                 }
             }
             tx.commit()
@@ -2862,7 +2876,8 @@ impl AssistantSessionStore {
             updated += tx
                 .execute(
                     "UPDATE ordis_memories
-                     SET last_used_at_ms = ?1, recall_count = recall_count + 1
+                     SET last_used_at_ms = ?1,
+                         recall_count = CASE WHEN recall_count < 1000000000 THEN recall_count + 1 ELSE 1000000000 END
                      WHERE id = ?2 AND account_scope = ?3",
                     params![ts, id, &safe_scope],
                 )
@@ -4198,7 +4213,13 @@ fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrdisMemoryRecord
         memory_type: row.get::<_, Option<String>>(10)?.unwrap_or_else(default_memory_type),
         valid_until_ms: row.get(11)?,
         superseded_by: row.get(12)?,
-        recall_count: row.get::<_, Option<i64>>(13)?.unwrap_or(0),
+        recall_count: match row.get_ref(13)? {
+            rusqlite::types::ValueRef::Integer(v) => v.clamp(0, MAX_RECALL_COUNT),
+            rusqlite::types::ValueRef::Real(v) if v.is_finite() => {
+                (v.clamp(0.0, MAX_RECALL_COUNT as f64)) as i64
+            }
+            _ => 0,
+        },
         entities,
         relations,
         created_at_ms: row.get(14)?,

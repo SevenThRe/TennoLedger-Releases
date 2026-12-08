@@ -32,6 +32,36 @@ function dropChanceTier(chance:number|null):'high'|'mid'|'low'|'unknown'{
  return 'low';
 }
 
+const bodyInertLocks=new WeakMap<HTMLElement,{count:number;initialInert:boolean}>();
+
+function acquireBodyInert(exclude:HTMLElement|null):HTMLElement[]{
+ const locked:HTMLElement[]=[];
+ for(const child of Array.from(document.body.children)){
+  if(!(child instanceof HTMLElement)||child===exclude||child.dataset.modDetailsOverlay==='true')continue;
+  const existing=bodyInertLocks.get(child);
+  if(existing){
+   existing.count+=1;
+  }else{
+   bodyInertLocks.set(child,{count:1,initialInert:child.inert});
+  }
+  child.inert=true;
+  locked.push(child);
+ }
+ return locked;
+}
+
+function releaseBodyInert(locked:readonly HTMLElement[]):void{
+ for(const element of locked){
+  const existing=bodyInertLocks.get(element);
+  if(!existing)continue;
+  existing.count-=1;
+  if(existing.count<=0){
+   bodyInertLocks.delete(element);
+   element.inert=existing.initialInert;
+  }
+ }
+}
+
 export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,busy=false}:{mod:PlannerMod;items:Map<string,DetailItem>;snapshot:ModPlannerSnapshot|null;en:boolean;onClose:()=>void;onFavorite?:(id:string,enabled:boolean)=>void;busy?:boolean}){
  const L=(zh:string,english:string)=>en?english:zh;
  const num=(n:number|null|undefined)=>n==null?'—':n.toLocaleString();
@@ -44,8 +74,8 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
  useEffect(()=>{setQuery('');setPreviewRank(mod.maximumRank);},[mod.id,mod.maximumRank]);
  useEffect(()=>{
   const before=document.activeElement as HTMLElement|null;
-  const background=Array.from(document.body.children).filter((e):e is HTMLElement=>e instanceof HTMLElement&&e!==overlay.current).map(e=>({element:e,inert:e.inert}));
-  background.forEach(({element})=>{element.inert=true;});close.current?.focus();
+  const locked=acquireBodyInert(overlay.current);
+  close.current?.focus();
   const key=(e:KeyboardEvent)=>{
    if(e.key==='Tab'){
     const controls=Array.from(overlay.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),[tabindex="0"]')??[]).filter(e=>e.getClientRects().length>0);
@@ -55,7 +85,7 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
    }
   };
   window.addEventListener('keydown',key,true);
-  return()=>{window.removeEventListener('keydown',key,true);background.forEach(({element,inert})=>{element.inert=inert;});if(before?.isConnected)before.focus();};
+  return()=>{window.removeEventListener('keydown',key,true);releaseBodyInert(locked);if(before?.isConnected)before.focus();};
  },[]);
 
  const item=items.get(mod.id);
@@ -121,7 +151,7 @@ export default function ModDetails({mod,items,snapshot,en,onClose,onFavorite,bus
  const artItem=item?.mod?.wikiaThumbnail?{...item,image:item.mod.wikiaThumbnail}:item;
 
  return createPortal(
-  <m.div ref={overlay} className="modPlanShade" {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+  <m.div ref={overlay} data-mod-details-overlay="true" className="modPlanShade" {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
    <m.section className="modPlanDetails" role="dialog" aria-modal="true" aria-label={name} {...modalPanelProps(motion)}>
     <header className="modDetailHeader">
      <div className={`modDetailArtFrame rarity-${rarityTone}`}>

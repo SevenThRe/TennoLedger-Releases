@@ -45,6 +45,10 @@ type CanonicalRivenStat =
   | 'unknown';
 
 const STAT_ALIASES: readonly { key: CanonicalRivenStat; re: RegExp }[] = [
+  {
+    key: 'slide_crit',
+    re: /slide\s*crit|crit(?:ical)?\s*chance\s*(?:for|on)\s*slide(?:\s*attack)?|critical_chance_on_slide_attack|滑行(?:攻击)?暴击(?:几率)?/i,
+  },
   { key: 'crit_damage', re: /crit(?:ical)?\s*damage|\bcd\b|暴击伤害|爆伤/i },
   { key: 'crit_chance', re: /crit(?:ical)?\s*chance|\bcc\b|暴击几率|暴率|双暴/i },
   { key: 'multishot', re: /multi\s*shot|\bms\b|多重射击|多重/i },
@@ -73,7 +77,6 @@ const STAT_ALIASES: readonly { key: CanonicalRivenStat; re: RegExp }[] = [
   { key: 'reload', re: /reload|装填/i },
   { key: 'projectile_speed', re: /projectile|flight\s*speed|弹道速度|飞行速度/i },
   { key: 'finisher', re: /finisher|处决/i },
-  { key: 'slide_crit', re: /slide\s*crit|滑行暴击/i },
   { key: 'heavy_efficiency', re: /heavy\s*attack\s*efficiency|重击效率/i },
   { key: 'damage', re: /\b(?:base\s*)?damage\b|\bdmg\b|伤害|基伤|近战伤害/i },
 ];
@@ -146,8 +149,12 @@ const HARMFUL_NEGATIVE_PENALTY: Readonly<Partial<Record<CanonicalRivenStat, numb
   electricity: 12,
 };
 
-export function normalizeRivenStatKey(stat: string): CanonicalRivenStat {
+export function normalizeRivenStatKey(stat: string, weaponCategory?: string): CanonicalRivenStat {
   const clean = stat.trim();
+  const isMelee = (weaponCategory ?? '').trim().toLowerCase() === 'melee';
+  if (isMelee && /attack\s*speed|attack_speed|攻击速度|攻速/i.test(clean)) {
+    return 'attack_speed';
+  }
   for (const rule of STAT_ALIASES) {
     if (rule.re.test(clean)) return rule.key;
   }
@@ -177,7 +184,7 @@ export function evaluateRivenRoll(
   const breakdown: RivenRollStatBreakdown[] = [];
 
   for (const item of stats) {
-    const key = normalizeRivenStatKey(item.stat);
+    const key = normalizeRivenStatKey(item.stat, weaponCategory);
     // Note: on Rivens, "+Recoil" is actually bad (negative effect) and "-Recoil" is good; handle value sign directly.
     const isNegativeValue = key === 'recoil' ? item.value > 0 : item.value < 0;
 

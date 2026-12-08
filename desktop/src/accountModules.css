@@ -9,3 +9,23 @@
 .moduleToolbar>.searchInput:focus-within{border-color:var(--color-tab-lighter,#ad95eb)}
 .moduleToolbar>.searchInput>input{width:0;min-width:0;flex:1 1 0;height:100%;padding:0;border:0;background:transparent;font-size:12.5px;color:inherit}
 @media(max-width:760px){.moduleToolbar>.searchInput{flex:1 1 180px}}
+
+.exchangeItem{position:relative;transition:background .15s,border-color .15s,box-shadow .15s}
+.exchangeItem.is-owned{background:linear-gradient(180deg,rgba(56,198,134,.18) 0%,rgba(56,198,134,.05) 100%),#1b2233;border-color:rgba(74,214,148,.68);box-shadow:inset 0 0 0 1px rgba(74,214,148,.2),0 0 12px rgba(46,184,120,.12)}
+.exchangeItem.is-owned:hover{background:linear-gradient(180deg,rgba(56,198,134,.24) 0%,rgba(56,198,134,.08) 100%),#222b3f;border-color:rgba(104,232,172,.9)}
+.exchangeItem.is-mastered:not(.is-owned){background:linear-gradient(180deg,rgba(232,193,92,.14) 0%,rgba(232,193,92,.04) 100%),#1b2233;border-color:rgba(232,193,92,.55)}
+.exchangeOwnedCheck{position:absolute;top:8px;right:8px;z-index:2;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#26a664;border:1px solid rgba(196,255,224,.55);box-shadow:0 1px 4px rgba(0,0,0,.45);color:#f2fff7;font:700 11px/1 Arial,'Microsoft YaHei',sans-serif;pointer-events:none}
+.exchangeWeaponStatus{display:flex;flex-direction:column;gap:6px}
+.exchangeStatusPills{display:flex;flex-wrap:wrap;gap:5px}
+.exchangePill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:500;line-height:15px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#98a5bc}
+.exchangePill>img{width:12px;height:12px;object-fit:contain}
+.exchangePill.is-owned{border-color:rgba(74,214,148,.55);background:rgba(56,198,134,.18);color:#9ef0c8}
+.exchangePill.is-mastered{border-color:rgba(232,193,92,.6);background:rgba(232,193,92,.16);color:#f6dc8d}
+.exchangeValenceRow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:6px;border:1px solid color-mix(in srgb,var(--valence-color,#c9b4fb) 42%,transparent);background:color-mix(in srgb,var(--valence-color,#c9b4fb) 12%,transparent);font-size:11px;line-height:15px;font-variant-numeric:tabular-nums}
+.exchangeValenceRow.is-max{border-color:color-mix(in srgb,var(--valence-color,#c9b4fb) 75%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--valence-color,#c9b4fb) 28%,transparent)}
+.exchangeValenceRow.is-empty{border-color:rgba(255,255,255,.1);background:rgba(255,255,255,.03)}
+.exchangeValenceLabel{color:#9ca8bf;font-size:10px}
+.exchangeValenceValue{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:var(--valence-color,#d7deec)}
+.exchangeValenceRow.is-empty .exchangeValenceValue{font-weight:400;color:#8694ab}
+.exchangeValenceIcon{width:15px;height:15px;object-fit:contain;flex:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+.exchangeOfferValence{display:inline-flex;align-items:center;gap:4px;color:#bda9e6;font-variant-numeric:tabular-nums}

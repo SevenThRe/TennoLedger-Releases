@@ -315,14 +315,39 @@ test('new TTS providers (ordis_voice_local, windows_sapi, sherpa_onnx_local) bui
 
   const sherpa = { ...base, ...buildTtsProviderSwitchPatch('sherpa_onnx_local') };
   assert.equal(sherpa.ttsProvider, 'sherpa_onnx_local');
-  const sherpaSpec = buildTtsRequestSpec(sherpa, 'Lightweight ONNX', false);
-  assert.equal(sherpaSpec.ok, true);
-  if (sherpaSpec.ok) {
-    assert.equal(sherpaSpec.transport, 'http_audio');
-    assert.equal(sherpaSpec.url, 'http://127.0.0.1:8790/v1/audio/speech');
-    const body = JSON.parse(sherpaSpec.body);
+  assert.equal(sherpa.ttsBaseUrl, '');
+  const sherpaOfflineSpec = buildTtsRequestSpec(sherpa, 'Lightweight ONNX', false);
+  assert.equal(sherpaOfflineSpec.ok, true);
+  if (sherpaOfflineSpec.ok) {
+    assert.equal(sherpaOfflineSpec.transport, 'tauri_sherpa');
+    assert.equal(sherpaOfflineSpec.url, '');
+    const body = JSON.parse(sherpaOfflineSpec.body);
+    assert.equal(body.text, 'Lightweight ONNX');
+  }
+
+  const sherpaHttpSpec = buildTtsRequestSpec(
+    { ...sherpa, ttsBaseUrl: 'http://127.0.0.1:8790/v1' },
+    'Lightweight ONNX',
+    false,
+  );
+  assert.equal(sherpaHttpSpec.ok, true);
+  if (sherpaHttpSpec.ok) {
+    assert.equal(sherpaHttpSpec.transport, 'http_audio');
+    assert.equal(sherpaHttpSpec.url, 'http://127.0.0.1:8790/v1/audio/speech');
+    const body = JSON.parse(sherpaHttpSpec.body);
     assert.equal(body.response_format, 'wav');
   }
+
+  const sherpaStt = { ...base, ...buildSttProviderSwitchPatch('sherpa_onnx_local') };
+  assert.equal(sherpaStt.sttProvider, 'sherpa_onnx_local');
+  assert.equal(sherpaStt.sttBaseUrl, '');
+  const parsedSherpaStt = parseOrdisVoicePrefs(
+    JSON.stringify({ sttProvider: 'sherpa_onnx_local', ttsProvider: 'sherpa_onnx_local' }),
+  );
+  assert.equal(parsedSherpaStt.sttProvider, 'sherpa_onnx_local');
+  assert.equal(parsedSherpaStt.sttBaseUrl, '');
+  assert.equal(parsedSherpaStt.ttsProvider, 'sherpa_onnx_local');
+  assert.equal(parsedSherpaStt.ttsBaseUrl, '');
 
   // Round-trip new audio device / VAD / ducking / VC mute prefs
   const parsed = parseOrdisVoicePrefs(

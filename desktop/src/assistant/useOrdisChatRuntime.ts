@@ -28,6 +28,7 @@ import {
   runAssistantTurnStream,
   runBackgroundMemoryConsolidationLlm,
 } from '../assistantClient.ts';
+import { runLocalDirectOrdisTurn } from './localDirectModel.ts';
 import {
   buildLiveAssistantContext,
   createTauriAssistantHooks,
@@ -1107,40 +1108,58 @@ export async function executeUnifiedOrdisTurn(params: {
   });
 
   const images = params.attachedImages ?? [];
-  const turnMessages: AssistantChatMessage[] =
-    images.length > 0 && assembled.messages.length > 0
-      ? assembled.messages.map((m, idx) =>
-          idx === assembled.messages.length - 1 ? { ...m, images } : m,
-        )
-      : assembled.messages;
+  const aiReady = isOrdisAiReady(params.config, params.hasSavedKey, params.inlineApiKey ?? '');
 
-  const response = await runAssistantTurnStream({
-    config: params.config,
-    profileId: params.profileId,
-    accountScope: params.accountScope ?? undefined,
-    hasSavedKey: params.hasSavedKey,
-    inlineApiKey: params.inlineApiKey,
-    lang: params.lang,
-    persona: params.persona,
-    styleProfile: styleMind.styleProfile,
-    surface: params.surface,
-    glitchIntensity: promptMind.glitchIntensity,
-    ambient: params.ambient,
-    memoryBlock: promptMind.memoryBlock || undefined,
-    emotionBlock: promptMind.emotionBlock || undefined,
-    styleBlock: styleMind.styleBlock || undefined,
-    contextLength: params.contextLength,
-    messages: turnMessages,
-    ctx,
-    hooks: effectiveHooks,
-    abortSignal: params.abortSignal,
-    onTextDelta: params.onTextDelta,
-    onRawTextDelta: params.onRawTextDelta,
-    onReasoningDelta: params.onReasoningDelta,
-    onToolActivity: params.onToolActivity,
-    onToolsReset: params.onToolsReset,
-    onCardsUpdate: params.onCardsUpdate,
-  });
+  let response: AssistantTurnResult;
+  if (!aiReady) {
+    response = await runLocalDirectOrdisTurn({
+      prompt: params.newUserPrompt,
+      lang: params.lang,
+      persona: params.persona,
+      hasImages: images.length > 0,
+      ctx,
+      hooks: effectiveHooks,
+      onTextDelta: params.onTextDelta,
+      onRawTextDelta: params.onRawTextDelta,
+      onToolActivity: params.onToolActivity,
+      onCardsUpdate: params.onCardsUpdate,
+    });
+  } else {
+    const turnMessages: AssistantChatMessage[] =
+      images.length > 0 && assembled.messages.length > 0
+        ? assembled.messages.map((m, idx) =>
+            idx === assembled.messages.length - 1 ? { ...m, images } : m,
+          )
+        : assembled.messages;
+
+    response = await runAssistantTurnStream({
+      config: params.config,
+      profileId: params.profileId,
+      accountScope: params.accountScope ?? undefined,
+      hasSavedKey: params.hasSavedKey,
+      inlineApiKey: params.inlineApiKey,
+      lang: params.lang,
+      persona: params.persona,
+      styleProfile: styleMind.styleProfile,
+      surface: params.surface,
+      glitchIntensity: promptMind.glitchIntensity,
+      ambient: params.ambient,
+      memoryBlock: promptMind.memoryBlock || undefined,
+      emotionBlock: promptMind.emotionBlock || undefined,
+      styleBlock: styleMind.styleBlock || undefined,
+      contextLength: params.contextLength,
+      messages: turnMessages,
+      ctx,
+      hooks: effectiveHooks,
+      abortSignal: params.abortSignal,
+      onTextDelta: params.onTextDelta,
+      onRawTextDelta: params.onRawTextDelta,
+      onReasoningDelta: params.onReasoningDelta,
+      onToolActivity: params.onToolActivity,
+      onToolsReset: params.onToolsReset,
+      onCardsUpdate: params.onCardsUpdate,
+    });
+  }
 
   if (
     !params.abortSignal?.aborted &&

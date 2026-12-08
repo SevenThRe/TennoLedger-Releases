@@ -183,6 +183,11 @@ import type { OrdisQuipPack, OrdisReactionPreferences } from '../ordisReactionMo
 import type { InventorySet } from '../inventorySetsModel';
 import { craftingNames } from '../itemNames';
 import { isOverlayItemFavorited, isOverlayRewardVaulted } from '../overlayModel';
+import {
+  formatOrdisTradeWhisperCallout,
+  parseTradeWhisperDetected,
+  resolveTradeWhisperItem,
+} from '../tradeWhisperOverlayModel';
 import { cachedRewardQuote, rewardQuote } from '../priceService';
 import type { useMarketPrices } from '../useMarketPrices';
 import type { Relic } from '../relicModel';
@@ -3284,6 +3289,35 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       );
     });
 
+    const offTradeWhisper = listen<unknown>('trade-whisper-detected', event => {
+      if (disposed) return;
+      const parsed = parseTradeWhisperDetected(event.payload, accountScope || undefined);
+      if (!parsed) return;
+      const resolved = resolveTradeWhisperItem({
+        whisper: parsed,
+        wmRows: priceSnapshotRef.current?.rows ?? null,
+        counts: collectionRef.current?.counts ?? null,
+        en: enRef.current,
+      });
+      const callout = formatOrdisTradeWhisperCallout(resolved, enRef.current);
+      quipSeedRef.current += 1;
+      deliverProactiveNotice({
+        priority: 'high',
+        kind: 'whisper',
+        quip: { text: callout },
+        durationMs: 14_000,
+        copyText: resolved.copySearchName,
+        copyLabel: enRef.current
+          ? `Copy "${resolved.copySearchName}"`
+          : `复制「${resolved.copySearchName}」`,
+        speakText: callout,
+      });
+      pushAmbientEvent(
+        'trade',
+        `${resolved.intent === 'buy' ? 'Buyer' : 'Seller'} ${resolved.partner || 'Tenno'}: ${resolved.localizedName} (${resolved.platinum}p)`,
+      );
+    });
+
     const offArbUpdate = listen<unknown>('arbitration-updated', () => {
       if (disposed) return;
       void invoke<CaptureStatus>('arbitration_capture_status', {
@@ -3405,6 +3439,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       offObservedQuote();
       void offMission.then(fn => fn()).catch(() => {});
       void offWhisper.then(fn => fn()).catch(() => {});
+      void offTradeWhisper.then(fn => fn()).catch(() => {});
       void offArbUpdate.then(fn => fn()).catch(() => {});
       void offCombatTelemetry.then(fn => fn()).catch(() => {});
     };

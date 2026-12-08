@@ -1503,6 +1503,8 @@ const CATALOG_CATEGORY_ALIASES: Readonly<Record<string, string>> = {
   secondaries: 'secondary',
   melee: 'melee',
   melees: 'melee',
+  amp: 'amp',
+  amps: 'amp',
   mod: 'mod',
   mods: 'mod',
   arcane: 'arcane',
@@ -3300,8 +3302,8 @@ export function analyzeMastery(
   if (rawCategory) {
     const groupCategories: Record<string, readonly string[]> = {
       warframes: ['warframe', 'archwing'],
-      weapons: ['primary', 'secondary', 'melee', 'archgun', 'archmelee'],
-      weapon: ['primary', 'secondary', 'melee', 'archgun', 'archmelee'],
+      weapons: ['primary', 'secondary', 'melee', 'archgun', 'archmelee', 'amp'],
+      weapon: ['primary', 'secondary', 'melee', 'archgun', 'archmelee', 'amp'],
       companions: ['pet', 'sentinel', 'sentinelweapon'],
       companion: ['pet', 'sentinel', 'sentinelweapon'],
     };
@@ -5713,6 +5715,7 @@ export async function executeAssistantTool(
               : {}),
             ...(typeof rawWhere.since === 'string' ? { since: rawWhere.since } : {}),
             ...(typeof rawWhere.until === 'string' ? { until: rawWhere.until } : {}),
+            ...(typeof rawWhere.summaryOnly === 'boolean' ? { summaryOnly: rawWhere.summaryOnly } : {}),
           }
         : undefined;
 

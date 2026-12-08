@@ -11,4 +11,15 @@ test('cached batch books retain exact rank, side, own-account exclusion and cros
 
 test('fresh price source follows original Aleca default while preserving explicit existing selections',()=>{assert.equal(parseMarketPreferences(null).bulkOrderPriceSource,'aleca-public');for(const source of ['live','local-cache','aleca-public'])assert.equal(parseMarketPreferences(JSON.stringify({bulkOrderPriceSource:source})).bulkOrderPriceSource,source);});
 
-test('original automatic completed-trade countdown defaults on but preserves an explicit user opt-out',()=>{assert.equal(parseMarketPreferences(null).autoCompleteTrades,true);assert.equal(parseMarketPreferences('{"autoCompleteTrades":false}').autoCompleteTrades,false);});
+test('original automatic completed-trade countdown defaults on but preserves an explicit user opt-out',()=>{
+ const defaults=parseMarketPreferences(null);
+ assert.equal(defaults.autoCompleteTrades,true);
+ assert.equal(defaults.autoPositiveReviewOnPurchase,true);
+ assert.equal(defaults.autoTradeDelaySeconds,3);
+ assert.equal(parseMarketPreferences('{"autoCompleteTrades":false,"autoPositiveReviewOnPurchase":false,"autoTradeDelaySeconds":5}').autoCompleteTrades,false);
+ assert.equal(parseMarketPreferences('{"autoPositiveReviewOnPurchase":false}').autoPositiveReviewOnPurchase,false);
+ assert.equal(parseMarketPreferences('{"autoTradeDelaySeconds":5}').autoTradeDelaySeconds,5);
+ assert.equal(parseMarketPreferences('{"autoTradeDelaySeconds":0}').autoTradeDelaySeconds,1);
+ assert.equal(parseMarketPreferences('{"autoTradeDelaySeconds":99}').autoTradeDelaySeconds,10);
+ assert.equal(parseMarketPreferences('{"autoTradeDelaySeconds":"bad"}').autoTradeDelaySeconds,3);
+});

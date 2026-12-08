@@ -7,7 +7,7 @@ import {native} from './api';
 import {overlayDefaults,overlayKind,parseOverlayPreferences,type OverlayPreferences,type OverlayKind} from './overlayModel';
 type OverlayPositions=Partial<Record<OverlayKind,[number,number]>>;
 type OverlaySettingsState=OverlayPreferences&{positions?:OverlayPositions};
-const ALL_KINDS:OverlayKind[]=['relic-rewards','relic-recommendations','trade-finished','riven-chat','riven-reroll','game-notification'];
+const ALL_KINDS:OverlayKind[]=['relic-rewards','relic-recommendations','trade-whisper','trade-finished','riven-chat','riven-reroll','game-notification'];
 function parsePositions(raw:unknown):OverlayPositions{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return {};
  const next:OverlayPositions={};
@@ -46,6 +46,7 @@ export default function OverlaySettings(){
    {row('copyRewards','打开遗物后复制奖励数据到剪贴板','Copy relic reward data to clipboard when a relic is opened')}
   </section>
   <section className="settingGroup" data-setting-section="overlay-trade-riven"><h2>{L('交易、紫卡与缩放','Trading, rivens & scale')}</h2>
+   {row('tradeWhisper','启用 WM 交易私聊悬浮窗（翻译 + 一键复制搜索名）','Enable WFM trade whisper overlay (translate & copy item)')}
    {row('tradeFinished','启用交易完成检测与覆盖层','Enable trade finished detection/overlay')}
    {row('rivenChat','启用聊天紫卡覆盖层','Enable chat Riven overlay')}
    {row('rivenReroll','启用洗练对比覆盖层','Enable reroll comparison overlay')}
@@ -54,7 +55,7 @@ export default function OverlaySettings(){
   <div data-setting-section="overlay-menu-scale"><MenuScaleSettings/></div>
   <details className="settingsMaintenance"><summary>{L('位置重置与预览','Positions & previews')}</summary><section className="settingGroup">
    <div className="settingRow"><span>{L('自定义覆盖层位置','Custom overlay positions')}{customCount>0?` (${customCount})`:''}</span><button type="button" disabled={!native||!loaded||busy||customCount===0} onClick={()=>void save({...preferences,positions:{}})}>{L('重置覆盖层位置','Reset overlay positions')}</button></div>
-   <div className="settingsActions">{ALL_KINDS.map((kind,index)=><button key={kind} disabled={!native||busy} onClick={()=>void invoke('overlay_preview',{kind}).catch(e=>setError(String(e)))}>{L(['奖励预览','推荐预览','成交预览','紫卡预览','洗练预览','通知预览'][index],['Rewards preview','Recommendation preview','Trade preview','Riven preview','Reroll preview','Notification preview'][index])}</button>)}</div>
+   <div className="settingsActions">{ALL_KINDS.map((kind,index)=><button key={kind} disabled={!native||busy} onClick={()=>void invoke('overlay_preview',{kind}).catch(e=>setError(String(e)))}>{L(['奖励预览','推荐预览','私聊预览','成交预览','紫卡预览','洗练预览','通知预览'][index],['Rewards preview','Recommendation preview','Whisper preview','Trade preview','Riven preview','Reroll preview','Notification preview'][index])}</button>)}</div>
   </section></details>
   {error&&<p role="alert">{error}</p>}
  </>;

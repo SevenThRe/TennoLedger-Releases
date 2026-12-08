@@ -36,7 +36,6 @@ const THEME_SELECT_FILES = [
   'ArchonShards.tsx',
   'TodoPanel.tsx',
   'EndoHelper.tsx',
-  'FarmRoutes.tsx',
   'ResourceCrafting.tsx',
   'Resources.tsx',
   'ArbitrationReport.tsx',

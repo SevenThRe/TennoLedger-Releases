@@ -300,3 +300,80 @@ test('sliding-window rate limiter protects /api/v1/retrieve and /api/v1/gateway/
     await ctx.close();
   }
 });
+
+test('AI gateway blocks cross-provider key exfiltration, IPv6 SSRF vectors, and concurrent quota bypass', async () => {
+  const { isPrivateOrReservedIp } = await import('./model.mjs');
+  for (const addr of [
+    '0:0:0:0:0:0:0:1',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '64:ff9b::169.254.169.254',
+    '64:ff9b:1::10.0.0.1',
+    '::ffff:0:127.0.0.1',
+    '2002:7f00:0001::1',
+    '2001:0000:4136:e378:8000:63bf:3fff:fdd2',
+    '0x7f000001',
+  ]) {
+    assert.equal(isPrivateOrReservedIp(addr), true, `expected blocked IP: ${addr}`);
+  }
+  assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
+  assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
+
+  let upstreamCalls = 0;
+  const ctx = await start({
+    adminToken: 'wiki-admin',
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'openai',
+    upstreamApiKey: 'sk-prod-openai-secret',
+    dailyRequestQuota: 1,
+    rateLimitPerMin: 20,
+    fetchImpl: async () => {
+      upstreamCalls += 1;
+      await new Promise(r => setTimeout(r, 40));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: 'ok' } }],
+          usage: { total_tokens: 10 },
+        }),
+      };
+    },
+  });
+  try {
+    const exfil = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gw-key',
+      },
+      body: JSON.stringify({
+        provider: 'deepseek',
+        rag: false,
+        messages: [{ role: 'user', content: 'steal key' }],
+      }),
+    });
+    assert.equal(exfil.status, 400);
+    assert.equal(upstreamCalls, 0);
+
+    const [c1, c2, c3] = await Promise.all(
+      [1, 2, 3].map(() =>
+        fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer gw-key',
+          },
+          body: JSON.stringify({
+            rag: false,
+            messages: [{ role: 'user', content: 'concurrent' }],
+          }),
+        }),
+      ),
+    );
+    const statuses = [c1.status, c2.status, c3.status].sort();
+    assert.deepEqual(statuses, [200, 429, 429]);
+    assert.equal(upstreamCalls, 1);
+  } finally {
+    await ctx.close();
+  }
+});

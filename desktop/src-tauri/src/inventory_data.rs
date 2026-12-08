@@ -957,6 +957,28 @@ pub fn from_value(
             for entry in entries.as_array().ok_or_else(|| crate::i18n_error::code("INV_EQUIP_LIST_INVALID"))? {
                 let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_EQUIP_MISSING_TYPE"))?;
                 add(&mut out.counts, id, 1)?;
+                if *field == "OperatorAmps" {
+                    let mut counted_mote_prism = false;
+                    if let Some(parts) = entry.get("ModularParts").and_then(Value::as_array) {
+                        for part in parts {
+                            if let Some(part_id) = part.as_str() {
+                                if part_id.starts_with("/Lotus/") && part_id.len() <= 512 {
+                                    add(&mut out.counts, part_id, 1)?;
+                                    if part_id == "/Lotus/Weapons/Sentients/OperatorAmplifiers/SentTrainingAmplifier/SentAmpTrainingBarrel" {
+                                        counted_mote_prism = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if id == "/Lotus/Weapons/Sentients/OperatorAmplifiers/SentTrainingAmplifier/OperatorTrainingAmpWeapon" && !counted_mote_prism {
+                        add(
+                            &mut out.counts,
+                            "/Lotus/Weapons/Sentients/OperatorAmplifiers/SentTrainingAmplifier/SentAmpTrainingBarrel",
+                            1,
+                        )?;
+                    }
+                }
                 if ["LongGuns", "Pistols", "Melee"].contains(field)
                     && entry["SkillTree"].as_str().is_some_and(|s| !s.trim().is_empty())
                 {
@@ -2061,5 +2083,53 @@ mod progenitor_bonus_tests {
         assert_eq!(act2.last_sortie_reward_at.as_deref(), Some("2026-12-01T17:00:00+00:00"));
         assert_eq!(act2.last_lite_sortie_reward_id.as_deref(), Some("archon-custom"));
         assert_eq!(act2.last_lite_sortie_reward_at.as_deref(), Some("2026-12-01T17:00:00+00:00"));
+    }
+
+    #[test]
+    fn operator_amps_count_modular_parts_and_track_prism_mastery() {
+        let catalog = crate::collection::catalog().unwrap();
+        let sirocco = "/Lotus/Weapons/Operator/Pistols/DrifterPistol/DrifterPistolPlayerWeapon";
+        let mote_prism = "/Lotus/Weapons/Sentients/OperatorAmplifiers/SentTrainingAmplifier/SentAmpTrainingBarrel";
+        let mote_weapon = "/Lotus/Weapons/Sentients/OperatorAmplifiers/SentTrainingAmplifier/OperatorTrainingAmpWeapon";
+        let raplak = "/Lotus/Weapons/Sentients/OperatorAmplifiers/Set1/Barrel/SentAmpSet1BarrelPartA";
+        let propa = "/Lotus/Weapons/Corpus/OperatorAmplifiers/Set1/Chassis/CorpAmpSet1ChassisPartC";
+        let certus = "/Lotus/Weapons/Corpus/OperatorAmplifiers/Set1/Grip/CorpAmpSet1GripPartC";
+        let klamora_bp = "/Lotus/Weapons/Corpus/OperatorAmplifiers/Set1/Barrel/CorpAmpSet1BarrelPartCBlueprint";
+
+        let raw = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "Recipes": [
+                {"ItemType": klamora_bp, "ItemCount": 1}
+            ],
+            "XPInfo": [
+                {"ItemType": sirocco, "XP": 450000},
+                {"ItemType": mote_prism, "XP": 450000},
+                {"ItemType": raplak, "XP": 450000}
+            ],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "OperatorAmps": [
+                {"ItemType": sirocco},
+                {"ItemType": mote_weapon},
+                {
+                    "ItemType": "/Lotus/Weapons/Sentients/OperatorAmplifiers/OperatorAmpWeapon",
+                    "ModularParts": [raplak, propa, certus]
+                }
+            ]
+        });
+
+        let snap = from_value(&raw, &catalog, None, "test", "2026-12-08T12:00:00Z").unwrap();
+        assert_eq!(snap.counts.get(sirocco).copied(), Some(1));
+        assert_eq!(snap.counts.get(mote_prism).copied(), Some(1));
+        assert_eq!(snap.counts.get(raplak).copied(), Some(1));
+        assert_eq!(snap.counts.get(propa).copied(), Some(1));
+        assert_eq!(snap.counts.get(certus).copied(), Some(1));
+        assert_eq!(snap.counts.get(klamora_bp).copied(), Some(1));
+        assert_eq!(snap.ranks.get(sirocco).copied(), Some(30));
+        assert_eq!(snap.ranks.get(mote_prism).copied(), Some(30));
+        assert_eq!(snap.ranks.get(raplak).copied(), Some(30));
     }
 }

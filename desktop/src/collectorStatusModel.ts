@@ -75,6 +75,10 @@ const SCAN_CODE_TABLE:Record<string,{status:LocalizedPair;hint:LocalizedPair}>={
   status:['自动同步已暂停','Automatic sync paused'],
   hint:['自动采集已关闭，可点击立即同步或开启自动同步以更新数据。','Automatic collection is stopped; click Sync now or enable automatic sync.'],
  },
+ 'safe-mode-ocr-only':{
+  status:['安全模式（仅画面识别）','Safe mode (OCR only)'],
+  hint:['当前已启用库存安全模式，已暂停自动读取游戏内存库存；仅保留画面识别功能。','Inventory safe mode is active; live memory inventory reads are paused and only OCR screen recognition is enabled.'],
+ },
  'waiting-data':{
   status:['等待游戏数据','Waiting for game data'],
   hint:['等待读取 Warframe 账户数据，请启动游戏或点击立即同步。','Waiting to read Warframe account data; start the game or click Sync now.'],

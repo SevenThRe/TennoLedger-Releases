@@ -8,6 +8,7 @@ const FOUNDRY_CATEGORIES:readonly (readonly [id:string,zh:string,en:string,icon:
  ['secondary','副武器','Secondary','pistol.png'],
  ['melee','近战','Melee','melee.png'],
  ['modular','模块化','Modular','Modular.png'],
+ ['amp','增幅器','Amps','tenno.webp','Operator Amps'],
  ['archwing','Archwing','Arch','arch.png','Archwing'],
  ['pet','同伴','Companions','companion.png'],
 ];

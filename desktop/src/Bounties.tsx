@@ -27,13 +27,11 @@ import ThemeSelect from './ThemeSelect';
 import SearchInput from './SearchInput';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {
+ AYA_FARM_TIERS,
  BOUNTY_CHALLENGE_ICON_PATH,
  BOUNTY_CONTRACT_ICON_PATH,
  BOUNTY_FARMING_RECOMMENDATIONS,
  BOUNTY_SYNDICATE_ORDER,
- CETUS_AYA_FARM_TIERS,
- CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
- CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
  EMPTY_BOUNTY_RECIPE_GRAPH,
  bountyMissionLabel,
  bountyRotationProgress,
@@ -74,6 +72,7 @@ import {
  pickOverviewJobs,
  rarityLabel,
  rarityShortLabel,
+ recommendedAyaJobTypesForSyndicate,
  resolveBountyItemPrice,
  resolveBountyRewardIcon,
  resolveBountyRewardOwnership,
@@ -822,12 +821,11 @@ export default function Bounties({
   setRuleJobTypes(prev=>prev.includes(jobType)?prev.filter(j=>j!==jobType):[...prev,jobType]);
  }
 
- function fillCetusAyaPair(){
-  setRuleTiers([...CETUS_AYA_FARM_TIERS]);
-  setRuleJobTypes([
-   CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
-   CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
-  ]);
+ function fillHubAyaPair(){
+  const jobs=recommendedAyaJobTypesForSyndicate(ruleHub);
+  if(jobs.length===0)return;
+  setRuleTiers([...AYA_FARM_TIERS]);
+  setRuleJobTypes(jobs);
  }
 
  function toggleRuleMode(mode:string){
@@ -1397,7 +1395,7 @@ export default function Bounties({
                   key={job.id}
                   type="button"
                   className="bountyAyaChip"
-                  title={rec?(en?rec.summaryEn:rec.summaryZh):undefined}
+                  title={rec?(en?rec.ayaRateLabelEn:rec.ayaRateLabelZh):undefined}
                   onClick={()=>drillToHub(syn.tag,job.tierKey)}
                  >
                   <span>{tierLabel(job.tierKey,en)} · {jobTitle}</span>
@@ -1459,7 +1457,7 @@ export default function Bounties({
                     </span>
                    )}
                    {jobRec&&(
-                    <span className="bountyAyaTag" title={en?jobRec.summaryEn:jobRec.summaryZh}>
+                    <span className="bountyAyaTag" title={en?jobRec.ayaRateLabelEn:jobRec.ayaRateLabelZh}>
                      <img src="/reference/ui/aya.webp" alt=""/>
                      <span>{L('阿耶推荐','Aya Pick')}</span>
                     </span>
@@ -1584,7 +1582,7 @@ export default function Bounties({
                  <span className="bountyLevel">Lv {job.minLevel}{job.maxLevel!==job.minLevel?`-${job.maxLevel}`:''}</span>
                 )}
                 {jobRec&&(
-                 <span className="bountyAyaTag" title={en?jobRec.summaryEn:jobRec.summaryZh}>
+                 <span className="bountyAyaTag" title={en?jobRec.ayaRateLabelEn:jobRec.ayaRateLabelZh}>
                   <img src="/reference/ui/aya.webp" alt=""/>
                   <span>{L('阿耶','Aya')}</span>
                  </span>
@@ -1714,15 +1712,15 @@ export default function Bounties({
            {selectedJobRecommendation&&(
             <div className="bountyDetailRecBar" role="note">
              <img src="/reference/ui/aya.webp" alt=""/>
-             <div className="bountyDetailRecCopy">
-              <div className="bountyDetailRecHead">
-               <strong>{L('阿耶速刷推荐','Aya Fast Farm')}</strong>
-               <span className="bountyRecPlaystyle">{en?selectedJobRecommendation.playstyleEn:selectedJobRecommendation.playstyleZh}</span>
-               {!en&&selectedJobRecommendation.aliasZh&&(
-                <span className="bountyRecAlias">{selectedJobRecommendation.aliasZh}</span>
-               )}
-              </div>
-              <p>{en?selectedJobRecommendation.summaryEn:selectedJobRecommendation.summaryZh}</p>
+             <div className="bountyDetailRecHead">
+              <strong>{L('阿耶速刷推荐','Aya Fast Farm')}</strong>
+              <span className="bountyRecPlaystyle">{en?selectedJobRecommendation.playstyleEn:selectedJobRecommendation.playstyleZh}</span>
+              {!en&&selectedJobRecommendation.aliasZh&&(
+               <span className="bountyRecAlias">{selectedJobRecommendation.aliasZh}</span>
+              )}
+              <span className="bountyDetailRecRate">
+               {en?selectedJobRecommendation.ayaRateLabelEn:selectedJobRecommendation.ayaRateLabelZh}
+              </span>
              </div>
             </div>
            )}
@@ -1998,7 +1996,7 @@ export default function Bounties({
        )}
       </section>
 
-      <section className="bountyRecPanel" aria-label={L('夜灵平野刷阿耶推荐','Plains of Eidolon Aya recommendations')}>
+      <section className="bountyRecPanel" aria-label={L('阿耶速刷推荐','Aya Fast Farm Picks')}>
        {(()=>{
         const recStates=BOUNTY_FARMING_RECOMMENDATIONS.map(rec=>({
          rec,
@@ -2014,8 +2012,8 @@ export default function Bounties({
           <div className="bountySectionHead">
            <div className="bountySectionTitle">
             <img className="bountyRecHeadIcon" src="/reference/ui/aya.webp" alt=""/>
-            <h2>{L('夜灵平野 · 阿耶速刷推荐','Plains of Eidolon · Aya Farm Picks')}</h2>
-            <span className="bountyCountPill">{L('5级 / 钢铁 · 33% / 终段 38.8%','T5 / SP · 33% / Final 38.8%')}</span>
+            <h2>{L('阿耶速刷推荐','Aya Fast Farm Picks')}</h2>
+            <span className="bountyCountPill">{L('夜灵平野 · 奥布山谷 · 5级 / 钢铁','Plains · Orb Vallis · T5 / SP')}</span>
            </div>
            <div className="bountyHeadActions">
             <button
@@ -2041,7 +2039,7 @@ export default function Bounties({
             const isActive=activeJobs.length>0;
             const isTrackedRec=Boolean(state.exact||state.coveredBy);
             return (
-             <article key={rec.id} className={'bountyRecCard'+(isActive?' active':'')+(isTrackedRec?' tracked':'')}>
+             <article key={rec.id} data-hub={rec.syndicate} className={'bountyRecCard'+(isActive?' active':'')+(isTrackedRec?' tracked':'')}>
               <div className="bountyRecTop">
                <img className="bountyRecIcon" src="/reference/ui/aya.webp" alt=""/>
                <div className="bountyRecTitleWrap">
@@ -2051,7 +2049,8 @@ export default function Bounties({
                  <span className="bountyRecPlaystyle">{en?rec.playstyleEn:rec.playstyleZh}</span>
                 </div>
                 <small className="bountyRecSub">
-                 {syndicateLabel(rec.syndicate,b.catalog,en)} · {en?rec.ayaRateLabelEn:rec.ayaRateLabelZh}
+                 <img className="bountyRecHubIcon" src={syndicateIconPath(rec.syndicate)} alt=""/>
+                 <span>{syndicateLabel(rec.syndicate,b.catalog,en)} · {en?rec.ayaRateLabelEn:rec.ayaRateLabelZh}</span>
                 </small>
                </div>
                {isActive?(
@@ -2071,8 +2070,6 @@ export default function Bounties({
                 </span>
                )}
               </div>
-
-              <p className="bountyRecDesc">{en?rec.summaryEn:rec.summaryZh}</p>
 
               <div className="bountyRecFoot">
                <span className="bountyRecScope">
@@ -2414,11 +2411,11 @@ export default function Bounties({
          <div className="bountyModalFieldLabel">
           <span>{L('指定任务','Specific bounties')}</span>
           <div className="bountyModalLabelActions">
-           {ruleHub==='CetusSyndicate'&&(
+           {recommendedAyaJobTypesForSyndicate(ruleHub).length>0&&(
             <button
              type="button"
              className="bountyModalQuickFill"
-             onClick={fillCetusAyaPair}
+             onClick={fillHubAyaPair}
             >
              <img src="/reference/ui/aya.webp" alt=""/>
              <span>{L('填入阿耶双图','Fill Aya pair')}</span>
@@ -2435,7 +2432,7 @@ export default function Bounties({
           {modalJobOptions.map(opt=>{
            const selected=ruleJobTypes.includes(opt.jobType);
            const rec=opt.recommendation;
-           const tip=rec?(en?rec.summaryEn:rec.summaryZh):undefined;
+           const tip=rec?(en?rec.ayaRateLabelEn:rec.ayaRateLabelZh):undefined;
            return (
             <button
              key={opt.jobType}

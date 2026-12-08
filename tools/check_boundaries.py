@@ -763,6 +763,121 @@ def check_rust_hardcoded_cjk_errors(root: pathlib.Path) -> List[Violation]:
     return violations
 
 
+def check_single_guard_chokepoints(root: pathlib.Path) -> List[Violation]:
+    """ARCH007: Security guards must live in their single-owner choke-point modules."""
+    violations: List[Violation] = []
+
+    rust_net_owner = root / "desktop" / "src-tauri" / "src" / "net_guard.rs"
+    rust_redact_owner = root / "desktop" / "src-tauri" / "src" / "redact.rs"
+    node_net_owner = root / "services" / "_shared" / "net-guard.mjs"
+    js_scan_owner = root / "desktop" / "src" / "assistant" / "agentNative" / "jsScanModel.ts"
+    ts_redact_owner = root / "desktop" / "src" / "redactModel.ts"
+
+    # 1. No hand-rolled JS comment strippers outside jsScanModel.ts
+    agent_dir = root / "desktop" / "src" / "assistant" / "agentNative"
+    if agent_dir.exists():
+        for p in sorted(agent_dir.glob("*.ts")):
+            if p.resolve() == js_scan_owner.resolve():
+                continue
+            for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if re.search(r"\bfunction\s+stripJsCommentsFor(?:Forge)?Scan\b", line):
+                    violations.append(
+                        Violation(
+                            file_path=str(p.as_posix()),
+                            line_number=idx,
+                            rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                            message="Duplicate hand-rolled JS comment stripper outside jsScanModel.ts.",
+                            fix="Import stripJsCommentsForSecurityScan from desktop/src/assistant/agentNative/jsScanModel.ts.",
+                        )
+                    )
+
+    # 2. No duplicate isPrivateOrReservedIp definitions in Node services outside services/_shared/net-guard.mjs
+    services_dir = root / "services"
+    if services_dir.exists():
+        for p in sorted(services_dir.rglob("*.mjs")):
+            if p.resolve() == node_net_owner.resolve() or "node_modules" in p.parts:
+                continue
+            for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if re.search(r"\bexport\s+function\s+isPrivateOrReservedIp\b", line):
+                    violations.append(
+                        Violation(
+                            file_path=str(p.as_posix()),
+                            line_number=idx,
+                            rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                            message="Duplicate SSRF IP classifier defined outside services/_shared/net-guard.mjs.",
+                            fix="Import and re-export isPrivateOrReservedIp from ../_shared/net-guard.mjs.",
+                        )
+                    )
+
+    # 3. No duplicate redactSecrets definitions in frontend TS outside desktop/src/redactModel.ts
+    desktop_src = root / "desktop" / "src"
+    if desktop_src.exists():
+        for p in sorted(desktop_src.rglob("*.ts")):
+            if p.resolve() == ts_redact_owner.resolve():
+                continue
+            for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if re.search(r"\bexport\s+function\s+redactSecrets\b", line):
+                    violations.append(
+                        Violation(
+                            file_path=str(p.as_posix()),
+                            line_number=idx,
+                            rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                            message="Duplicate redactSecrets implementation outside desktop/src/redactModel.ts.",
+                            fix="Import and re-export redactSecrets from desktop/src/redactModel.ts.",
+                        )
+                    )
+
+    # 4. mcp_bridge.rs must never read assistant_proxy's general provider vault directly
+    mcp_rs = root / "desktop" / "src-tauri" / "src" / "mcp_bridge.rs"
+    if mcp_rs.exists():
+        for idx, line in enumerate(mcp_rs.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "load_profile_key_from_path" in line or "assistant_proxy::secret_path" in line:
+                violations.append(
+                    Violation(
+                        file_path=str(mcp_rs.as_posix()),
+                        line_number=idx,
+                        rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                        message="mcp_bridge.rs accessed shared provider DPAPI vault directly.",
+                        fix="Use crate::assistant_proxy::load_mcp_bearer_key_from_dir with strict mcp_ namespace isolation.",
+                    )
+                )
+
+    # 5. Rust single-owner net_guard and redact enforcement in consolidated modules
+    for rel in ("assistant_proxy.rs", "mcp_bridge.rs", "semantic_embed.rs"):
+        p = root / "desktop" / "src-tauri" / "src" / rel
+        if not p.exists() or p.resolve() == rust_net_owner.resolve():
+            continue
+        for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if re.search(r"\bfn\s+is_disallowed_remote_ipv6\b", line):
+                violations.append(
+                    Violation(
+                        file_path=str(p.as_posix()),
+                        line_number=idx,
+                        rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                        message="Duplicate IPv6 SSRF classifier outside desktop/src-tauri/src/net_guard.rs.",
+                        fix="Delegate IP classification to crate::assistant_proxy::net_guard.",
+                    )
+                )
+
+    for rel in ("assistant_log.rs", "diagnostics.rs"):
+        p = root / "desktop" / "src-tauri" / "src" / rel
+        if not p.exists() or p.resolve() == rust_redact_owner.resolve():
+            continue
+        for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "RE_HEADER_SECRET" in line:
+                violations.append(
+                    Violation(
+                        file_path=str(p.as_posix()),
+                        line_number=idx,
+                        rule_id="ARCH007_SINGLE_GUARD_CHOKEPOINT",
+                        message="Duplicate secret redaction regex outside desktop/src-tauri/src/redact.rs.",
+                        fix="Delegate redaction to crate::assistant_proxy::redact.",
+                    )
+                )
+
+    return violations
+
+
 def run_all_checks(root: pathlib.Path) -> List[Violation]:
     all_violations: List[Violation] = []
     all_violations.extend(check_pure_model_boundaries(root))
@@ -771,6 +886,7 @@ def run_all_checks(root: pathlib.Path) -> List[Violation]:
     all_violations.extend(check_credential_leakage(root))
     all_violations.extend(check_skill_hygiene(root))
     all_violations.extend(check_rust_hardcoded_cjk_errors(root))
+    all_violations.extend(check_single_guard_chokepoints(root))
     return all_violations
 
 

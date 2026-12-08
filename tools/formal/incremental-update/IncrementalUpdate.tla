@@ -413,7 +413,22 @@ UpdaterWaitReadyTimeout ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:270,292 -> FinishCommit (CleanOldStages, TryDeletePending, Registry) + dispose lock
+\* Program.cs RunNormalUpdate catch (post-ready): AcquireAckLock or State("committed") throws after readyFile = TRUE.
+\* Monotonic guard refuses to kill newApp or call Rollback; releases lock and exits leaving pending intact for self-commit.
+UpdaterPostReadyException ==
+    /\ updaterPc = "wait_ready"
+    /\ readyFile = TRUE
+    /\ crashes < MaxCrashes
+    /\ lockHolder' = "none"
+    /\ updaterPc' = "done"
+    /\ crashes' = crashes + 1
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, recoveries>>
+
+\* Program.cs:270,292 -> BestEffortFinishCommit (CleanOldStages, TryDeletePending, Registry) + dispose lock
 UpdaterFinishCommit ==
     /\ updaterPc = "finish_commit"
     /\ pending' = "none"
@@ -830,6 +845,20 @@ RecoveryRbFinish ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs RunRecovery catch: AcquireAckLock/ReadState/State throws during --recover.
+\* Isolated recovery catch logs error.txt and exits 1 without overwriting state to rolled-back or deleting pending.
+RecoveryCheckStateException ==
+    /\ recPc = "check_state"
+    /\ crashes < MaxCrashes
+    /\ lockHolder' = "none"
+    /\ recPc' = "idle"
+    /\ crashes' = crashes + 1
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, recoveries>>
+
 \* Unexpected crash / power-loss of Recovery mid-rollback (atomic State & RestoreFile leave target intact)
 RecoveryCrash ==
     /\ recPc \in {"wait_caller", "check_state", "rb_removed", "rb_added", "rb_exe", "rb_finish"}
@@ -869,6 +898,7 @@ Next ==
     \/ UpdaterApplyRemoveFail
     \/ UpdaterWriteStartingAndLaunch
     \/ UpdaterConfirmUnderAckLock
+    \/ UpdaterPostReadyException
     \/ UpdaterSeeNewAppExited
     \/ UpdaterWaitReadyTimeout
     \/ UpdaterFinishCommit
@@ -892,6 +922,7 @@ Next ==
     \/ RecoveryCallerExited
     \/ RecoveryCallerBusyDefer
     \/ RecoveryCheckState
+    \/ RecoveryCheckStateException
     \/ RecoveryRbRemoved
     \/ RecoveryRbAdded
     \/ RecoveryRbExe

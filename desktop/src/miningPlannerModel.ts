@@ -125,7 +125,7 @@ export type MiningPlanResult={
  allMissingBlueprints:MiningBlueprintGap[];
 };
 
-const WEAPON_CATEGORIES=new Set(['primary','secondary','melee','archgun','archmelee','sentinelweapon']);
+const WEAPON_CATEGORIES=new Set(['primary','secondary','melee','archgun','archmelee','sentinelweapon','amp']);
 const RARITY_WEIGHT:Readonly<Record<MineralRarity,number>>={common:0,uncommon:1,rare:2,eidolon:3};
 
 function sortByItemName(ids:Iterable<string>,items:ReadonlyMap<string,MiningPlannerItem>):string[]{

@@ -15,7 +15,7 @@ test('desktop/index.html and FarmRoutes.tsx contain zero inline <style> tags (pr
  assert.match(farmRoutes,/import\s+['"]\.\/farmRoutes\.css['"]/);
 
  const farmRoutesCss=read('../src/farmRoutes.css');
- assert.match(farmRoutesCss,/\.farmRoutesGrid\{/);
+ assert.match(farmRoutesCss,/\.fwWorkspace\s*\{/);
 });
 
 test('fetchJsonCached deduplicates concurrent/repeat requests and evicts rejected promises for retry',async()=>{

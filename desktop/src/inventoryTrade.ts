@@ -19,6 +19,9 @@ export function inventoryTradeTarget(value:unknown):InventoryTradeTarget|null{
  for(const field of ['charges','amberStars','cyanStars','perTrade'] as const){if(v[field]===undefined)continue;const value=v[field];if(typeof value!=='number'||!Number.isInteger(value)||value<(field==='perTrade'?1:0)||value>(field==='perTrade'?6:field==='charges'?9999:10))return null;extras[field]=value;}
  return {...extras,id:v.id,slug:v.slug,name:v.name,englishName:v.englishName,...(v.rank!==undefined?{rank:v.rank as number}:{}),...(v.subtype!==undefined?{subtype:v.subtype as string}:{}),...(normalizedPlatform!==undefined?{platform:normalizedPlatform}:{})};
 }
+export function hasPendingInventoryTrade():boolean{
+ return pendingTrade!==null;
+}
 export function consumePendingInventoryTrade():InventoryTradeTarget|null{
  const next=pendingTrade;
  pendingTrade=null;

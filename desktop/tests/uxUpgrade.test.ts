@@ -186,7 +186,6 @@ test('G0.2 universal useFocusTrap and G0.5 notification dedupe/persistence invar
     'Arbitrations.tsx',
     'ArchonShards.tsx',
     'ChangelogModal.tsx',
-    'FarmRoutes.tsx',
     'LocalGuide.tsx',
     'loadout/LoadoutEquipmentModal.tsx',
     'loadout/LoadoutSavedDrawer.tsx',

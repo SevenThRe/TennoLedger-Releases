@@ -5,7 +5,7 @@ import type {SaleRecipe,CraftStock} from './saleCrafting.ts';
 import type {DemandSnapshot} from './resourceDemand.ts';
 type Item={id:string;name:string;maxRank?:number};
 type Sources={marketSlugs:Record<string,string>;items:Record<string,{parts:{itemId:string;quantity:number}[]}>};
-const slug=(name:string)=>name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+const slug=(name:string)=>name.replace(/&/g,' and ').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
 
 /** Compose captured stock, crafting requirements and account orders; performs no writes. */
 export function saleAvailability<T extends CraftStock>(rows:readonly T[],catalog:readonly Item[],recipes:readonly SaleRecipe[]|null,sources:Sources|null,snapshot:DemandSnapshot|null,market:readonly SaleMarketItem[]|null,orders:readonly SaleMarketOrder[]|null,onlyFavorites=false){

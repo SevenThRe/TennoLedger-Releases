@@ -296,13 +296,19 @@ def _card(anchor, title, rows, anchors, catalog, width, height):
                 attrs.append(attribute)
                 used += line.blocks
             continue
+        nfkc = unicodedata.normalize('NFKC', line.text)
         all_patterns = [pattern for patterns in _METADATA.values() for pattern in patterns]
-        remainder = unicodedata.normalize('NFKC', line.text)
+        remainder = nfkc
         for pattern in all_patterns:
             remainder = re.sub(pattern, '', remainder, flags=re.I)
         trusted_metadata = not remainder.strip(' :;|·,-/') and line.y <= stat_end + max(40, min(height * .15, 150))
-        for key, patterns in _METADATA.items():
-            matches = [m for pattern in patterns for m in re.finditer(pattern, unicodedata.normalize('NFKC', line.text), re.I)]
+        working = nfkc
+        for key in ('masteryLevel', 'rerolls', 'rank'):
+            patterns = _METADATA[key]
+            matches = []
+            for pattern in patterns:
+                matches.extend(re.finditer(pattern, working, re.I))
+                working = re.sub(pattern, ' ', working, flags=re.I)
             if matches:
                 if not trusted_metadata:
                     warnings.append('untrusted-metadata-context')

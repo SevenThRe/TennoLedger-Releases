@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::future::Future;
 use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,6 +17,14 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::Manager;
+
+#[path = "net_guard.rs"]
+pub(crate) mod net_guard;
+#[path = "redact.rs"]
+pub(crate) mod redact;
+
+pub const MCP_PROFILE_PREFIX: &str = "mcp_";
+const MCP_SECRET_FILE_NAME: &str = "mcp-secrets.dpapi";
 
 pub const SAVED_KEY_SENTINEL: &str = "__TENNO_SAVED_KEY__";
 pub const SAVED_KEY_PREFIX: &str = "__TENNO_SAVED_KEY:";
@@ -146,6 +154,16 @@ fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
             "AI_CLIENT_INIT_FAILED",
             "invalid proxyUrl: expected http://, https://, socks5://, or socks5h://",
         ));
+    }
+    if let Some(host) = parsed.host_str() {
+        if let Some(ip) = parse_literal_ip(host) {
+            if !net_guard::is_allowed_proxy_ip(ip) {
+                return Err(crate::i18n_error::with_detail(
+                    "AI_CLIENT_INIT_FAILED",
+                    "blocked proxyUrl target address",
+                ));
+            }
+        }
     }
     Ok(trimmed.to_string())
 }
@@ -1706,6 +1724,9 @@ fn write_vault_to_path(path: &Path, vault: &SavedKeyVaultV2) -> Result<(), Strin
     let cipher = protect(&plain, false)?;
     let mut bytes = SECRET_MAGIC_V2.to_vec();
     bytes.extend(cipher);
+    if bytes.len() > MAX_VAULT_FILE_BYTES {
+        return Err(crate::i18n_error::code("AI_KEY_VAULT_LIMIT_EXCEEDED"));
+    }
 
     let parent = path
         .parent()
@@ -1929,7 +1950,39 @@ fn load_profile_key_with_env_fallback(
     load_profile_key_with_env_fallback_with(path, profile_id, |name| std::env::var(name).ok())
 }
 
-pub fn load_profile_key_from_path(
+pub fn valid_mcp_bearer_profile_id(profile_id: &str) -> bool {
+    let trimmed = profile_id.trim();
+    trimmed.starts_with(MCP_PROFILE_PREFIX)
+        && trimmed.len() > MCP_PROFILE_PREFIX.len()
+        && valid_profile_id(trimmed)
+}
+
+pub fn mcp_secret_path(directory: &Path) -> PathBuf {
+    directory.join(MCP_SECRET_FILE_NAME)
+}
+
+pub fn load_mcp_bearer_key_from_dir(
+    directory: &Path,
+    profile_id: &str,
+) -> Result<Option<String>, String> {
+    let profile = profile_id.trim();
+    if !valid_mcp_bearer_profile_id(profile) {
+        return Err(crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"));
+    }
+    let mcp_path = mcp_secret_path(directory);
+    if let Some(secret) = load_profile_key_from_path(&mcp_path, Some(profile))? {
+        return Ok(Some(secret));
+    }
+    // One-time read compatibility for legacy mcp_-prefixed keys only; non-mcp profiles are unreachable.
+    let legacy_path = secret_path(directory);
+    let _guard = VAULT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let vault = load_vault_from_path(&legacy_path)?;
+    Ok(vault.entries.get(profile).cloned())
+}
+
+fn load_profile_key_from_path(
     path: &Path,
     profile_id: Option<&str>,
 ) -> Result<Option<String>, String> {
@@ -2119,67 +2172,12 @@ fn parse_literal_ip(host: &str) -> Option<IpAddr> {
     trimmed.parse::<IpAddr>().ok()
 }
 
-fn is_unconditionally_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || octets[0] == 0
-        || octets[0] >= 240
-}
-
-fn is_opt_in_private_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_private() || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-}
-
-fn is_disallowed_remote_ipv4(ip: Ipv4Addr, allow_private_network: bool) -> bool {
-    if is_unconditionally_blocked_ipv4(ip) {
-        return true;
-    }
-    !allow_private_network && is_opt_in_private_ipv4(ip)
-}
-
-fn is_unconditionally_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_unconditionally_blocked_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (seg0 & 0xffc0) == 0xfe80
-}
-
-fn is_opt_in_private_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_opt_in_private_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    (seg0 & 0xfe00) == 0xfc00
-}
-
-fn is_disallowed_remote_ipv6(ip: Ipv6Addr, allow_private_network: bool) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_disallowed_remote_ipv4(v4, allow_private_network);
-    }
-    if is_unconditionally_blocked_ipv6(ip) {
-        return true;
-    }
-    !allow_private_network && is_opt_in_private_ipv6(ip)
-}
-
 fn is_disallowed_remote_ip(ip: IpAddr, allow_private_network: bool) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4, allow_private_network),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6, allow_private_network),
-    }
+    net_guard::is_disallowed_remote_ip(ip, allow_private_network)
 }
 
 fn is_opt_in_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_opt_in_private_ipv4(v4),
-        IpAddr::V6(v6) => is_opt_in_private_ipv6(v6),
-    }
+    net_guard::is_opt_in_private_ip(ip)
 }
 
 fn is_private_lan_hostname(host: &str) -> bool {
@@ -2234,29 +2232,6 @@ fn validate_resolved_ips(
     validate_resolved_ips_with(host, ips, false)
 }
 
-fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
-}
-
-fn is_ipv6_ula(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V6(v6) => {
-            if v6.to_ipv4_mapped().is_some() || v6.to_ipv4().is_some() {
-                return false;
-            }
-            let seg0 = v6.segments()[0];
-            (seg0 & 0xfe00) == 0xfc00
-        }
-        IpAddr::V4(_) => false,
-    }
-}
-
 fn validate_resolved_addrs_with(
     host: &str,
     addrs: Vec<std::net::SocketAddr>,
@@ -2268,15 +2243,7 @@ fn validate_resolved_addrs_with(
             serde_json::json!({ "host": host }),
         ));
     }
-    let has_tun_fake_v4 = addrs.iter().any(|addr| is_tun_fake_ipv4(addr.ip()));
-    let mut filtered: Vec<std::net::SocketAddr> = if has_tun_fake_v4 {
-        addrs
-            .into_iter()
-            .filter(|addr| !is_ipv6_ula(addr.ip()))
-            .collect()
-    } else {
-        addrs
-    };
+    let filtered = net_guard::filter_tun_dual_stack_addrs(addrs);
     if filtered.is_empty() {
         return Err(crate::i18n_error::with_params(
             "AI_DNS_NO_VALID_IP",
@@ -2284,7 +2251,6 @@ fn validate_resolved_addrs_with(
         ));
     }
     validate_resolved_ips_with(host, filtered.iter().map(|addr| addr.ip()), allow_private_network)?;
-    filtered.sort_by_key(|addr| addr.is_ipv6());
     Ok(filtered)
 }
 
@@ -2389,6 +2355,14 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                         serde_json::json!({ "host": host }),
                     ))) as Box<dyn std::error::Error + Send + Sync>);
                 }
+                for addr in &resolved {
+                    if !net_guard::is_allowed_proxy_ip(addr.ip()) {
+                        return Err(Box::new(SafeDnsError(crate::i18n_error::with_params(
+                            "AI_DNS_PRIVATE_IP_BLOCKED",
+                            serde_json::json!({ "host": host, "ip": addr.ip().to_string() }),
+                        ))) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
                 resolved
             } else {
                 validate_resolved_addrs_with(&host, resolved, allow_private_network).map_err(
@@ -2403,37 +2377,12 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
 
 fn redact_error_text(raw: &str) -> String {
     static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_QUERY_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_AUTH_SCHEME: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_HEADER_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_API_KEY: OnceLock<regex::Regex> = OnceLock::new();
-
     let re_url = RE_URL.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
             .expect("valid url regex")
     });
-    let re_query_secret = RE_QUERY_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|secret|password|sig)=)[^&\s"'<>)\]\[]+"#)
-            .expect("valid query secret regex")
-    });
-    let re_auth_scheme = RE_AUTH_SCHEME.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#)
-            .expect("valid auth scheme regex")
-    });
-    let re_header_secret = RE_HEADER_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(authorization|x-api-key|api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
-            .expect("valid header secret regex")
-    });
-    let re_api_key = RE_API_KEY.get_or_init(|| {
-        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,})\b"#)
-            .expect("valid api key regex")
-    });
-
     let out = re_url.replace_all(raw, "[REDACTED_URL]");
-    let out = re_query_secret.replace_all(&out, "${1}[REDACTED]");
-    let out = re_auth_scheme.replace_all(&out, "${1} [REDACTED]");
-    let out = re_header_secret.replace_all(&out, "${1}: [REDACTED]");
-    let out = re_api_key.replace_all(&out, "[REDACTED]");
+    let out = redact::redact_secrets_in_text(&out);
 
     let mut collapsed = String::with_capacity(out.len().min(MAX_ERROR_DETAIL_CHARS));
     let mut prev_space = true;
@@ -3308,7 +3257,15 @@ pub async fn assistant_save_profile_key(
     key: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let path = app_secret_path(&app)?;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let path = if valid_mcp_bearer_profile_id(&profile_id) {
+        mcp_secret_path(&dir)
+    } else {
+        secret_path(&dir)
+    };
     tauri::async_runtime::spawn_blocking(move || save_profile_key_to_path(&path, &profile_id, &key))
         .await
         .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
@@ -3319,20 +3276,44 @@ pub async fn assistant_clear_profile_key(
     profile_id: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let path = app_secret_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || clear_profile_key_at_path(&path, &profile_id))
-        .await
-        .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let main_path = secret_path(&dir);
+    let mcp_path = mcp_secret_path(&dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        if valid_mcp_bearer_profile_id(&profile_id) {
+            clear_profile_key_at_path(&mcp_path, &profile_id)?;
+        }
+        clear_profile_key_at_path(&main_path, &profile_id)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
 }
 
 #[tauri::command]
 pub async fn assistant_list_saved_key_profiles(
     app: tauri::AppHandle,
 ) -> Result<Vec<String>, String> {
-    let path = app_secret_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || list_saved_key_profiles_at_path(&path))
-        .await
-        .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let main_path = secret_path(&dir);
+    let mcp_path = mcp_secret_path(&dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut set: std::collections::BTreeSet<String> =
+            list_saved_key_profiles_at_path(&main_path)?
+                .into_iter()
+                .collect();
+        for id in list_saved_key_profiles_at_path(&mcp_path)? {
+            set.insert(id);
+        }
+        Ok(set.into_iter().collect())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
 }
 
 #[tauri::command]
@@ -5638,5 +5619,56 @@ mod tests {
             .unwrap();
         assert!(lru_pool.lookup_lru("lru-0").is_some());
         assert!(lru_pool.lookup_lru("lru-1").is_none());
+    }
+
+    #[test]
+    fn mcp_bearer_vault_rejects_provider_profiles_and_isolates_mcp_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "tl-mcp-vault-iso-{}",
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main_vault = secret_path(&dir);
+        let mcp_vault = mcp_secret_path(&dir);
+
+        save_profile_key_to_path(&main_vault, "openai", "sk-openai-secret-999").unwrap();
+        save_profile_key_to_path(&mcp_vault, "mcp_server1", "mcp-tok-12345").unwrap();
+
+        for forbidden in ["openai", "anthropic", "default", "__legacy__", "websearch_tavily", "mcp_"] {
+            assert!(
+                load_mcp_bearer_key_from_dir(&dir, forbidden).is_err(),
+                "must reject non-mcp profile: {forbidden}"
+            );
+        }
+        assert_eq!(
+            load_mcp_bearer_key_from_dir(&dir, "mcp_server1").unwrap().as_deref(),
+            Some("mcp-tok-12345")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_proxy_url_rejects_unconditionally_blocked_ips() {
+        for bad in [
+            "http://169.254.169.254:80",
+            "http://127.0.0.2:8080",
+            "http://0.0.0.0:8080",
+            "http://[fe80::1]:8080",
+            "http://[64:ff9b::169.254.169.254]:80",
+        ] {
+            let req = AssistantHttpRequest {
+                url: "http://imds.local/latest/meta-data/".into(),
+                method: "GET".into(),
+                proxy_mode: Some("custom".into()),
+                proxy_url: Some(bad.into()),
+                allow_private_network: Some(true),
+                ..Default::default()
+            };
+            assert!(
+                RequestNetworkOptions::from_request(&req).is_err(),
+                "must reject custom proxy {bad}"
+            );
+        }
     }
 }

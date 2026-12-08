@@ -38,12 +38,15 @@ import {
   themePresets,
 } from '../src/themeModel.ts';
 
-test('all 11 curated modern desktop theme presets pass WCAG AA contrast and carry metadata + motion', () => {
-  assert.ok(themePresets.length >= 11, `expected >= 11 curated presets, got ${themePresets.length}`);
+test('all 10 distinct modern desktop theme presets pass WCAG AA contrast and carry metadata + motion', () => {
+  assert.ok(themePresets.length >= 10, `expected >= 10 curated presets, got ${themePresets.length}`);
   const lightPresets = themePresets.filter((t) => isLightTheme(t));
   const darkPresets = themePresets.filter((t) => !isLightTheme(t));
   assert.ok(lightPresets.length >= 3, 'should include at least 3 light curated presets');
-  assert.ok(darkPresets.length >= 8, 'should include at least 8 dark curated presets');
+  assert.ok(darkPresets.length >= 7, 'should include at least 7 dark curated presets');
+
+  const accentSet = new Set(themePresets.map((t) => t.palette['color-tab-active'].toLowerCase()));
+  assert.equal(accentSet.size, themePresets.length, 'every curated preset should have a distinct primary accent color');
 
   for (const preset of themePresets) {
     const audit = auditThemeContrast(preset);

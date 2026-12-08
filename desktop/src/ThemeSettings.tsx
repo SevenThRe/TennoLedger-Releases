@@ -109,26 +109,26 @@ const MOTION_MODE_COPY: Record<MotionAuthorityMode, { zh: string; en: string; de
 
 const MOTION_PROFILE_COPY: Record<MotionProfileId, { zh: string; en: string; descZh: string; descEn: string }> = {
   orokin: {
-    zh: '奥罗金精密',
-    en: 'Orokin Crisp',
-    descZh: '均衡利落弹簧与流畅过渡',
+    zh: '标准均衡',
+    en: 'Standard',
+    descZh: '均衡利落的弹簧与流畅过渡',
     descEn: 'Balanced crisp springs & smooth transitions',
   },
   fluid: {
-    zh: '灵动弹簧',
+    zh: '柔和弹簧',
     en: 'Fluid Spring',
-    descZh: '更柔和的物理弹性与微浮感',
+    descZh: '更舒展的弹性物理与轻浮感',
     descEn: 'Expressive spring physics & softer lift',
   },
   snappy: {
     zh: '极速干脆',
-    en: 'Tactical Snappy',
-    descZh: '高速低延迟，关闭多余光晕',
+    en: 'Snappy',
+    descZh: '低延迟快响应，关闭多余模糊',
     descEn: 'Fast low-latency feel without ambient blur',
   },
   reduced: {
     zh: '轻量淡入',
-    en: 'Subtle Reduced',
+    en: 'Reduced',
     descZh: '静谧基线，可按需单独开启某项通道',
     descEn: 'Calm baseline; selectively opt in to channels below',
   },
@@ -334,8 +334,7 @@ export default function ThemeSettings() {
         <div className="themePresetGrid" onMouseLeave={() => setHoverTheme(null)}>
           {filteredItems.map((item, idx) => {
             const t = item.theme;
-            const light = isLightTheme(t);
-            const motionId = normalizeThemeMotion(t.motion).profile;
+            const active = isActive(t);
             const stagger = !motionState.reduced && motionState.config.pageTransitions && idx < 8;
             return (
               <button
@@ -343,46 +342,69 @@ export default function ThemeSettings() {
                 type="button"
                 className={'themePresetCard' + (stagger ? ' motionStaggerItem' : '')}
                 style={stagger ? ({ '--stagger-i': idx } as CSSProperties) : undefined}
-                aria-pressed={isActive(t)}
+                aria-pressed={active}
                 title={item.tagline ?? `${item.displayName} · ${t.author}`}
                 onMouseEnter={() => setHoverTheme(t)}
                 onFocus={() => setHoverTheme(t)}
                 onBlur={() => setHoverTheme(null)}
                 onClick={() => void run(() => apply(t))}
               >
-                <div className="themePresetCardTop">
-                  <span
-                    className="themePresetAvatar"
+                <div
+                  className="themeMiniWindow"
+                  style={{
+                    background: t.palette['color-bg-1'],
+                    borderColor: t.colors.border,
+                  }}
+                  aria-hidden="true"
+                >
+                  <div
+                    className="themeMiniSidebar"
                     style={{
                       background: t.palette['color-bg-1'],
-                      borderColor: t.palette['color-tab-active'],
+                      borderColor: t.colors.border,
                     }}
                   >
-                    {t.iconBase64 ? (
-                      <img src={'data:image/png;base64,' + t.iconBase64} alt="" />
-                    ) : (
-                      <img src="/tenno-ledger.svg" alt="" />
-                    )}
-                  </span>
-                  <div className="themePresetCardTitles">
-                    <span className="themePresetCardName">{item.displayName}</span>
-                    <small className="themePresetCardAuthor">{t.author || 'Community'}</small>
+                    <span className="themeMiniNavActive" style={{ background: t.palette['color-tab-active'] }} />
+                    <span className="themeMiniNavItem" style={{ background: t.palette['color-navigation'] }} />
+                    <span className="themeMiniNavItem" style={{ background: t.palette['color-navigation'] }} />
+                  </div>
+                  <div className="themeMiniMain" style={{ background: t.palette['color-bg-2'] }}>
+                    <div className="themeMiniHeader">
+                      <span className="themeMiniTitleBar" style={{ background: t.palette['color-text'] }} />
+                      <span className="themeMiniPill" style={{ background: t.palette['color-tab-active'] }} />
+                    </div>
+                    <div className="themeMiniCards">
+                      <div
+                        className="themeMiniCard"
+                        style={{
+                          background: t.palette['color-card'],
+                          borderColor: t.colors.border,
+                        }}
+                      >
+                        <span className="themeMiniLine" style={{ background: t.palette['color-text'] }} />
+                        <span className="themeMiniDot" style={{ background: t.palette['color-buy-active'] }} />
+                      </div>
+                      <div
+                        className="themeMiniCard"
+                        style={{
+                          background: t.palette['color-card'],
+                          borderColor: t.colors.border,
+                        }}
+                      >
+                        <span className="themeMiniLine" style={{ background: t.palette['color-navigation-hover'] }} />
+                        <span className="themeMiniDot" style={{ background: t.palette['color-sell-active'] }} />
+                      </div>
+                    </div>
                   </div>
                 </div>
-                <div className="themeSwatchStrip" aria-hidden="true">
-                  <span style={{ background: t.palette['color-bg-1'] }} />
-                  <span style={{ background: t.palette['color-bg-2'] }} />
-                  <span style={{ background: t.palette['color-card'] }} />
-                  <span style={{ background: t.palette['color-tab-active'] }} />
-                  <span style={{ background: t.palette['color-buy-active'] }} />
-                </div>
-                <div className="themePresetCardMeta">
-                  <span className="themePresetTag">{light ? L('浅色', 'Light') : L('深色', 'Dark')}</span>
-                  {t.motion && (
-                    <span className="themePresetTag">
-                      {L(MOTION_PROFILE_COPY[motionId].zh, MOTION_PROFILE_COPY[motionId].en)}
-                    </span>
-                  )}
+                <div className="themePresetCardFooter">
+                  <div className="themePresetCardTitles">
+                    <span className="themePresetCardName">{item.displayName}</span>
+                    {item.source !== 'curated' && (
+                      <small className="themePresetCardAuthor">{t.author || 'Community'}</small>
+                    )}
+                  </div>
+                  {active && <span className="themePresetActiveDot" aria-hidden="true" />}
                 </div>
               </button>
             );

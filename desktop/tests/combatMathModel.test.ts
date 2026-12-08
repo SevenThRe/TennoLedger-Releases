@@ -158,9 +158,9 @@ test('computeEnemyArmorMitigation enforces post-Jade Shadows 2700 armor 90% DR c
     heatActive: true,
   });
   assert.equal(stripped.effectiveArmor, 270);
-  assert.equal(stripped.damageReductionPct, 47.37);
-  assert.equal(stripped.effectiveDamageMultiplier, 0.5263);
-  assert.equal(stripped.armorStripGainMult, 5.2632);
+  assert.equal(stripped.damageReductionPct, 28.46);
+  assert.equal(stripped.effectiveDamageMultiplier, 0.7154);
+  assert.equal(stripped.armorStripGainMult, 7.154);
 
   // 14 Corrosive stacks (Emerald Shards full strip) -> 10x damage vs 2700 armor
   const fullStrip = computeEnemyArmorMitigation({

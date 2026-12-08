@@ -285,11 +285,17 @@ export function computeEnemyArmorMitigation(params: {
   const unstrippedDr =
     cappedBaseArmor <= 0
       ? 0
-      : Math.min(POST_JADE_MAX_ENEMY_ARMOR_DR, cappedBaseArmor / (cappedBaseArmor + 300));
+      : Math.min(
+          POST_JADE_MAX_ENEMY_ARMOR_DR,
+          POST_JADE_MAX_ENEMY_ARMOR_DR * Math.sqrt(cappedBaseArmor / POST_JADE_ENEMY_ARMOR_CAP),
+        );
   const dr =
     effectiveArmor <= 0
       ? 0
-      : Math.min(POST_JADE_MAX_ENEMY_ARMOR_DR, effectiveArmor / (effectiveArmor + 300));
+      : Math.min(
+          POST_JADE_MAX_ENEMY_ARMOR_DR,
+          POST_JADE_MAX_ENEMY_ARMOR_DR * Math.sqrt(effectiveArmor / POST_JADE_ENEMY_ARMOR_CAP),
+        );
 
   const unstrippedMult = 1 - unstrippedDr;
   const effectiveDamageMultiplier = round4(1 - dr);

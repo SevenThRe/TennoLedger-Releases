@@ -246,12 +246,11 @@
 
 .bountyTrackPill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--ui-line);background:var(--color-bg-2);color:var(--bounty-muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;flex:none;transition:background .12s ease,border-color .12s ease,color .12s ease}
 .bountyTrackPill svg,.bountyTrackPillImg{width:13px;height:13px;object-fit:contain;flex:none}
-.bountyDetailRecBar{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:8px;border:1px solid rgba(230,197,104,.32);background:linear-gradient(90deg,rgba(230,197,104,.12),rgba(16,21,34,.65) 70%)}
-.bountyDetailRecBar>img{width:24px;height:24px;object-fit:contain;flex:none;margin-top:1px}
-.bountyDetailRecCopy{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
-.bountyDetailRecHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bountyDetailRecBar{display:flex;align-items:center;gap:9px;padding:8px 11px;border-radius:8px;border:1px solid rgba(230,197,104,.32);background:linear-gradient(90deg,rgba(230,197,104,.12),rgba(16,21,34,.65) 70%)}
+.bountyDetailRecBar>img{width:20px;height:20px;object-fit:contain;flex:none}
+.bountyDetailRecHead{min-width:0;flex:1;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .bountyDetailRecHead strong{font-size:12px;font-weight:600;color:#f7df94}
-.bountyDetailRecCopy p{font-size:11px;line-height:1.45;color:#dbe4f7}
+.bountyDetailRecRate{font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums;margin-left:auto}
 .bountyTrackPill:hover:not(:disabled){color:#fff;border-color:var(--bounty-accent)}
 .bountyTrackPill.active{background:color-mix(in srgb,var(--bounty-accent) 26%,var(--color-bg-2));border-color:var(--bounty-accent);color:#fff;font-weight:500}
 
@@ -309,21 +308,21 @@
 .bountyTrackedPanel,.bountyRecPanel,.bountyExplorerPanel{padding:14px 16px;border-radius:11px;border:1px solid var(--ui-line,#353d50);background:var(--color-bg-1,#101522);min-width:0}
 .bountyRecHeadIcon{width:18px;height:18px;object-fit:contain;flex:none}
 .bountyRecGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.bountyRecCard{display:flex;flex-direction:column;gap:9px;padding:11px 13px;border-radius:9px;border:1px solid var(--ui-line,#323a4e);background:var(--color-bg-2,#161c2c);min-width:0;transition:border-color .12s ease,background .12s ease}
+.bountyRecCard{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--ui-line,#323a4e);background:var(--color-bg-2,#161c2c);min-width:0;transition:border-color .12s ease,background .12s ease}
 .bountyRecCard.tracked{border-color:color-mix(in srgb,var(--bounty-accent) 55%,var(--ui-line))}
 .bountyRecCard.active{border-color:color-mix(in srgb,var(--bounty-rare) 62%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--bounty-rare) 8%,var(--color-bg-2)),var(--color-bg-2) 65%)}
 .bountyRecTop{display:flex;align-items:flex-start;gap:9px;min-width:0}
 .bountyRecIcon{width:30px;height:30px;padding:3px;border-radius:7px;object-fit:contain;flex:none;background:rgba(230,197,104,.1);border:1px solid rgba(230,197,104,.35)}
-.bountyRecTitleWrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.bountyRecTitleWrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
 .bountyRecTitleRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .bountyRecTitleRow strong{font-size:13px;font-weight:600;color:var(--color-text)}
 .bountyRecAlias{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:var(--bounty-muted);white-space:nowrap}
 .bountyRecPlaystyle{font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:rgba(152,184,255,.14);border:1px solid rgba(152,184,255,.3);color:#bcd4ff;white-space:nowrap}
-.bountyRecSub{font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums}
+.bountyRecSub{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums;min-width:0}
+.bountyRecHubIcon{width:13px;height:13px;object-fit:contain;flex:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.55))}
 .bountyRecLiveBtn{font-family:inherit;cursor:pointer;flex:none}
 .bountyRecLiveBtn:hover{filter:brightness(1.08)}
-.bountyRecDesc{font-size:12px;line-height:1.5;color:#cfd9ee}
-.bountyRecFoot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:4px;border-top:1px solid rgba(255,255,255,.06)}
+.bountyRecFoot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:6px;border-top:1px solid rgba(255,255,255,.06)}
 .bountyRecScope{font-size:11px;color:var(--bounty-muted)}
 .bountySectionHead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .bountySectionTitle{display:inline-flex;align-items:center;gap:8px;min-width:0}

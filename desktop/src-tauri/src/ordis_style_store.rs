@@ -929,7 +929,11 @@ fn upsert_style_quote_inner_with_cap(
                 "UPDATE ordis_style_quotes
                  SET seen_count = seen_count + 1,
                      last_seen_at_ms = ?3,
-                     ocr_confidence = COALESCE(?4, ocr_confidence)
+                     ocr_confidence = CASE
+                         WHEN ?4 IS NULL THEN ocr_confidence
+                         WHEN ocr_confidence IS NULL THEN ?4
+                         ELSE MAX(ocr_confidence, ?4)
+                     END
                  WHERE account_scope = ?1 AND id = ?2",
                 params![effective_scope, ex_id, now_ms, input.ocr_confidence],
             )
@@ -976,9 +980,17 @@ fn upsert_style_quote_inner_with_cap(
                          glitch_span = ?5,
                          has_glitch = ?6,
                          cadence_chars = ?7,
-                         ocr_confidence = COALESCE(?8, ocr_confidence),
+                         ocr_confidence = CASE
+                             WHEN ?8 IS NULL THEN ocr_confidence
+                             WHEN ocr_confidence IS NULL THEN ?8
+                             ELSE MAX(ocr_confidence, ?8)
+                         END,
                          seen_count = seen_count + 1,
-                         last_seen_at_ms = ?9
+                         last_seen_at_ms = ?9,
+                         content_hash = ?10,
+                         scene_tag = ?11,
+                         rhetoric_pattern = ?12,
+                         mood_tag = ?13
                      WHERE account_scope = ?1 AND id = ?2",
                     params![
                         effective_scope,
@@ -990,6 +1002,10 @@ fn upsert_style_quote_inner_with_cap(
                         cadence_chars,
                         input.ocr_confidence,
                         now_ms,
+                        content_hash,
+                        scene_tag,
+                        rhetoric_pattern,
+                        mood_tag,
                     ],
                 )
                 .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;

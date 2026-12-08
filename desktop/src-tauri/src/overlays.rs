@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
-fn content_lifetime(kind:&str)->Duration{Duration::from_millis(match kind{"game-notification"=>6500,"trade-finished"=>90000,_=>35000})}
+fn content_lifetime(kind:&str)->Duration{Duration::from_millis(match kind{"game-notification"=>6500,"trade-finished"=>90000,"trade-whisper"=>45000,_=>35000})}
 fn lifetime(kind:&str,p:&Preferences)->Duration{if matches!(kind,"relic-rewards"|"relic-recommendations"){Duration::from_secs(p.relic_timeout_seconds as u64)}else{content_lifetime(kind)}}
 fn session_start(entries:&mut BTreeMap<String,(String,String,Instant)>,kind:&str,scope:&str,session:&str,now:Instant)->Instant{
     let entry=entries.entry(kind.into()).or_insert_with(||(scope.into(),session.into(),now));
@@ -22,6 +22,7 @@ const KINDS: &[&str] = &[
     "relic-rewards",
     "relic-recommendations",
     "trade-finished",
+    "trade-whisper",
     "riven-chat",
     "riven-reroll",
     "game-notification",
@@ -30,6 +31,7 @@ const OVERLAY_LABELS: &[&str] = &[
     "overlay-relic-rewards",
     "overlay-relic-recommendations",
     "overlay-trade-finished",
+    "overlay-trade-whisper",
     "overlay-riven-chat",
     "overlay-riven-reroll",
     "overlay-game-notification",
@@ -41,6 +43,7 @@ pub struct Preferences {
     pub relic_rewards: bool,
     pub relic_recommendations: bool,
     pub trade_finished: bool,
+    pub trade_whisper: bool,
     pub riven_chat: bool,
     pub riven_reroll: bool,
     pub game_notifications: bool,
@@ -59,6 +62,7 @@ impl Default for Preferences {
             relic_rewards: true,
             relic_recommendations: true,
             trade_finished: true,
+            trade_whisper: true,
             riven_chat: true,
             riven_reroll: true,
             game_notifications: true,
@@ -78,6 +82,7 @@ impl Preferences {
                 "relic-rewards" => self.relic_rewards,
                 "relic-recommendations" => self.relic_recommendations,
                 "trade-finished" => self.trade_finished,
+                "trade-whisper" => self.trade_whisper,
                 "riven-chat" => self.riven_chat,
                 "riven-reroll" => self.riven_reroll,
                 "game-notification" => self.game_notifications,
@@ -682,10 +687,12 @@ impl Service {
                         let (width, height) = match *kind {
                             "relic-rewards" => (1000., 260.),
                             "relic-recommendations" => (760., 390.),
+                            "trade-finished" => (444., 296.),
+                            "trade-whisper" => (416., 188.),
                             "riven-reroll" => (850., 510.),
                             "riven-chat" => (450., 480.),
                             "game-notification" => (352., 128.),
-                            _ => (760., 640.),
+                            _ => (444., 296.),
                         };
                         if app_handle.get_webview_window(&label).is_none() {
                             match tauri::WebviewWindowBuilder::new(

@@ -174,6 +174,40 @@ export function createWikiRagServer(options = {}) {
       requests = quota_usage.requests + excluded.requests,
       tokens = quota_usage.tokens + excluded.tokens
   `);
+  const refundQuotaRequestStmt = db.prepare(
+    'UPDATE quota_usage SET requests = MAX(0, requests - 1) WHERE client_key = ? AND day = ?',
+  );
+  const reserveQuotaSlot = (clientKey, day) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = getQuotaStmt.get(clientKey, day) ?? { requests: 0, tokens: 0 };
+      if (
+        Number(current.requests) >= dailyRequestQuota ||
+        Number(current.tokens) >= dailyTokenQuota
+      ) {
+        db.exec('ROLLBACK');
+        return {
+          allowed: false,
+          usage: {
+            requests: Number(current.requests),
+            tokens: Number(current.tokens),
+            dailyRequestQuota,
+            dailyTokenQuota,
+          },
+        };
+      }
+      bumpQuotaStmt.run(clientKey, day, 1, 0);
+      db.exec('COMMIT');
+      return { allowed: true };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  };
 
   const loadChunks = ({ category, lang }) => {
     const clauses = [];
@@ -398,115 +432,136 @@ export function createWikiRagServer(options = {}) {
           respond(req, res, startedAt, 400, { ok: false, error: 'messages array is required' });
           return;
         }
-        const provider = String(body.provider ?? upstreamProvider).trim().toLowerCase();
-        if (!ALLOWED_PROVIDERS.has(provider)) {
-          respond(req, res, startedAt, 400, { ok: false, error: `Unsupported provider: ${provider}` });
+        const requestedProvider =
+          body.provider !== undefined && body.provider !== null && String(body.provider).trim() !== ''
+            ? String(body.provider).trim().toLowerCase()
+            : upstreamProvider;
+        if (!ALLOWED_PROVIDERS.has(requestedProvider)) {
+          respond(req, res, startedAt, 400, {
+            ok: false,
+            error: `Unsupported provider: ${requestedProvider}`,
+          });
           return;
         }
+        if (requestedProvider !== upstreamProvider) {
+          respond(req, res, startedAt, 400, {
+            ok: false,
+            error: `Requested provider ${requestedProvider} does not match configured upstream provider`,
+          });
+          return;
+        }
+        const provider = upstreamProvider;
 
         const clientKey = String(clientIp || 'unknown').slice(0, 96);
         const day = new Date(nowFn()).toISOString().slice(0, 10);
-        const currentQuota = getQuotaStmt.get(clientKey, day) ?? { requests: 0, tokens: 0 };
-
-        if (
-          Number(currentQuota.requests) >= dailyRequestQuota ||
-          Number(currentQuota.tokens) >= dailyTokenQuota
-        ) {
+        const reservation = reserveQuotaSlot(clientKey, day);
+        if (!reservation.allowed) {
           respond(req, res, startedAt, 429, {
             ok: false,
             error: 'Daily AI gateway quota exceeded',
-            usage: {
-              requests: Number(currentQuota.requests),
-              tokens: Number(currentQuota.tokens),
-              dailyRequestQuota,
-              dailyTokenQuota,
-            },
+            usage: reservation.usage,
           });
           return;
         }
 
-        let citations = [];
-        const finalMessages = messages.map(m => ({
-          role: m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
-          content: String(m.content ?? '').slice(0, 8000),
-        }));
+        let quotaRefunded = false;
+        const refundSlot = () => {
+          if (!quotaRefunded) {
+            quotaRefunded = true;
+            refundQuotaRequestStmt.run(clientKey, day);
+          }
+        };
 
-        if (body.rag !== false) {
-          const lastUser = [...finalMessages].reverse().find(m => m.role === 'user');
-          if (lastUser?.content) {
-            citations = scoreBm25Chunks(lastUser.content, loadChunks({}), {
-              topK: parsePositiveInt(body.topK, 4, { min: 1, max: 8 }),
-            });
-            if (citations.length > 0) {
-              const contextBlock = citations
-                .map((c, i) => `[${i + 1}] ${c.title}${c.heading ? ` > ${c.heading}` : ''}: ${c.text}`)
-                .join('\n');
-              finalMessages.unshift({
-                role: 'system',
-                content: `Use the following verified Warframe Wiki / patch-notes excerpts when relevant:\n${contextBlock}`,
+        try {
+          let citations = [];
+          const finalMessages = messages.map(m => ({
+            role: m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
+            content: String(m.content ?? '').slice(0, 8000),
+          }));
+
+          if (body.rag !== false) {
+            const lastUser = [...finalMessages].reverse().find(m => m.role === 'user');
+            if (lastUser?.content) {
+              citations = scoreBm25Chunks(lastUser.content, loadChunks({}), {
+                topK: parsePositiveInt(body.topK, 4, { min: 1, max: 8 }),
               });
+              if (citations.length > 0) {
+                const contextBlock = citations
+                  .map((c, i) => `[${i + 1}] ${c.title}${c.heading ? ` > ${c.heading}` : ''}: ${c.text}`)
+                  .join('\n');
+                finalMessages.unshift({
+                  role: 'system',
+                  content: `Use the following verified Warframe Wiki / patch-notes excerpts when relevant:\n${contextBlock}`,
+                });
+              }
             }
           }
-        }
 
-        const upstreamReq = buildGatewayRequest(provider, upstreamApiKey, {
-          model: body.model,
-          messages: finalMessages,
-          maxTokens: body.maxTokens ?? 512,
-          customBaseUrl: upstreamBaseUrl,
-        });
-
-        if (!isSafeUpstreamBaseUrl(upstreamReq.url)) {
-          respond(req, res, startedAt, 400, {
-            ok: false,
-            error: 'Blocked unsafe upstream URL',
+          const upstreamReq = buildGatewayRequest(provider, upstreamApiKey, {
+            model: body.model,
+            messages: finalMessages,
+            maxTokens: body.maxTokens ?? 512,
+            customBaseUrl: upstreamBaseUrl,
           });
-          return;
-        }
-        if (dnsLookupImpl) {
-          const parsedTarget = new URL(upstreamReq.url);
-          const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
-          const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
-          if (
-            !Array.isArray(resolved) ||
-            resolved.length === 0 ||
-            resolved.some(entry => isPrivateOrReservedIp(entry?.address))
-          ) {
+
+          if (!isSafeUpstreamBaseUrl(upstreamReq.url)) {
+            refundSlot();
             respond(req, res, startedAt, 400, {
               ok: false,
-              error: 'Blocked private or unresolvable upstream host',
+              error: 'Blocked unsafe upstream URL',
             });
             return;
           }
-        }
+          if (dnsLookupImpl) {
+            const parsedTarget = new URL(upstreamReq.url);
+            const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
+            const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
+            if (
+              !Array.isArray(resolved) ||
+              resolved.length === 0 ||
+              resolved.some(entry => isPrivateOrReservedIp(entry?.address))
+            ) {
+              refundSlot();
+              respond(req, res, startedAt, 400, {
+                ok: false,
+                error: 'Blocked private or unresolvable upstream host',
+              });
+              return;
+            }
+          }
 
-        const upstreamRes = await fetchImpl(upstreamReq.url, {
-          method: upstreamReq.method,
-          headers: upstreamReq.headers,
-          body: upstreamReq.body,
-          redirect: 'error',
-          signal: AbortSignal.timeout(upstreamTimeoutMs),
-        });
-        if (!upstreamRes.ok) {
-          respond(req, res, startedAt, 502, {
-            ok: false,
-            error: `Upstream AI HTTP ${upstreamRes.status}`,
+          const upstreamRes = await fetchImpl(upstreamReq.url, {
+            method: upstreamReq.method,
+            headers: upstreamReq.headers,
+            body: upstreamReq.body,
+            redirect: 'error',
+            signal: AbortSignal.timeout(upstreamTimeoutMs),
+          });
+          if (!upstreamRes.ok) {
+            refundSlot();
+            respond(req, res, startedAt, 502, {
+              ok: false,
+              error: `Upstream AI HTTP ${upstreamRes.status}`,
+            });
+            return;
+          }
+          const upstreamJson = await upstreamRes.json();
+          const extracted = extractGatewayResponse(provider, upstreamJson);
+          const countedTokens = Math.max(1, extracted.totalTokens || Math.ceil(extracted.text.length / 4));
+          bumpQuotaStmt.run(clientKey, day, 0, countedTokens);
+
+          respond(req, res, startedAt, 200, {
+            ok: true,
+            provider,
+            reply: extracted.text,
+            tokensUsed: countedTokens,
+            citations,
           });
           return;
+        } catch (err) {
+          refundSlot();
+          throw err;
         }
-        const upstreamJson = await upstreamRes.json();
-        const extracted = extractGatewayResponse(provider, upstreamJson);
-        const countedTokens = Math.max(1, extracted.totalTokens || Math.ceil(extracted.text.length / 4));
-        bumpQuotaStmt.run(clientKey, day, 1, countedTokens);
-
-        respond(req, res, startedAt, 200, {
-          ok: true,
-          provider,
-          reply: extracted.text,
-          tokensUsed: countedTokens,
-          citations,
-        });
-        return;
       }
 
       respond(req, res, startedAt, 404, { ok: false, error: 'Not found' });

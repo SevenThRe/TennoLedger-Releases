@@ -488,3 +488,46 @@ test('error status mapping separates 400 client errors, 413 oversized bodies, an
     await stop(broken);
   }
 });
+
+test('revoked and expired grants do not exhaust active MAX_SHARES quota', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'myframe-share-quota-'));
+  const dbPath = join(dir, 'shares.sqlite');
+  let now = at;
+  const server = await createShareServer({
+    adminToken: admin,
+    storagePath: dbPath,
+    now: () => now,
+    adminRateLimitPerMin: 5000,
+    logger: null,
+  });
+  const url = await serve(server);
+  try {
+    const db = new DatabaseSync(dbPath);
+    const insert = db.prepare(
+      'INSERT INTO grants (id, token_hash, client_tag, title, fields_json, expires_at, updated_at, revoked, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+    );
+    db.exec('BEGIN IMMEDIATE');
+    for (let i = 0; i < 1000; i += 1) {
+      const revoked = i < 500 ? 1 : 0;
+      const expiresAt = i < 500 ? '2026-12-01T00:00:00Z' : '2026-10-01T00:00:00Z';
+      insert.run(
+        `g-${i}`,
+        `h-${i}`,
+        'tag',
+        'old',
+        '["plat"]',
+        expiresAt,
+        '2026-09-01T00:00:00Z',
+        revoked,
+      );
+    }
+    db.exec('COMMIT');
+    db.close();
+
+    const created = await request(url, '/api/admin/shares', 'POST', payload);
+    assert.equal(created.status, 201);
+  } finally {
+    await stop(server);
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -11,6 +11,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from './api.ts';
+import { localizeBackendError } from './backendErrorModel.ts';
 import {
   buildProfileKeySentinel,
   isLoopbackBaseUrl,
@@ -52,6 +53,7 @@ import {
   extractGeminiInteractionAudioBase64,
   extractGeminiInteractionText,
   findWakePhraseInTranscript,
+  isCloudTtsProvider,
   isLikelyOrdisSelfEcho,
   markRecentTtsUtteranceEnded,
   resolveGeminiVoiceKeyProfile,
@@ -59,6 +61,8 @@ import {
   resolveSttRecognitionLang,
   splitGlitchSpeechSegments,
   splitStreamingSentences,
+  type OrdisVoicePackComponents,
+  type OrdisVoicePackMirror,
   type OrdisVoicePackStatus,
   type OrdisVoicePrefs,
   type OrdisVoiceProsody,
@@ -596,6 +600,10 @@ function defaultVoicePackStatus(error: string | null = null): OrdisVoicePackStat
     downloading: false,
     progressPct: 0,
     error,
+    runtimeInstalled: false,
+    ttsInstalled: false,
+    sttInstalled: false,
+    stageLabel: null,
   };
 }
 
@@ -624,6 +632,11 @@ export function normalizeVoicePackStatusPayload(raw: unknown): OrdisVoicePackSta
         ? Math.max(0, Math.min(100, Number(rec.progressPct.toFixed(1))))
         : 0,
     error: typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null,
+    runtimeInstalled: Boolean(rec.runtimeInstalled),
+    ttsInstalled: Boolean(rec.ttsInstalled),
+    sttInstalled: Boolean(rec.sttInstalled),
+    stageLabel:
+      typeof rec.stageLabel === 'string' && rec.stageLabel.trim() ? rec.stageLabel.trim() : null,
   };
 }
 
@@ -640,14 +653,15 @@ export async function getOrdisVoicePackStatus(): Promise<OrdisVoicePackStatus> {
 }
 
 export async function downloadOrdisVoicePack(
-  mirror: 'hf_mirror' | 'github' = 'hf_mirror',
+  mirror: OrdisVoicePackMirror = 'cn_mirror',
+  components: OrdisVoicePackComponents = 'full',
 ): Promise<OrdisVoicePackStatus> {
   if (!native) {
     return defaultVoicePackStatus(
       'Offline voice pack download requires the desktop Tauri runtime.',
     );
   }
-  const raw = await invoke<unknown>('ordis_voice_pack_download', { mirror });
+  const raw = await invoke<unknown>('ordis_voice_pack_download', { mirror, components });
   return normalizeVoicePackStatusPayload(raw);
 }
 
@@ -1020,22 +1034,12 @@ async function streamNdjsonViaProxy(params: {
   });
 }
 
-async function synthesizeViaWindowsSapi(
-  text: string,
-  rate: number,
+function extractWavBytesFromNativeResult(
+  raw: unknown,
+  emptyMsgZh: string,
+  emptyMsgEn: string,
   lang: 'zh' | 'en',
-): Promise<Uint8Array> {
-  if (!native) {
-    throw new Error(
-      lang === 'en'
-        ? 'Windows SAPI zero-config TTS requires the desktop Tauri runtime.'
-        : 'Windows 内置 SAPI 零配置语音仅在桌面端应用中可用。',
-    );
-  }
-  const raw = await invoke<unknown>('ordis_sapi_tts_synthesize', {
-    text,
-    rate,
-  });
+): Uint8Array {
   if (typeof raw === 'string' && raw.trim()) {
     return decodeBase64ToBytes(raw.trim());
   }
@@ -1059,11 +1063,90 @@ async function synthesizeViaWindowsSapi(
       return Uint8Array.from(rec.bytes.map(v => Number(v) & 0xff));
     }
   }
-  throw new Error(
-    lang === 'en'
-      ? 'Windows SAPI returned an empty audio payload.'
-      : 'Windows SAPI 返回了空的音频数据。',
+  throw new Error(lang === 'en' ? emptyMsgEn : emptyMsgZh);
+}
+
+async function synthesizeViaWindowsSapi(
+  text: string,
+  rate: number,
+  lang: 'zh' | 'en',
+): Promise<Uint8Array> {
+  if (!native) {
+    throw new Error(
+      lang === 'en'
+        ? 'Windows SAPI zero-config TTS requires the desktop Tauri runtime.'
+        : 'Windows 内置 SAPI 零配置语音仅在桌面端应用中可用。',
+    );
+  }
+  const raw = await invoke<unknown>('ordis_sapi_tts_synthesize', {
+    text,
+    rate,
+  });
+  return extractWavBytesFromNativeResult(
+    raw,
+    'Windows SAPI 返回了空的音频数据。',
+    'Windows SAPI returned an empty audio payload.',
+    lang,
   );
+}
+
+async function synthesizeViaSherpaOffline(
+  text: string,
+  voice: string,
+  rate: number,
+  lang: 'zh' | 'en',
+): Promise<Uint8Array> {
+  if (!native) {
+    throw new Error(
+      lang === 'en'
+        ? 'Built-in Sherpa-ONNX offline TTS requires the desktop Tauri runtime.'
+        : '内置 Sherpa-ONNX 离线神经语音仅在桌面端应用中可用。',
+    );
+  }
+  try {
+    const raw = await invoke<unknown>('ordis_sherpa_tts_synthesize', {
+      text,
+      voice: voice.trim() || undefined,
+      rate,
+      lang,
+    });
+    return extractWavBytesFromNativeResult(
+      raw,
+      'Sherpa-ONNX 离线语音合成返回了空的音频数据。',
+      'Sherpa-ONNX offline TTS returned an empty audio payload.',
+      lang,
+    );
+  } catch (err) {
+    throw new Error(localizeBackendError(err, lang));
+  }
+}
+
+async function transcribeViaSherpaOffline(
+  wavBytes: Uint8Array,
+  sttLang: OrdisVoicePrefs['sttLang'],
+  uiLang: 'zh' | 'en',
+): Promise<string> {
+  if (!native) {
+    throw new Error(
+      uiLang === 'en'
+        ? 'Built-in Sherpa-ONNX offline STT requires the desktop Tauri runtime.'
+        : '内置 Sherpa-ONNX 离线语音识别仅在桌面端应用中可用。',
+    );
+  }
+  try {
+    const raw = await invoke<unknown>('ordis_sherpa_stt_transcribe', {
+      audioWavBase64: encodeBytesToBase64(wavBytes),
+      lang: sttLang === 'auto' ? 'auto' : sttLang,
+    });
+    if (typeof raw === 'string') return raw.trim();
+    if (raw && typeof raw === 'object') {
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.text === 'string') return rec.text.trim();
+    }
+    return '';
+  } catch (err) {
+    throw new Error(localizeBackendError(err, uiLang));
+  }
 }
 
 function makeGlitchDistortionCurve(intensity = 1.3): Float32Array<ArrayBuffer> {
@@ -1400,6 +1483,8 @@ async function synthesizePlainTextAudio(params: {
   keyProfileId?: string | null;
   sidecarToken: string;
   seq: number;
+  sherpaOfflineSynth?: (text: string, voice: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
+  localFallbackSynth?: (text: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
 }): Promise<SynthesizedAudioSegment | null> {
   const {
     textPayload,
@@ -1412,6 +1497,8 @@ async function synthesizePlainTextAudio(params: {
     keyProfileId,
     sidecarToken,
     seq,
+    sherpaOfflineSynth,
+    localFallbackSynth,
   } = params;
   if (!textPayload || seq !== activeSpeakSeq) return null;
 
@@ -1428,6 +1515,67 @@ async function synthesizePlainTextAudio(params: {
     };
   }
 
+  const canCloudFallbackLocal =
+    isCloudTtsProvider(prefs.ttsProvider) &&
+    prefs.ttsCloudFallbackLocal !== false &&
+    (Boolean(sherpaOfflineSynth) || Boolean(localFallbackSynth) || native);
+
+  const tryLocalFallback = async (cloudError: Error): Promise<SynthesizedAudioSegment | null> => {
+    if (!canCloudFallbackLocal || seq !== activeSpeakSeq) {
+      throw cloudError;
+    }
+    // Prefer installed offline Sherpa-ONNX neural TTS before falling back to Windows SAPI.
+    if (sherpaOfflineSynth) {
+      try {
+        const sherpaBytes = await sherpaOfflineSynth(textPayload, '', prefs.ttsRate, lang);
+        if (seq !== activeSpeakSeq) return null;
+        return {
+          bytes: sherpaBytes,
+          text: textPayload,
+          glitchVoice,
+          mood,
+          prosody,
+          skipLocalCephalonFilter: false,
+        };
+      } catch {
+        // Fall through to Windows SAPI below
+      }
+    } else if (native && !localFallbackSynth) {
+      try {
+        const packStatus = await getOrdisVoicePackStatus();
+        if (packStatus.ttsInstalled && seq === activeSpeakSeq) {
+          const sherpaBytes = await synthesizeViaSherpaOffline(textPayload, '', prefs.ttsRate, lang);
+          if (seq !== activeSpeakSeq) return null;
+          return {
+            bytes: sherpaBytes,
+            text: textPayload,
+            glitchVoice,
+            mood,
+            prosody,
+            skipLocalCephalonFilter: false,
+          };
+        }
+      } catch {
+        // Fall through to Windows SAPI below
+      }
+    }
+    try {
+      const synthFn = localFallbackSynth ?? synthesizeViaWindowsSapi;
+      const fallbackBytes = await synthFn(textPayload, prefs.ttsRate, lang);
+      if (seq !== activeSpeakSeq) return null;
+      return {
+        bytes: fallbackBytes,
+        text: textPayload,
+        glitchVoice,
+        mood,
+        prosody,
+        skipLocalCephalonFilter: false,
+      };
+    } catch {
+      throw cloudError;
+    }
+  };
+
   const spec = buildTtsRequestSpec(prefs, textPayload, hasSavedKey, {
     stream: false,
     bearerToken: sidecarToken || undefined,
@@ -1436,7 +1584,7 @@ async function synthesizePlainTextAudio(params: {
     glitchVoice,
   });
   if (!spec.ok) {
-    throw new Error(lang === 'en' ? spec.errorEn : spec.errorZh);
+    return await tryLocalFallback(new Error(lang === 'en' ? spec.errorEn : spec.errorZh));
   }
 
   if (spec.transport === 'tauri_sapi') {
@@ -1453,48 +1601,76 @@ async function synthesizePlainTextAudio(params: {
     };
   }
 
-  const res = await fetchBinaryViaProxy({
-    url: spec.url,
-    headers: spec.headers,
-    body: spec.body,
-    seq,
-  });
+  if (spec.transport === 'tauri_sherpa') {
+    const synthFn = sherpaOfflineSynth ?? synthesizeViaSherpaOffline;
+    const bytes = await synthFn(textPayload, prefs.ttsVoice, prefs.ttsRate, lang);
+    if (seq !== activeSpeakSeq) return null;
+    ttsAudioCache.set(cacheKey, { kind: 'single', bytes, glitchVoice });
+    return {
+      bytes,
+      text: textPayload,
+      glitchVoice,
+      mood,
+      prosody,
+      skipLocalCephalonFilter: false,
+    };
+  }
+
+  let res: { status: number; bytes: Uint8Array };
+  try {
+    res = await fetchBinaryViaProxy({
+      url: spec.url,
+      headers: spec.headers,
+      body: spec.body,
+      seq,
+    });
+  } catch (err) {
+    return await tryLocalFallback(err instanceof Error ? err : new Error(String(err)));
+  }
   if (seq !== activeSpeakSeq) return null;
 
   if (spec.transport === 'http_gemini_json') {
     const bodyText = new TextDecoder().decode(res.bytes).trim();
     if (res.status < 200 || res.status >= 300) {
       const detail = bodyText.slice(0, 300);
-      throw new Error(
-        lang === 'en'
-          ? `Gemini TTS returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`
-          : `Gemini 语音合成返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`,
+      return await tryLocalFallback(
+        new Error(
+          lang === 'en'
+            ? `Gemini TTS returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`
+            : `Gemini 语音合成返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`,
+        ),
       );
     }
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(bodyText);
     } catch {
-      throw new Error(
-        lang === 'en'
-          ? 'Gemini TTS returned invalid JSON response.'
-          : 'Gemini 语音合成返回了无效的 JSON 响应。',
+      return await tryLocalFallback(
+        new Error(
+          lang === 'en'
+            ? 'Gemini TTS returned invalid JSON response.'
+            : 'Gemini 语音合成返回了无效的 JSON 响应。',
+        ),
       );
     }
     const audioB64 = extractGeminiInteractionAudioBase64(parsed);
     if (!audioB64) {
-      throw new Error(
-        lang === 'en'
-          ? 'Gemini TTS response did not include audio output.'
-          : 'Gemini 语音合成响应中未包含音频数据。',
+      return await tryLocalFallback(
+        new Error(
+          lang === 'en'
+            ? 'Gemini TTS response did not include audio output.'
+            : 'Gemini 语音合成响应中未包含音频数据。',
+        ),
       );
     }
     const wavBytes = decodeBase64ToBytes(audioB64);
     if (wavBytes.byteLength < 64) {
-      throw new Error(
-        lang === 'en'
-          ? 'Gemini TTS returned an empty audio payload.'
-          : 'Gemini 语音合成返回了空的音频数据。',
+      return await tryLocalFallback(
+        new Error(
+          lang === 'en'
+            ? 'Gemini TTS returned an empty audio payload.'
+            : 'Gemini 语音合成返回了空的音频数据。',
+        ),
       );
     }
     ttsAudioCache.set(cacheKey, {
@@ -1514,10 +1690,12 @@ async function synthesizePlainTextAudio(params: {
 
   if (res.status < 200 || res.status >= 300 || res.bytes.byteLength < 64) {
     const errText = new TextDecoder().decode(res.bytes.slice(0, 300)).trim();
-    throw new Error(
-      lang === 'en'
-        ? `TTS service returned HTTP ${res.status}${errText ? `: ${errText}` : ''}`
-        : `语音合成服务返回 HTTP ${res.status}${errText ? `：${errText}` : ''}`,
+    return await tryLocalFallback(
+      new Error(
+        lang === 'en'
+          ? `TTS service returned HTTP ${res.status}${errText ? `: ${errText}` : ''}`
+          : `语音合成服务返回 HTTP ${res.status}${errText ? `：${errText}` : ''}`,
+      ),
     );
   }
   ttsAudioCache.set(cacheKey, {
@@ -1544,9 +1722,22 @@ async function synthesizeSentenceChunk(params: {
   keyProfileId?: string | null;
   sidecarToken: string;
   seq: number;
+  sherpaOfflineSynth?: (text: string, voice: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
+  localFallbackSynth?: (text: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
   onStreamFrame?: (frame: NdjsonAudioFrame, prosody: OrdisVoiceProsody, fallbackText: string, mood: OrdisMood) => void;
 }): Promise<SynthesizedSentenceItem | null> {
-  const { sentence, prefs, lang, mood, hasSavedKey, keyProfileId, sidecarToken, seq } = params;
+  const {
+    sentence,
+    prefs,
+    lang,
+    mood,
+    hasSavedKey,
+    keyProfileId,
+    sidecarToken,
+    seq,
+    sherpaOfflineSynth,
+    localFallbackSynth,
+  } = params;
   if (seq !== activeSpeakSeq) return null;
 
   const converted = convertOrdisTagsToVoiceMarkup(sentence, mood);
@@ -1573,6 +1764,8 @@ async function synthesizeSentenceChunk(params: {
           keyProfileId,
           sidecarToken,
           seq,
+          sherpaOfflineSynth,
+          localFallbackSynth,
         });
         if (item) rendered.push(item);
       }
@@ -1593,6 +1786,8 @@ async function synthesizeSentenceChunk(params: {
       keyProfileId,
       sidecarToken,
       seq,
+      sherpaOfflineSynth,
+      localFallbackSynth,
     });
     return item ? { kind: 'single', segment: item } : null;
   }
@@ -1711,6 +1906,8 @@ export function createOrdisSpeechStreamer(options: {
   lang?: 'zh' | 'en';
   mood?: OrdisMood;
   bargeIn?: boolean;
+  sherpaOfflineSynth?: (text: string, voice: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
+  localFallbackSynth?: (text: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
   onSegmentPlayStart?: (seg: OrdisSegmentPlayEvent) => void;
   onError?: (err: Error) => void;
 }): OrdisSpeechStreamer {
@@ -2231,7 +2428,11 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
       }
 
       const startNextJobs = () => {
-        const maxPrefetch = prefs.ttsProvider === 'ordis_voice_local' ? 1 : 2;
+        const maxPrefetch =
+          prefs.ttsProvider === 'ordis_voice_local' ||
+          (prefs.ttsProvider === 'sherpa_onnx_local' && !prefs.ttsBaseUrl.trim())
+            ? 1
+            : 2;
         while (
           pendingSentences.length > 0 &&
           inFlightJobs.length < maxPrefetch &&
@@ -2251,6 +2452,8 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
             keyProfileId: prep.keyProfileId,
             sidecarToken: prep.sidecarToken,
             seq,
+            sherpaOfflineSynth: options.sherpaOfflineSynth,
+            localFallbackSynth: options.localFallbackSynth,
             onStreamFrame: liveStreamPlayback
               ? (frame, prosody, fallbackText, effectiveMood) => {
                   if (cancelled || seq !== activeSpeakSeq) return;
@@ -2413,6 +2616,8 @@ export async function speakOrdisText(
   options?: {
     mood?: OrdisMood;
     bargeIn?: boolean;
+    sherpaOfflineSynth?: (text: string, voice: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
+    localFallbackSynth?: (text: string, rate: number, lang: 'zh' | 'en') => Promise<Uint8Array>;
     onSegmentPlayStart?: (seg: OrdisSegmentPlayEvent) => void;
   },
 ): Promise<void> {
@@ -2425,6 +2630,8 @@ export async function speakOrdisText(
     lang,
     mood: options?.mood,
     bargeIn: options?.bargeIn,
+    sherpaOfflineSynth: options?.sherpaOfflineSynth,
+    localFallbackSynth: options?.localFallbackSynth,
     onSegmentPlayStart: options?.onSegmentPlayStart,
   });
   streamer.push(rawText);
@@ -3020,6 +3227,27 @@ export function startOrdisVoiceCapture(
       return;
     }
 
+    if (prefs.sttProvider === 'sherpa_onnx_local') {
+      try {
+        const transcript = await transcribeViaSherpaOffline(wavBytes, prefs.sttLang, uiLang);
+        if (aborted) return;
+        if (!transcript) {
+          callbacks.onError(
+            uiLang === 'en' ? 'No speech recognized.' : '未识别到有效语音内容。',
+          );
+        } else {
+          callbacks.onResult(transcript, { paralinguisticCue: lastDetectedParalinguisticCue });
+        }
+      } catch (err) {
+        if (!aborted) {
+          callbacks.onError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        endOnce();
+      }
+      return;
+    }
+
     if (prefs.sttProvider === 'gemini_transcribe') {
       const keyProfileId = resolveGeminiVoiceKeyProfile(
         prefs.sttBaseUrl,
@@ -3370,6 +3598,7 @@ export async function probeLocalVoiceService(
   kind:
     | 'ordis_voice'
     | 'sherpa_onnx'
+    | 'sherpa_stt'
     | 'windows_sapi'
     | 'fish_speech'
     | 'whisper'
@@ -3394,6 +3623,48 @@ export async function probeLocalVoiceService(
         lang === 'en'
           ? 'Windows SAPI zero-config TTS ready (no external service required)'
           : 'Windows 内置 SAPI 零配置语音已就绪（无需额外服务）',
+    };
+  }
+
+  const trimmedUrl = baseUrl.trim();
+  if (
+    kind === 'sherpa_stt' ||
+    (kind === 'sherpa_onnx' && (!trimmedUrl || trimmedUrl.toLowerCase() === 'local://sherpa-onnx'))
+  ) {
+    if (!native) {
+      return {
+        ok: false,
+        message:
+          lang === 'en'
+            ? 'Built-in Sherpa-ONNX offline pack requires the desktop Tauri app.'
+            : '内置 Sherpa-ONNX 离线语音包仅在桌面端应用中可用。',
+      };
+    }
+    const status = await getOrdisVoicePackStatus();
+    const ready = kind === 'sherpa_stt' ? Boolean(status.sttInstalled) : Boolean(status.ttsInstalled);
+    if (ready) {
+      return {
+        ok: true,
+        message:
+          kind === 'sherpa_stt'
+            ? lang === 'en'
+              ? 'Built-in Sherpa-ONNX SenseVoice offline STT pack is installed and ready'
+              : '内置 Sherpa-ONNX SenseVoice 离线语音识别包已安装就绪'
+            : lang === 'en'
+              ? 'Built-in Sherpa-ONNX Kokoro offline neural TTS pack is installed and ready'
+              : '内置 Sherpa-ONNX Kokoro 离线神经语音包已安装就绪',
+      };
+    }
+    return {
+      ok: false,
+      message:
+        kind === 'sherpa_stt'
+          ? lang === 'en'
+            ? 'Sherpa-ONNX SenseVoice offline STT pack is not installed yet — click Download below.'
+            : '尚未下载 Sherpa-ONNX SenseVoice 离线语音识别包，请点击下方一键下载。'
+          : lang === 'en'
+            ? 'Sherpa-ONNX Kokoro offline TTS pack is not installed yet — click Download below.'
+            : '尚未下载 Sherpa-ONNX Kokoro 离线神经语音包，请点击下方一键下载。',
     };
   }
 

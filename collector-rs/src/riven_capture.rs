@@ -946,18 +946,20 @@ fn parse_card(
 
         let groups: [(&str, &[Regex], u32, &mut Vec<u32>); 3] = [
             ("masteryLevel", &meta_pats.mastery_level, 100, &mut mastery_vals),
-            ("rank", &meta_pats.rank, 8, &mut rank_vals),
             ("rerolls", &meta_pats.rerolls, 1_000_000, &mut reroll_vals),
+            ("rank", &meta_pats.rank, 8, &mut rank_vals),
         ];
 
+        let mut working = nfkc.clone();
         for (key, pats, bound, store) in groups {
             let mut matched_nums: Vec<u32> = Vec::new();
             for pat in pats {
-                for cap in pat.captures_iter(&nfkc) {
+                for cap in pat.captures_iter(&working) {
                     if let Ok(n) = cap.get(1).unwrap().as_str().parse::<u32>() {
                         matched_nums.push(n);
                     }
                 }
+                working = pat.replace_all(&working, " ").into_owned();
             }
             if !matched_nums.is_empty() {
                 if !trusted_metadata {
@@ -1408,5 +1410,57 @@ mod tests {
             assert_eq!(events.len(), 1, "expected match for {title}");
             assert_eq!(events[0].cards[0].weapon_id, expected_id);
         }
+    }
+
+    #[test]
+    fn mastery_rank_does_not_cross_match_mod_rank() {
+        let torid_id = "/Lotus/Weapons/Infested/LongGuns/Torid";
+        let catalog = CaptureCatalog::new(
+            &[WeaponSource {
+                id: Some(torid_id.into()),
+                name: Some("Torid".into()),
+                zh: Some("托里德".into()),
+                aliases: None,
+            }],
+            &test_attrs(),
+        )
+        .unwrap();
+
+        let case_a = vec![
+            block("Torid Visican", 100.0),
+            block("+120% 伤害", 180.0),
+            block("+80% 暴击几率", 220.0),
+            block("Mastery Rank 8", 270.0),
+        ];
+        let ev_a = capture_events(&case_a, 1600.0, 900.0, &catalog, Some("chat"), true);
+        assert_eq!(ev_a.len(), 1);
+        assert_eq!(ev_a[0].cards[0].mastery_level, Some(8));
+        assert_eq!(ev_a[0].cards[0].rank, None);
+        assert!(ev_a[0].cards[0].warnings.is_empty());
+
+        let case_b = vec![
+            block("Torid Visican", 100.0),
+            block("+120% 伤害", 180.0),
+            block("+80% 暴击几率", 220.0),
+            block("Mastery Rank 8", 270.0),
+            block("MOD Rank 0", 300.0),
+        ];
+        let ev_b = capture_events(&case_b, 1600.0, 900.0, &catalog, Some("chat"), true);
+        assert_eq!(ev_b.len(), 1);
+        assert_eq!(ev_b[0].cards[0].mastery_level, Some(8));
+        assert_eq!(ev_b[0].cards[0].rank, Some(0));
+        assert!(!ev_b[0].cards[0].warnings.iter().any(|w| w == "ambiguous-rank"));
+
+        let case_c = vec![
+            block("Torid Visican", 100.0),
+            block("+120% 伤害", 180.0),
+            block("+80% 暴击几率", 220.0),
+            block("Mastery Rank 16", 270.0),
+        ];
+        let ev_c = capture_events(&case_c, 1600.0, 900.0, &catalog, Some("chat"), true);
+        assert_eq!(ev_c.len(), 1);
+        assert_eq!(ev_c[0].cards[0].mastery_level, Some(16));
+        assert_eq!(ev_c[0].cards[0].rank, None);
+        assert!(!ev_c[0].cards[0].warnings.iter().any(|w| w == "invalid-rank"));
     }
 }

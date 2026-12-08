@@ -72,6 +72,7 @@ export type FoundryPartTooltipTarget={
 
 type HoverAcquisitionData={
  itemDetails:Record<string,{drops?:RawPartDrop[];wiki?:string;description?:string}>;
+ itemDetailsZh:Record<string,{description?:string}>;
  resourceDrops:Record<string,RawPartDrop[]>;
  descriptionsZh:Record<string,string>;
  descriptionsEn:Record<string,string>;
@@ -85,10 +86,12 @@ function loadHoverAcquisitionData():Promise<HoverAcquisitionData>{
  if(!hoverDataPromise){
   hoverDataPromise=Promise.all([
    fetchJsonCached<{items?:Record<string,{drops?:RawPartDrop[];wiki?:string;description?:string}>}>('/item-details.json').catch(()=>null),
+   fetchJsonCached<{items?:Record<string,{description?:string}>}>('/item-details-zh.json').catch(()=>null),
    fetchJsonCached<{dropSources?:Record<string,RawPartDrop[]>;descriptionsZh?:Record<string,string>;descriptions?:Record<string,string>}>('/resource-index.json').catch(()=>null),
-  ]).then(([details,resources])=>{
+  ]).then(([details,detailsZh,resources])=>{
    const data:HoverAcquisitionData={
     itemDetails:details?.items??{},
+    itemDetailsZh:detailsZh?.items??{},
     resourceDrops:resources?.dropSources??{},
     descriptionsZh:resources?.descriptionsZh??{},
     descriptionsEn:resources?.descriptions??{},
@@ -251,7 +254,7 @@ export default function FoundryPartTooltip({
    ownedRelicRows,
    itemDrops:detailEntry?.drops,
    resourceDrops:hoverData?.resourceDrops[target.partId],
-   descriptionZh:hoverData?.descriptionsZh[target.partId],
+   descriptionZh:hoverData?.descriptionsZh[target.partId]??hoverData?.itemDetailsZh[target.partId]?.description,
    descriptionEn:hoverData?.descriptionsEn[target.partId]??detailEntry?.description,
    recipe:target.partItem?.recipe??null,
    resolveItemName,

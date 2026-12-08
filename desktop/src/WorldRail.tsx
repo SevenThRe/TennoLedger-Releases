@@ -30,7 +30,7 @@ import {matchesFissureMode,fissureModes,fissureModeLabel,type FissureMode} from 
 import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import TradeSidebar from './TradeSidebar';
-import {inventoryTradeEvent,inventoryTradeTarget} from './inventoryTrade';
+import {hasPendingInventoryTrade,inventoryTradeEvent,inventoryTradeTarget} from './inventoryTrade';
 import BaroPanel from './BaroPanel';
 import ResurgencePanel from './ResurgencePanel';
 import CircuitPanel from './CircuitPanel';
@@ -43,10 +43,28 @@ function readRailCollapsed():boolean{
  try{return localStorage.getItem(WORLD_RAIL_COLLAPSED_KEY)==='true';}catch{return false;}
 }
 export type WorldRailProps={view?:'timers'|'fissures';onNavigate?:(page:string)=>void};
+const WORLD_RAIL_NARROW_QUERY='(max-width: 850px)';
+function readIsNarrow():boolean{
+ if(typeof window==='undefined'||typeof window.matchMedia!=='function')return false;
+ return window.matchMedia(WORLD_RAIL_NARROW_QUERY).matches;
+}
 export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
  const [collapsed,setCollapsed]=useState<boolean>(readRailCollapsed);
+ const [isNarrow,setIsNarrow]=useState<boolean>(readIsNarrow);
+ const [narrowOpen,setNarrowOpen]=useState<boolean>(()=>readIsNarrow()&&hasPendingInventoryTrade());
+ const railRef=useRef<HTMLElement>(null);
+ const closeNarrow=()=>{
+  setNarrowOpen(false);
+  const layout=railRef.current?.closest('.collectionWorldLayout');
+  if(layout instanceof HTMLElement){layout.scrollTop=0;layout.scrollLeft=0;}
+ };
  const toggleCollapsed=()=>{
+  if(isNarrow){
+   if(narrowOpen)closeNarrow();
+   else{setCollapsed(false);setNarrowOpen(true);}
+   return;
+  }
   setCollapsed(prev=>{
    const next=!prev;
    try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,String(next));}catch{}
@@ -55,8 +73,29 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
   });
  };
  useEffect(()=>{
+  if(typeof window==='undefined'||typeof window.matchMedia!=='function')return;
+  const mq=window.matchMedia(WORLD_RAIL_NARROW_QUERY);
+  const sync=()=>{
+   const narrow=mq.matches;
+   setIsNarrow(narrow);
+   if(!narrow){
+    setNarrowOpen(false);
+    const layout=railRef.current?.closest('.collectionWorldLayout');
+    if(layout instanceof HTMLElement){layout.scrollTop=0;layout.scrollLeft=0;}
+   }
+  };
+  sync();
+  mq.addEventListener?.('change',sync);
+  return()=>mq.removeEventListener?.('change',sync);
+ },[]);
+ useEffect(()=>{
   const onSync=(e:Event)=>{
    const detail=(e as CustomEvent<{collapsed?:boolean}>).detail;
+   if(readIsNarrow()){
+    if(typeof detail?.collapsed==='boolean')setNarrowOpen(!detail.collapsed);
+    else setNarrowOpen(prev=>!prev);
+    return;
+   }
    if(typeof detail?.collapsed==='boolean')setCollapsed(detail.collapsed);
    else setCollapsed(prev=>{
     const next=!prev;
@@ -70,6 +109,11 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
   const onTrade=(e:Event)=>{
    if(!inventoryTradeTarget((e as CustomEvent).detail))return;
    e.preventDefault();
+   if(readIsNarrow()){
+    setNarrowOpen(true);
+    setCollapsed(false);
+    return;
+   }
    setCollapsed(prev=>{
     if(!prev)return prev;
     try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,'false');}catch{}
@@ -86,19 +130,23 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
    window.removeEventListener(inventoryTradeEvent,onTrade);
   };
  },[]);
- return <section className={'unifiedWorldRail'+(collapsed?' is-collapsed':'')} aria-label={L('事件侧栏','Events sidebar')}>
-  <button
+ const narrowOverlay=isNarrow&&narrowOpen;
+ const narrowHidden=isNarrow&&!narrowOpen;
+ const effectiveCollapsed=!isNarrow&&collapsed;
+ const railClass='unifiedWorldRail'+(effectiveCollapsed?' is-collapsed':'')+(narrowOverlay?' is-narrow-open':'')+(narrowHidden?' is-narrow-hidden':'');
+ return <section ref={railRef} className={railClass} aria-label={L('事件侧栏','Events sidebar')}>
+  {!narrowOverlay&&<button
    type="button"
    className="worldRailCollapseToggle"
-   aria-label={collapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
-   aria-expanded={!collapsed}
-   title={collapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
+   aria-label={effectiveCollapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
+   aria-expanded={!effectiveCollapsed}
+   title={effectiveCollapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
    onClick={toggleCollapsed}
   >
-   {collapsed?<ChevronLeftIcon/>:<ChevronRightIcon/>}
-   {collapsed&&<span className="worldRailCollapseLabel">{L('世界','World')}</span>}
-  </button>
-  {!collapsed&&<TradeSidebar fissures={<WorldRail view="fissures" onNavigate={onNavigate}/>}><WorldRail view="timers" onNavigate={onNavigate}/></TradeSidebar>}
+   {effectiveCollapsed?<ChevronLeftIcon/>:<ChevronRightIcon/>}
+   {effectiveCollapsed&&<span className="worldRailCollapseLabel">{L('世界','World')}</span>}
+  </button>}
+  {(!effectiveCollapsed&&!narrowHidden)&&<TradeSidebar onBack={narrowOverlay?closeNarrow:undefined} fissures={<WorldRail view="fissures" onNavigate={onNavigate}/>}><WorldRail view="timers" onNavigate={onNavigate}/></TradeSidebar>}
  </section>;
 }
 export default function WorldRail({view='timers',onNavigate}:WorldRailProps){return view==='fissures'?<FissureRail/>:<TimersRail onNavigate={onNavigate}/>;}

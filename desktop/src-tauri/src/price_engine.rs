@@ -1803,69 +1803,6 @@ impl PriceEngine {
             .query_row("SELECT EXISTS(SELECT 1 FROM price_catalog)", [], |r| r.get(0))
             .map_err(err)?;
         let mut seeded = false;
-        if stored_signature.as_deref() != Some(signature.as_str()) || !catalog_non_empty {
-            let transaction = db.transaction().map_err(err)?;
-            let seed: Value = serde_json::from_str(SEED_WM_PRICES).map_err(err)?;
-            for row in seed["rows"].as_array().ok_or("Invalid seed catalog")? {
-                transaction
-                    .execute(
-                        "INSERT OR IGNORE INTO price_catalog VALUES(?1,?2)",
-                        params![row["slug"].as_str(), row.to_string()],
-                    )
-                    .map_err(err)?;
-            }
-            let relics: Value = serde_json::from_str(SEED_RELIC_CATALOG).map_err(err)?;
-            for relic in relics["items"].as_array().ok_or("Invalid relic catalog")? {
-                for reward in relic["rewards"]
-                    .as_array()
-                    .ok_or("Invalid reward catalog")?
-                {
-                    if let Some(slug) = reward["marketSlug"].as_str() {
-                        transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(err)?;
-                    }
-                }
-            }
-            // Pre-register Prime sets as low-priority background targets (required=0)
-            // so overlay set prices warm naturally without inflating coverage.required.
-            let sets: Value = serde_json::from_str(SEED_INVENTORY_SETS).map_err(err)?;
-            if let Some(set_rows) = sets["sets"].as_array() {
-                for set in set_rows {
-                    if let Some(slug) = set["slug"].as_str() {
-                        transaction
-                            .execute(
-                                "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
-                                [slug],
-                            )
-                            .map_err(err)?;
-                    }
-                }
-            }
-            // Seed only same-algorithm observations, preserving their actual timestamps.
-            for row in seed["rows"].as_array().unwrap() {
-                if row["algorithm"] != ALGORITHM {
-                    continue;
-                }
-                if let Some(t) = row["priceFetchedAt"]
-                    .as_str()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|t| t.timestamp())
-                {
-                    if t > now() || now() - t > 86400 {
-                        continue;
-                    }
-                    let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
-                    transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(err)?;
-                }
-            }
-            transaction
-                .execute(
-                    "INSERT OR REPLACE INTO price_meta VALUES('seed_signature',?1)",
-                    [&signature],
-                )
-                .map_err(err)?;
-            transaction.commit().map_err(err)?;
-            seeded = true;
-        }
         let guard_rev: Option<String> = db
             .query_row(
                 "SELECT value FROM price_meta WHERE key='thin_bot_guard_rev'",
@@ -1938,6 +1875,69 @@ impl PriceEngine {
             tx.commit().map_err(err)?;
             seeded = true;
         }
+        if stored_signature.as_deref() != Some(signature.as_str()) || !catalog_non_empty {
+            let transaction = db.transaction().map_err(err)?;
+            let seed: Value = serde_json::from_str(SEED_WM_PRICES).map_err(err)?;
+            for row in seed["rows"].as_array().ok_or("Invalid seed catalog")? {
+                transaction
+                    .execute(
+                        "INSERT OR IGNORE INTO price_catalog VALUES(?1,?2)",
+                        params![row["slug"].as_str(), row.to_string()],
+                    )
+                    .map_err(err)?;
+            }
+            let relics: Value = serde_json::from_str(SEED_RELIC_CATALOG).map_err(err)?;
+            for relic in relics["items"].as_array().ok_or("Invalid relic catalog")? {
+                for reward in relic["rewards"]
+                    .as_array()
+                    .ok_or("Invalid reward catalog")?
+                {
+                    if let Some(slug) = reward["marketSlug"].as_str() {
+                        transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(err)?;
+                    }
+                }
+            }
+            // Pre-register Prime sets as low-priority background targets (required=0)
+            // so overlay set prices warm naturally without inflating coverage.required.
+            let sets: Value = serde_json::from_str(SEED_INVENTORY_SETS).map_err(err)?;
+            if let Some(set_rows) = sets["sets"].as_array() {
+                for set in set_rows {
+                    if let Some(slug) = set["slug"].as_str() {
+                        transaction
+                            .execute(
+                                "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
+                                [slug],
+                            )
+                            .map_err(err)?;
+                    }
+                }
+            }
+            // Seed only same-algorithm observations, preserving their actual timestamps.
+            for row in seed["rows"].as_array().unwrap() {
+                if row["algorithm"] != ALGORITHM {
+                    continue;
+                }
+                if let Some(t) = row["priceFetchedAt"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| t.timestamp())
+                {
+                    if t > now() || now() - t > 86400 {
+                        continue;
+                    }
+                    let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
+                    transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(err)?;
+                }
+            }
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO price_meta VALUES('seed_signature',?1)",
+                    [&signature],
+                )
+                .map_err(err)?;
+            transaction.commit().map_err(err)?;
+            seeded = true;
+        }
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(3))
@@ -1977,7 +1977,15 @@ impl PriceEngine {
         if !exists {
             return Err("Unknown market item".into());
         }
-        db.execute("INSERT INTO price_quotes(slug,platform,priority) VALUES(?1,?2,1) ON CONFLICT(slug,platform) DO UPDATE SET priority=1",params![slug,platform]).map_err(err)?;
+        let at = now();
+        db.execute(
+            "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,1,0) \
+             ON CONFLICT(slug,platform) DO UPDATE SET priority=1, \
+             next_due=CASE WHEN fetched IS NULL OR fetched <= ?3 - 600 OR next_due <= ?3 \
+             THEN MIN(next_due, ?3) ELSE next_due END",
+            params![slug, platform, at],
+        )
+        .map_err(err)?;
         Ok(())
     }
     pub fn request_many(&self, slugs: &[String], platform: &str) -> Result<(), String> {

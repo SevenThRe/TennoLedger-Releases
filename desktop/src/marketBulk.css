@@ -81,10 +81,82 @@
 
 .marketPreferences{display:flex;flex-direction:column;gap:8px;font-size:12px;padding:8px}.marketPreferences h3{margin:0}.marketPreferences label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.marketPreferences small{color:#aab8d0}.marketPreferenceDisclosure{font-size:12px;padding:4px 0}.marketAutoWarning{flex-basis:100%;border:1px solid #77618c;border-radius:6px;padding:9px;background:#1c2336}.marketAutoWarning p{margin:0 0 8px}
 
-.tradeAutoCountdown{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#252f46;border:1px solid #8e74bd;border-radius:6px;padding:9px;font-size:12px}.tradeAutoCountdown strong{flex:1;min-width:160px}.tradeAutoCountdown button{font-size:12px}
+.tradeAutoCountdown{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#252f46;border:1px solid #8e74bd;border-radius:6px;padding:9px;font-size:12px;font-variant-numeric:tabular-nums}.tradeAutoCountdown strong{flex:1;min-width:160px}.tradeAutoCountdown button{font-size:12px}
+.tradeReviewAutoCountdown{margin-bottom:8px;background:rgba(46,154,104,.16);border-color:rgba(78,208,148,.62)}.tradeReviewAutoCountdown.is-cancelled{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.16);color:#9aa7be}.tradeAutoCancelBtn{padding:4px 10px;border-radius:5px;border:1px solid rgba(242,148,148,.55);background:rgba(218,78,78,.2);color:#ffd2d2;cursor:pointer;font-weight:600}.tradeAutoCancelBtn:hover{background:rgba(218,78,78,.32);border-color:rgba(248,170,170,.85)}
 
 .marketHeaderActions .marketBulkToolbar{display:block;padding:0;margin:0;border:0;background:none}.marketHeaderActions .marketBulkToolbar>.itemDetailsButton{height:32px}.marketBulkToolbar .marketBulkOption svg{width:18px;height:18px;flex:none}.marketBulkToolbar .marketBulkOption svg:last-child{width:13px;height:13px;margin-left:auto}.marketBulkToolbar .marketBulkHeading .marketIconButton{width:28px;height:28px}.marketBulkToolbar>.marketBulkMenu{right:0}.marketBulkToolbar>.marketBulkMenu .marketBulkConfirmation p{margin:8px 0 12px;line-height:19px}.marketBulkToolbar .marketBulkDialog{color:var(--color-text,#fff);background:var(--color-bg-2,#171e30);border-color:var(--ui-line-strong,#ffffff24)}
 
 .marketPresence .marketPresenceError{flex-basis:100%;max-width:520px;line-height:1.5;color:#e5ba82;overflow-wrap:anywhere}
 .tradeFinishAuction>.themeSelectTrigger{width:100%;margin:8px 0}
 .tradeFinishManual .themeSelectTrigger{max-width:430px}
+
+/* Auto-reprice & custom pricing strategy card in Settings */
+.marketRepriceCard{margin:6px 0 8px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 26%,var(--ui-line));border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--color-tab-active,#5923cb) 10%,var(--color-bg-1)),color-mix(in srgb,var(--color-bg-2) 92%,transparent));display:flex;flex-direction:column;gap:6px}
+.marketRepriceCardHeader{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;margin-bottom:2px;border-bottom:1px solid var(--ui-line)}
+.marketRepriceCardTitle{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-text)}
+.marketRepriceCardTitle img{width:17px;height:17px;object-fit:contain;flex:none}
+.marketRepriceBadge{padding:3px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 38%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-1));color:var(--color-text);font-size:11px;font-variant-numeric:tabular-nums}
+.marketRepricePresetRow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--ui-line)}
+.marketRepriceSubLabel{font-size:12.5px;color:var(--color-navigation-hover);flex:none}
+.marketRepricePresetChips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.marketRepriceChip{height:27px;padding:0 10px;border-radius:999px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 82%,transparent);color:var(--color-navigation-hover);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}
+.marketRepriceChip:hover{border-color:var(--ui-line-strong);color:var(--color-text);background:var(--color-card-hover)}
+.marketRepriceChip.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 60%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 28%,var(--color-card));color:var(--color-text);font-weight:600}
+.marketRepriceOffsetRow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.marketRepriceOffsetControls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.marketRepriceQuickOffsets{display:inline-flex;align-items:center;gap:4px}
+.marketRepriceMiniBtn{height:27px;min-width:34px;padding:0 7px;border-radius:7px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 80%,transparent);color:var(--color-navigation-hover);font:inherit;font-size:11.5px;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}
+.marketRepriceMiniBtn:hover{border-color:var(--ui-line-strong);color:var(--color-text)}
+.marketRepriceMiniBtn.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 60%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 28%,var(--color-card));color:var(--color-text);font-weight:600}
+.marketRepriceNumField{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--ui-line-strong);background:var(--color-bg-1);font-variant-numeric:tabular-nums}
+.marketRepriceNumField.is-compact{height:27px;padding:0 6px}
+.marketRepriceNumField input{width:54px;border:0;background:transparent;color:var(--color-text);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;text-align:right;outline:none}
+.marketRepriceNumField span{font-size:11px;color:var(--color-navigation-hover);font-weight:600}
+
+/* Bulk reprice customizer popover */
+.marketBulkHistoryBtn{margin-top:4px;border-top:1px solid var(--ui-line);border-radius:0 0 6px 6px}
+.marketBulkRepriceForm{display:flex;flex-direction:column;gap:10px;padding:11px 12px}
+.marketBulkRepriceTitle{display:flex;flex-direction:column;gap:4px}
+.marketBulkRepriceTitle strong{font-size:13px;color:var(--color-text)}
+.marketBulkRepriceSummaryTag{font-size:11px;color:var(--color-tab-lighter,#b5a2ff);font-variant-numeric:tabular-nums}
+.marketBulkRepricePresets{display:flex;flex-wrap:wrap;gap:5px}
+.marketBulkRepricePresets .marketRepriceChip{height:24px;padding:0 8px;font-size:11px}
+.marketBulkRepriceField{display:flex;flex-direction:column;gap:5px}
+.marketBulkRepriceField>span,.marketBulkRepriceMiniField>span{font-size:11px;color:var(--color-navigation-hover);font-weight:500}
+.marketBulkRepriceField .themeSelectTrigger,.marketBulkRepriceMiniField .themeSelectTrigger{width:100%;height:30px;font-size:12px}
+.marketBulkSegmented{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px}
+.marketBulkSegmented button{height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-2) 85%,transparent);color:var(--color-navigation-hover);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}
+.marketBulkSegmented button:hover:not(:disabled){border-color:var(--ui-line-strong);color:var(--color-text)}
+.marketBulkSegmented button[aria-pressed=true]{border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 60%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 26%,var(--color-card));color:var(--color-text);font-weight:600}
+.marketBulkSegmented button:disabled{opacity:.45;cursor:not-allowed}
+.marketBulkRepriceNote{margin:0;padding:7px 9px;border-radius:7px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-2) 72%,transparent);color:var(--color-navigation-hover);font-size:11px;line-height:1.45}
+.marketBulkRepriceGuards{display:flex;flex-direction:column;gap:7px;padding-top:8px;border-top:1px solid var(--ui-line)}
+.marketBulkSwitchRow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--color-text);cursor:pointer}
+.marketBulkSwitchRow.is-subtle{padding-top:6px;border-top:1px dashed var(--ui-line);color:var(--color-navigation-hover);font-size:11px}
+.marketBulkRepriceDualRow{display:grid;grid-template-columns:1.2fr .8fr;gap:8px;align-items:end}
+.marketBulkRepriceMiniField{display:flex;flex-direction:column;gap:4px}
+.marketBulkRepriceMiniField .marketRepriceNumField{width:100%;box-sizing:border-box;justify-content:space-between}
+.marketBulkRepriceMiniField .marketRepriceNumField input{width:100%}
+.marketBulkConfirmActions{display:flex;justify-content:flex-end;gap:7px;padding-top:6px;border-top:1px solid var(--ui-line)}
+
+/* Interactive preview modal enhancements */
+.marketBulkMetaPill.is-strategy{border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 34%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 16%,var(--color-bg-1));color:var(--color-text)}
+.marketBulkSubBar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.marketBulkSelectAllBtn{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--ui-line-strong);background:color-mix(in srgb,var(--color-card) 84%,transparent);color:var(--color-text);font:inherit;font-size:11.5px;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.marketBulkSelectAllBtn:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter)}
+.marketBulkCheckCol{width:38px;text-align:center !important;padding-left:10px !important;padding-right:4px !important}
+.marketBulkCheckBox{width:20px;height:20px;padding:0;border-radius:6px;border:1px solid var(--ui-line-strong);background:color-mix(in srgb,var(--color-bg-1) 82%,transparent);color:#fff;font-size:12px;font-weight:700;display:inline-grid;place-items:center;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.marketBulkCheckBox.is-checked{border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 70%,transparent);background:var(--color-tab-active,#5923cb)}
+.marketBulkCheckBox:disabled{opacity:.28;cursor:not-allowed}
+.marketBulkRows tbody tr.is-dim-row td{opacity:.72}
+.marketBulkSpecTag{padding:1px 5px;border-radius:5px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-2) 85%,transparent);color:var(--color-text);font-size:10px;font-variant-numeric:tabular-nums;flex:none}
+.marketBulkDetailNote{color:var(--color-navigation-hover);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.marketBulkInlinePriceEdit{display:inline-flex;align-items:center;gap:4px}
+.marketBulkInlinePriceEdit input{width:64px;height:27px;padding:0 6px;border-radius:7px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 45%,var(--ui-line-strong));background:color-mix(in srgb,var(--color-bg-1) 92%,transparent);color:var(--color-text);font:inherit;font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;text-align:right;outline:none}
+.marketBulkInlinePriceEdit input:focus{border-color:var(--color-tab-lighter,#9a7cff)}
+.marketBulkDelta{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;padding:1px 5px;border-radius:5px}
+.marketBulkDelta.is-down{color:#f5b78a;background:rgba(235,148,88,.14)}
+.marketBulkDelta.is-up{color:#8ce8bd;background:rgba(105,222,168,.14)}
+.marketBulkSkippedWrap{display:flex;align-items:center;gap:6px;flex-wrap:wrap;white-space:normal;max-width:260px}
+.marketBulkOverrideBtn{height:23px;padding:0 7px;border-radius:6px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 45%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-1));color:var(--color-text);font:inherit;font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap}
+.marketBulkOverrideBtn:hover{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 32%,var(--color-bg-1))}

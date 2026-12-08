@@ -414,6 +414,10 @@ export function buildFoundryPartAcquisition(input:FoundryPartAcquisitionInput):F
   kind='mining';
   kindBadgeZh=mining.vein==='gem'?'矿脉宝石':'矿脉矿石';
   kindBadgeEn=mining.vein==='gem'?'Mined Gem':'Mined Ore';
+ }else if(locationHint&&isBlueprint){
+  kind='blueprint_non_drop';
+  kindBadgeZh=input.isPrimeParent?'Prime 蓝图':'声望 / 商店蓝图';
+  kindBadgeEn=input.isPrimeParent?'Prime Blueprint':'Vendor / Quest Blueprint';
  }else if(locationHint){
   kind='resource';
   kindBadgeZh='星图资源';

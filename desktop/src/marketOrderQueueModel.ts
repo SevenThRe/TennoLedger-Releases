@@ -329,6 +329,7 @@ export class MarketOrderQueue{
   }finally{
    this.draining=false;
    this.emit();
+   if(this.tasks.some(t=>t.status==='queued'))void this.drain();
   }
   if(runGeneration===this.generation&&this.mutationSeq===drainSeq&&this.tasks.length===0&&settledInRun>0&&drainContext&&sameOrderQueueContext(drainContext,this.io.context())){
    await this.io.onDrain();

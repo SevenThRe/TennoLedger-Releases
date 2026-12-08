@@ -121,21 +121,34 @@ pub fn record_actual_vitus(
 pub fn recover(db: &Store) -> Result<(), String> {
     let mut q = db
         .db
-        .prepare("SELECT scope,payload FROM arbitration_runs WHERE status='recording'")
+        .prepare("SELECT scope,id,payload FROM arbitration_runs WHERE status='recording'")
         .map_err(|e| e.to_string())?;
     let values = q
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     drop(q);
-    for (scope, payload) in values {
-        let mut r: Run = serde_json::from_str(&payload).map_err(|_| crate::i18n_error::code("ARB_CHECKPOINT_CORRUPTED"))?;
-        r.status = "interrupted".into();
-        r.gap("程序退出后恢复的检查点");
-        save(db, &scope, &r)?;
+    for (scope, id, payload) in values {
+        match serde_json::from_str::<Run>(&payload) {
+            Ok(mut r) => {
+                r.status = "interrupted".into();
+                r.gap("程序退出后恢复的检查点");
+                save(db, &scope, &r)?;
+            }
+            Err(_) => {
+                let _ = db.db.execute(
+                    "UPDATE arbitration_runs SET status='interrupted' WHERE scope=?1 AND id=?2",
+                    params![scope, id],
+                );
+            }
+        }
     }
     Ok(())
 }

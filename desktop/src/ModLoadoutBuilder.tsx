@@ -75,7 +75,8 @@ type ModLoadoutBuilderProps = {
   en: boolean;
   initialDraft?: LoadoutDraft | null;
   onConsumeInitialDraft?: () => void;
-  onFavorite?: (id: string, enabled: boolean) => void;
+  onFavorite?: (id: string, enabled: boolean) => void | Promise<void>;
+  onFavoriteMany?: (ids: readonly string[], enabled: boolean) => Promise<number>;
 };
 
 type PendingSwitchAction =
@@ -121,6 +122,7 @@ export default function ModLoadoutBuilder({
   initialDraft,
   onConsumeInitialDraft,
   onFavorite,
+  onFavoriteMany,
 }: ModLoadoutBuilderProps) {
   const L = useCallback((zh: string, english: string) => (en ? english : zh), [en]);
   const { scope: accountScope } = useAccounts();
@@ -805,20 +807,33 @@ export default function ModLoadoutBuilder({
     }
   };
 
-  const handleAddUnderleveledFavorites = () => {
-    if (!resolved || !onFavorite) return;
-    const ids = resolved.slots
-      .filter(s => s.status === 'owned_underleveled' && s.itemId)
-      .map(s => s.itemId!);
-    for (const id of ids) {
-      onFavorite(id, true);
-    }
-    setNotice(
-      L(
-        `已将 ${ids.length} 张未满级 MOD 加入升级计划收藏`,
-        `Added ${ids.length} underleveled mods to upgrade plan`,
+  const handleAddUnderleveledFavorites = async () => {
+    if (!resolved || (!onFavoriteMany && !onFavorite)) return;
+    const ids = [
+      ...new Set(
+        resolved.slots
+          .filter(s => s.status === 'owned_underleveled' && s.itemId)
+          .map(s => s.itemId!),
       ),
-    );
+    ];
+    if (ids.length === 0) return;
+    let added = 0;
+    if (onFavoriteMany) {
+      added = await onFavoriteMany(ids, true);
+    } else if (onFavorite) {
+      for (const id of ids) {
+        await onFavorite(id, true);
+        added += 1;
+      }
+    }
+    if (added > 0) {
+      setNotice(
+        L(
+          `已将 ${added} 张未满级 MOD 加入升级计划收藏`,
+          `Added ${added} underleveled mods to upgrade plan`,
+        ),
+      );
+    }
   };
 
   if (!staticData || !resolved || !draft) {

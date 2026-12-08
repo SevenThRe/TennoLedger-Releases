@@ -1,3 +1,4 @@
+import { stripJsCommentsForSecurityScan } from './jsScanModel.ts';
 import {
   archonOverview,
   stelaId,
@@ -344,131 +345,6 @@ const VALID_RISK_TIERS = new Set<StagedActionRiskTier>([
   'destructive',
 ]);
 
-function stripJsCommentsForScan(src: string): {
-  rawStrings: string;
-  maskedStrings: string;
-} {
-  const rawOut: string[] = [];
-  const maskedOut: string[] = [];
-  let i = 0;
-  const n = src.length;
-  let quote: "'" | '"' | '`' | null = null;
-  let inLineComment = false;
-  let inBlockComment = false;
-  const templateBraceStack: number[] = [];
-
-  while (i < n) {
-    const ch = src[i];
-    const nxt = i + 1 < n ? src[i + 1] : '';
-
-    if (inLineComment) {
-      if (ch === '\n') {
-        inLineComment = false;
-        rawOut.push('\n');
-        maskedOut.push('\n');
-      } else {
-        rawOut.push(' ');
-        maskedOut.push(' ');
-      }
-      i += 1;
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (ch === '*' && nxt === '/') {
-        inBlockComment = false;
-        rawOut.push('  ');
-        maskedOut.push('  ');
-        i += 2;
-      } else if (ch === '\n') {
-        rawOut.push('\n');
-        maskedOut.push('\n');
-        i += 1;
-      } else {
-        rawOut.push(' ');
-        maskedOut.push(' ');
-        i += 1;
-      }
-      continue;
-    }
-
-    if (quote !== null) {
-      if (ch === '\\' && i + 1 < n) {
-        rawOut.push(ch, nxt);
-        maskedOut.push(' ', nxt === '\n' ? '\n' : ' ');
-        i += 2;
-        continue;
-      }
-      if (quote === '`' && ch === '$' && nxt === '{') {
-        quote = null;
-        templateBraceStack.push(0);
-        rawOut.push('${');
-        maskedOut.push('${');
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        rawOut.push(ch);
-        maskedOut.push(ch);
-      } else {
-        rawOut.push(ch);
-        maskedOut.push(ch === '\n' ? '\n' : ' ');
-      }
-      i += 1;
-      continue;
-    }
-
-    if (templateBraceStack.length > 0) {
-      if (ch === '{') {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-      } else if (ch === '}') {
-        const depth = templateBraceStack[templateBraceStack.length - 1];
-        if (depth === 0) {
-          templateBraceStack.pop();
-          quote = '`';
-          rawOut.push('}');
-          maskedOut.push('}');
-          i += 1;
-          continue;
-        }
-        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
-      }
-    }
-
-    if (ch === '/' && nxt === '/') {
-      inLineComment = true;
-      rawOut.push('  ');
-      maskedOut.push('  ');
-      i += 2;
-      continue;
-    }
-    if (ch === '/' && nxt === '*') {
-      inBlockComment = true;
-      rawOut.push('  ');
-      maskedOut.push('  ');
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      rawOut.push(ch);
-      maskedOut.push(ch);
-      i += 1;
-      continue;
-    }
-
-    rawOut.push(ch);
-    maskedOut.push(ch);
-    i += 1;
-  }
-
-  return {
-    rawStrings: rawOut.join(''),
-    maskedStrings: maskedOut.join(''),
-  };
-}
-
 export function inspectSandboxCodeSafety(code: string): SandboxSafetyCheckResult {
   if (typeof code !== 'string' || code.trim().length === 0) {
     return { ok: false, violations: ['empty_code'] };
@@ -477,7 +353,7 @@ export function inspectSandboxCodeSafety(code: string): SandboxSafetyCheckResult
     return { ok: false, violations: ['code_too_large'] };
   }
 
-  const { rawStrings, maskedStrings } = stripJsCommentsForScan(code);
+  const { rawStrings, maskedStrings } = stripJsCommentsForSecurityScan(code);
   const violations: string[] = [];
   for (const rule of FORBIDDEN_CODE_PATTERNS) {
     const target = rule.scanRawStrings ? rawStrings : maskedStrings;
@@ -1034,6 +910,9 @@ export function createSameSourceSandboxApi(
   const emittedWidgets: WidgetSandboxSpec[] = [];
   const stagedActions: StagedUiOrAppAction[] = [];
   const requestedMarketSlugs = new Set<string>();
+  const marketQuoteCache = new Map<string, unknown>();
+  let liveMarketBatchCalls = 0;
+  const maxMarketBatchCalls = Math.max(4, maxMarketSlugs);
 
   const datasetCloneCache = new Map<SandboxDatasetName, unknown>();
 
@@ -1470,18 +1349,40 @@ export function createSameSourceSandboxApi(
       return {};
     }
 
+    const uncached = normalized.filter(slug => !marketQuoteCache.has(slug));
+    if (uncached.length === 0) {
+      const cachedOut: Record<string, unknown> = {};
+      for (const slug of normalized) {
+        cachedOut[slug] = marketQuoteCache.get(slug);
+      }
+      return deepCloneValue(cachedOut);
+    }
+    if (liveMarketBatchCalls >= maxMarketBatchCalls) {
+      throw new RangeError(
+        `Market batch quote call cap exceeded (max ${maxMarketBatchCalls} live calls per execution)`,
+      );
+    }
+    liveMarketBatchCalls += 1;
+
     const rpcStart = nowPerfMs();
     try {
-      let payload: Record<string, unknown>;
+      let fetched: Record<string, unknown>;
       if (hooks.batchMarketQuotes) {
-        payload = await hooks.batchMarketQuotes(normalized);
+        fetched = await hooks.batchMarketQuotes(uncached);
       } else {
         markDataset('marketPrices');
-        payload = {};
-        for (const slug of normalized) {
+        fetched = {};
+        for (const slug of uncached) {
           const unitPrice = ctx.marketPrices?.[slug] ?? null;
-          payload[slug] = { slug, unitPrice };
+          fetched[slug] = { slug, unitPrice };
         }
+      }
+      for (const slug of uncached) {
+        marketQuoteCache.set(slug, fetched[slug] ?? { slug, unitPrice: null });
+      }
+      const payload: Record<string, unknown> = {};
+      for (const slug of normalized) {
+        payload[slug] = marketQuoteCache.get(slug);
       }
       const rpcDuration = Math.max(0, nowPerfMs() - rpcStart);
       hooks.onRpcWaitDelta?.(rpcDuration);
@@ -1489,7 +1390,7 @@ export function createSameSourceSandboxApi(
         method: 'market.batchQuotes',
         durationMs: Math.round(rpcDuration * 100) / 100,
         ok: true,
-        detail: `${normalized.length} slug(s)`,
+        detail: `${uncached.length} slug(s)`,
       });
       return deepCloneValue(payload);
     } catch (err) {

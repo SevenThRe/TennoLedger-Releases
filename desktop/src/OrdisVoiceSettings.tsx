@@ -32,6 +32,7 @@ import {
   GEMINI_TTS_DEFAULT_VOICE,
   GEMINI_TTS_MODELS,
   GEMINI_TTS_PREBUILT_VOICES,
+  KOKORO_OFFLINE_VOICES,
   ORDIS_STT_PRESETS,
   ORDIS_VOICE_GOOGLE_KEY_PROFILE,
   ORDIS_VOICE_OPTIONAL_ENGINES,
@@ -39,10 +40,14 @@ import {
   ORDIS_VOICE_TTS_KEY_PROFILE,
   buildSttProviderSwitchPatch,
   buildTtsProviderSwitchPatch,
+  isCloudTtsProvider,
+  isManagedOfflineSherpaTts,
   isOfficialGoogleGeminiHost,
   type OrdisSttLang,
   type OrdisSttProvider,
   type OrdisTtsProvider,
+  type OrdisVoicePackComponents,
+  type OrdisVoicePackMirror,
   type OrdisVoicePackStatus,
 } from './ordisVoiceModel';
 import {
@@ -86,7 +91,8 @@ export default function OrdisVoiceSettings() {
   const [sidecarStatus, setSidecarStatus] = useState<OrdisVoiceSidecarStatus | null>(null);
   const [sidecarBusy, setSidecarBusy] = useState<'status' | 'start' | 'stop' | null>(null);
   const [voicePackStatus, setVoicePackStatus] = useState<OrdisVoicePackStatus | null>(null);
-  const [voicePackBusy, setVoicePackBusy] = useState<'status' | 'hf_mirror' | 'github' | 'remove' | null>(null);
+  const [voicePackMirror, setVoicePackMirror] = useState<OrdisVoicePackMirror>('cn_mirror');
+  const [voicePackBusy, setVoicePackBusy] = useState<'status' | 'full' | 'tts' | 'stt' | 'remove' | null>(null);
   const [pttShortcut, setPttShortcut] = useState<string>('Alt+V');
   const [savingPtt, setSavingPtt] = useState(false);
 
@@ -163,12 +169,17 @@ export default function OrdisVoiceSettings() {
     };
   }, [voicePackStatus?.downloading, refreshVoicePack]);
 
-  const handleDownloadVoicePack = async (mirror: 'hf_mirror' | 'github') => {
-    setVoicePackBusy(mirror);
+  const handleDownloadVoicePack = async (
+    components: OrdisVoicePackComponents = 'full',
+    mirrorOverride?: OrdisVoicePackMirror,
+  ) => {
+    const busyKey = components === 'tts' ? 'tts' : components === 'stt' ? 'stt' : 'full';
+    const mirror = mirrorOverride ?? voicePackMirror;
+    setVoicePackBusy(busyKey);
     setStatusMsg('');
     setErrorMsg('');
     try {
-      const st = await downloadOrdisVoicePack(mirror);
+      const st = await downloadOrdisVoicePack(mirror, components);
       setVoicePackStatus(st);
       if (st.error) {
         const localized = localizeBackendError(st.error, lang);
@@ -176,13 +187,12 @@ export default function OrdisVoiceSettings() {
         showErrorToast(localized);
       } else {
         const msg = st.installed
-          ? st.engineKind === 'silero_vad_onnx'
-            ? L(
-                'Silero VAD 离线模型已校验并预置到本地目录',
-                'Silero VAD ONNX model verified and pre-staged locally',
-              )
-            : L('本地离线语音包已安装就绪', 'Local offline voice pack installed')
-          : L('已开始下载本地离线语音模型文件', 'Started downloading local offline voice model');
+          ? components === 'tts'
+            ? L('Kokoro 离线 TTS 已就绪', 'Kokoro offline TTS ready')
+            : components === 'stt'
+              ? L('SenseVoice 离线识别已就绪', 'SenseVoice offline STT ready')
+              : L('离线语音包已就绪', 'Offline voice pack ready')
+          : L('已开始下载离线语音包', 'Downloading offline voice pack');
         setStatusMsg(msg);
         showSuccessToast(msg);
       }
@@ -305,9 +315,11 @@ export default function OrdisVoiceSettings() {
     try {
       const kind =
         which === 'stt'
-          ? prefs.sttProvider === 'gemini_transcribe'
-            ? 'gemini_transcribe'
-            : 'whisper'
+          ? prefs.sttProvider === 'sherpa_onnx_local'
+            ? 'sherpa_stt'
+            : prefs.sttProvider === 'gemini_transcribe'
+              ? 'gemini_transcribe'
+              : 'whisper'
           : prefs.ttsProvider === 'ordis_voice_local'
             ? 'ordis_voice'
             : prefs.ttsProvider === 'windows_sapi'
@@ -428,7 +440,23 @@ export default function OrdisVoiceSettings() {
       .map(d => [d.deviceId, d.label] as [string, string]),
   ];
 
-  const showTtsNetworkFields = prefs.ttsProvider !== 'windows_sapi';
+  const managedOfflineSherpa = isManagedOfflineSherpaTts(prefs);
+  const showTtsNetworkFields = prefs.ttsProvider !== 'windows_sapi' && !managedOfflineSherpa;
+
+  const voicePackStageText = (stage?: string | null): string => {
+    switch (stage) {
+      case 'runtime':
+        return L('下载运行时', 'Downloading runtime');
+      case 'tts':
+        return L('下载 Kokoro TTS', 'Downloading Kokoro TTS');
+      case 'stt':
+        return L('下载 SenseVoice 识别', 'Downloading SenseVoice STT');
+      case 'extracting':
+        return L('校验并解压', 'Verifying & extracting');
+      default:
+        return L('准备下载', 'Preparing download');
+    }
+  };
 
   return (
     <section className="settingGroup ordisVoiceGroup" data-setting-section="ordis-voice">
@@ -465,12 +493,12 @@ export default function OrdisVoiceSettings() {
         <div>
           <span>
             <Mic size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-            {L('启用麦克风语音输入（语音转文本 → 文本模型）', 'Enable microphone voice input (STT -> Text LLM)')}
+            {L('启用语音输入 (STT)', 'Enable Voice Input (STT)')}
           </span>
           <small>
             {L(
-              '在桌面快问与完整工作台显示麦克风按钮，说话自动转文字并自动注入 Warframe 专有名词热词',
-              'Adds a mic button in Quick Ask and Copilot workspace with Warframe glossary hotword biasing',
+              '在桌面快问与工作台启用麦克风转写',
+              'Adds microphone voice input in Quick Ask and Copilot',
             )}
           </small>
         </div>
@@ -492,25 +520,20 @@ export default function OrdisVoiceSettings() {
                 value={prefs.sttProvider}
                 options={[
                   [
+                    'sherpa_onnx_local',
+                    L('Sherpa-ONNX 离线识别（SenseVoice）', 'Sherpa-ONNX Offline (SenseVoice)'),
+                  ],
+                  [
                     'gemini_transcribe',
-                    L(
-                      'Google Gemini 3.5 Transcribe（智能转写 · 中英混说 + 专有名词）',
-                      'Google Gemini 3.5 Transcribe (Smart ASR · Bilingual + Warframe Vocab)',
-                    ),
+                    'Google Gemini 3.5 Transcribe',
                   ],
                   [
                     'whisper_api',
-                    L(
-                      'Whisper 兼容 API（推荐 · 本地 / 硅基流动 / OpenAI / Groq）',
-                      'Whisper-Compatible API (Recommended · Local / SiliconFlow / OpenAI / Groq)',
-                    ),
+                    L('Whisper 兼容 API', 'Whisper-Compatible API'),
                   ],
                   [
                     'browser',
-                    L(
-                      '浏览器内置语音（实验性 · Windows WebView2 可能不可用）',
-                      'Browser Built-in Speech (Experimental · May fail in Windows WebView2)',
-                    ),
+                    L('浏览器内置语音（实验性）', 'Browser Built-in (Experimental)'),
                   ],
                 ]}
                 onChange={v => update(buildSttProviderSwitchPatch(v as OrdisSttProvider))}
@@ -638,7 +661,9 @@ export default function OrdisVoiceSettings() {
             />
           </label>
 
-          {(prefs.sttProvider === 'whisper_api' || prefs.sttProvider === 'gemini_transcribe') && (
+          {(prefs.sttProvider === 'sherpa_onnx_local' ||
+            prefs.sttProvider === 'whisper_api' ||
+            prefs.sttProvider === 'gemini_transcribe') && (
             <>
               <label className="settingRow">
                 <div>
@@ -676,6 +701,72 @@ export default function OrdisVoiceSettings() {
                 </div>
               )}
 
+              {prefs.sttProvider === 'sherpa_onnx_local' && (
+                <div className="ordisVoiceEngineCard" style={{ marginTop: 6 }}>
+                  <div className="ordisVoiceEngineHead">
+                    <div>
+                      <strong>{L('SenseVoice 离线识别', 'SenseVoice Offline STT')}</strong>
+                      <span className="ordisChoreoBadge">
+                        {voicePackStatus?.downloading
+                          ? `${Math.round(voicePackStatus.progressPct)}%`
+                          : voicePackStatus?.sttInstalled
+                            ? L('已就绪', 'Ready')
+                            : L('未安装 · 189 MB', 'Not Installed · 189 MB')}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {!voicePackStatus?.sttInstalled && (
+                        <>
+                          <button
+                            type="button"
+                            className="ordisSettingsResetBtn"
+                            disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                            onClick={() => void handleDownloadVoicePack('stt', 'cn_mirror')}
+                          >
+                            {voicePackBusy === 'stt' || voicePackStatus?.downloading ? (
+                              <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                            ) : (
+                              <Download size={12} aria-hidden="true" />
+                            )}
+                            <span>{L('下载（国内镜像）', 'Download (CN Mirror)')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ordisSettingsResetBtn"
+                            disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                            onClick={() => void handleDownloadVoicePack('stt', 'github')}
+                          >
+                            <Download size={12} aria-hidden="true" />
+                            <span>{L('GitHub', 'GitHub')}</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="ordisSettingsResetBtn"
+                        disabled={probing === 'stt'}
+                        onClick={() => void handleProbe('stt')}
+                      >
+                        {probing === 'stt' ? (
+                          <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                        ) : (
+                          <Activity size={12} aria-hidden="true" />
+                        )}
+                        <span>{L('检测', 'Check')}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <small className="ordisVoiceEngineHint">
+                    {voicePackStatus?.downloading
+                      ? `${voicePackStageText(voicePackStatus.stageLabel)} · ${Math.round(voicePackStatus.progressPct)}%`
+                      : voicePackStatus?.sttInstalled
+                        ? L('本地 CPU 离线转写，支持中英混说。', 'Offline CPU transcription with bilingual support.')
+                        : L('点击下载即可离线使用，无需密钥。', 'Download once to transcribe offline with no API key.')}
+                  </small>
+                </div>
+              )}
+
+              {(prefs.sttProvider === 'whisper_api' || prefs.sttProvider === 'gemini_transcribe') && (
               <div className="ordisVoiceApiGrid">
                 {prefs.sttProvider === 'whisper_api' && (
                   <div
@@ -737,14 +828,8 @@ export default function OrdisVoiceSettings() {
                 {prefs.sttProvider === 'gemini_transcribe' && (
                   <p className="ordisVoiceWarnNote" role="note">
                     {sttReusesGoogleKey
-                      ? L(
-                          '已自动复用 AI 服务商中保存的 Google Gemini API 密钥（也可在下方单独覆盖专用语音识别密钥）；启用 Smart 智能模式并内置 50+ Warframe 双语词表。',
-                          'Automatically reusing your saved Google Gemini API key from AI Provider settings (optional dedicated STT key override below). Uses Smart mode with 50+ Warframe bilingual terms.',
-                        )
-                      : L(
-                          '通过 Gemini Interactions API（gemini-3.5-transcribe）支持中英混说与 50+ Warframe 专有名词词表；已配置 Google Gemini 对话密钥时可直接复用，或在此保存专用密钥。',
-                          'Uses Gemini Interactions API (gemini-3.5-transcribe) with Smart bilingual formatting and 50+ Warframe vocabulary terms; reuses your Google Gemini key or accepts a dedicated key below.',
-                        )}
+                      ? L('已复用 AI 设置中的 Google 密钥。', 'Reusing Google key from AI settings.')
+                      : L('可复用 AI 设置中的 Google 密钥，或在下方单独填写。', 'Reuses your Google AI key, or set a dedicated key below.')}
                   </p>
                 )}
                 <div className="ordisVoiceKeyRow">
@@ -755,12 +840,12 @@ export default function OrdisVoiceSettings() {
                     onChange={e => setSttKeyDraft(e.target.value)}
                     placeholder={
                       hasSttKey
-                        ? L('已保存专用 STT 密钥（留空保持不变）', 'Dedicated STT key saved (leave blank to keep)')
+                        ? L('已保存专用密钥', 'Dedicated key saved')
                         : sttReusesGoogleKey
-                          ? L('已复用 Google Gemini 密钥（可留空，或填入专用密钥覆盖）', 'Reusing Google Gemini key (optional override)')
+                          ? L('已复用 Google 密钥（留空即可）', 'Reusing Google key (optional)')
                           : prefs.sttProvider === 'gemini_transcribe'
-                            ? L('填入 Gemini API Key（或先在上方 AI 服务商保存 Google 密钥）', 'Enter Gemini API Key (or save Google key in AI Provider settings)')
-                            : L('本地 Whisper 可留空；云端硅基流动 / OpenAI / Groq 填入 API Key', 'Optional for local Whisper; required for cloud API')
+                            ? L('输入 Gemini API Key', 'Enter Gemini API Key')
+                            : L('本地服务可留空；云端填写 API Key', 'Optional for local; required for cloud')
                     }
                   />
                   <button
@@ -796,6 +881,7 @@ export default function OrdisVoiceSettings() {
                   </button>
                 </div>
               </div>
+              )}
             </>
           )}
         </div>
@@ -806,12 +892,12 @@ export default function OrdisVoiceSettings() {
         <div>
           <span>
             <Volume2 size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-            {L('启用 Ordis 神经语音回复（流式分句 · 0 MB 安装包增量）', 'Enable Ordis Voice Replies (Streaming · 0 MB Installer Overhead)')}
+            {L('启用语音回复 (TTS)', 'Enable Voice Replies (TTS)')}
           </span>
           <small>
             {L(
-              '支持 Ordis 本地双态语音服务（NDJSON 实时流 + 故障音）、Windows SAPI 零配置离线语音、Sherpa-ONNX、Fish Speech 与云端 TTS API',
-              'Supports Ordis Dual-State Sidecar (NDJSON + glitch DSP), zero-config Windows SAPI, Sherpa-ONNX, Fish Speech, and cloud TTS APIs',
+              '支持本地离线语音包、Windows SAPI、本地 Sidecar 及云端 TTS',
+              'Supports offline voice pack, Windows SAPI, local sidecar, and cloud TTS',
             )}
           </small>
         </div>
@@ -848,25 +934,19 @@ export default function OrdisVoiceSettings() {
                   ],
                   [
                     'sherpa_onnx_local',
-                    L(
-                      'Sherpa-ONNX 本地轻量神经语音（Tier-2 CPU 离线）',
-                      'Sherpa-ONNX Local Lightweight Neural TTS (Tier-2 CPU)',
-                    ),
+                    L('Sherpa-ONNX 离线神经语音（Kokoro）', 'Sherpa-ONNX Offline Neural (Kokoro)'),
                   ],
                   [
                     'fish_speech_local',
-                    L('本地 Fish Speech 服务（按需下载）', 'Local Fish Speech Server (Optional Download)'),
+                    L('本地 Fish Speech 服务', 'Local Fish Speech Server'),
                   ],
                   [
                     'gemini_tts',
-                    L(
-                      'Google Gemini 3.8 表现力语音（0 MB · 情绪/故障语调演绎）',
-                      'Google Gemini 3.8 Expressive TTS (0 MB · Mood & Glitch Acting)',
-                    ),
+                    'Google Gemini 3.8 TTS',
                   ],
                   [
                     'openai_tts',
-                    L('OpenAI / 硅基流动兼容 TTS API（0 MB 本地占用）', 'OpenAI / SiliconFlow Compatible TTS API (0 MB)'),
+                    L('OpenAI / 硅基流动兼容 API', 'OpenAI / SiliconFlow Compatible API'),
                   ],
                 ]}
                 onChange={v => update(buildTtsProviderSwitchPatch(v as OrdisTtsProvider))}
@@ -906,6 +986,21 @@ export default function OrdisVoiceSettings() {
                       ...(prefs.ttsVoice &&
                       !GEMINI_TTS_PREBUILT_VOICES.some(v => v.id === prefs.ttsVoice)
                         ? [[prefs.ttsVoice, prefs.ttsVoice] as [string, string]]
+                        : []),
+                    ]}
+                    onChange={v => update({ ttsVoice: v })}
+                  />
+                ) : managedOfflineSherpa ? (
+                  <ThemeSelect
+                    label={L('Kokoro 离线音色', 'Kokoro Offline Voice')}
+                    value={prefs.ttsVoice}
+                    options={[
+                      ...KOKORO_OFFLINE_VOICES.map(
+                        v => [v.id, en ? v.labelEn : v.labelZh] as [string, string],
+                      ),
+                      ...(prefs.ttsVoice &&
+                      !KOKORO_OFFLINE_VOICES.some(v => v.id === prefs.ttsVoice)
+                        ? [[prefs.ttsVoice, `Speaker #${prefs.ttsVoice}`] as [string, string]]
                         : []),
                     ]}
                     onChange={v => update({ ttsVoice: v })}
@@ -999,89 +1094,153 @@ export default function OrdisVoiceSettings() {
 
           {(prefs.ttsProvider === 'ordis_voice_local' ||
             prefs.ttsProvider === 'windows_sapi' ||
-            prefs.ttsProvider === 'sherpa_onnx_local') && (
+            prefs.ttsProvider === 'sherpa_onnx_local' ||
+            isCloudTtsProvider(prefs.ttsProvider)) && (
             <div className="ordisVoiceEngineCard" style={{ marginTop: 8 }}>
               <div className="ordisVoiceEngineHead">
                 <div>
-                  <strong>
-                    {L('本地离线语音增强包（按需下载）', 'Local Offline Voice Pack (On-Demand)')}
-                  </strong>
+                  <strong>{L('离线语音包（Sherpa-ONNX）', 'Offline Voice Pack (Sherpa-ONNX)')}</strong>
                   <span className="ordisChoreoBadge">
                     {voicePackStatus?.downloading
-                      ? L(
-                          `下载中 ${Math.round(voicePackStatus.progressPct)}%`,
-                          `Downloading ${Math.round(voicePackStatus.progressPct)}%`,
-                        )
-                      : voicePackStatus?.installed
-                        ? voicePackStatus.engineKind === 'silero_vad_onnx'
+                      ? `${Math.round(voicePackStatus.progressPct)}%`
+                      : voicePackStatus?.ttsInstalled && voicePackStatus?.sttInstalled
+                        ? L(
+                            `已就绪${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
+                            `Ready${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
+                          )
+                        : voicePackStatus?.ttsInstalled
                           ? L(
-                              `已预置 VAD 模型${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
-                              `VAD Model Pre-staged${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
+                              `TTS 已就绪${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
+                              `TTS Ready${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
                             )
-                          : L(
-                              `已安装${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
-                              `Installed${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
-                            )
-                        : L('内置 SAPI 中枢合成已就绪', 'Built-in SAPI Cephalon Synth Active')}
+                          : voicePackStatus?.sttInstalled
+                            ? L(
+                                `STT 已就绪${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
+                                `STT Ready${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(0)} MB` : ''}`,
+                              )
+                            : L('未安装', 'Not Installed')}
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div
+                  className="ordisVoicePresetRow"
+                  role="group"
+                  aria-label={L('下载源', 'Mirror')}
+                  style={{ margin: 0 }}
+                >
                   <button
                     type="button"
-                    className="ordisSettingsResetBtn"
-                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
-                    onClick={() => void handleDownloadVoicePack('hf_mirror')}
+                    className={`ordisVoicePresetChip${voicePackMirror === 'cn_mirror' ? ' is-active' : ''}`}
+                    disabled={Boolean(voicePackStatus?.downloading)}
+                    onClick={() => setVoicePackMirror('cn_mirror')}
                   >
-                    {voicePackBusy === 'hf_mirror' || voicePackStatus?.downloading ? (
-                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
-                    ) : (
-                      <Download size={12} aria-hidden="true" />
-                    )}
-                    <span>{L('下载 (HF 镜像)', 'Download (HF Mirror)')}</span>
+                    {L('国内镜像', 'CN Mirror')}
                   </button>
                   <button
                     type="button"
-                    className="ordisSettingsResetBtn"
-                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
-                    onClick={() => void handleDownloadVoicePack('github')}
+                    className={`ordisVoicePresetChip${voicePackMirror === 'github' ? ' is-active' : ''}`}
+                    disabled={Boolean(voicePackStatus?.downloading)}
+                    onClick={() => setVoicePackMirror('github')}
                   >
-                    {voicePackBusy === 'github' ? (
-                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
-                    ) : (
-                      <Download size={12} aria-hidden="true" />
-                    )}
-                    <span>{L('下载 (GitHub)', 'Download (GitHub)')}</span>
+                    GitHub
                   </button>
-                  {voicePackStatus?.installed && (
-                    <button
-                      type="button"
-                      className="ordisSettingsResetBtn is-danger"
-                      disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
-                      onClick={() => void handleRemoveVoicePack()}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                      <span>{L('移除语音包', 'Remove')}</span>
-                    </button>
-                  )}
                 </div>
               </div>
-              <small className="ordisVoiceEngineHint">
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                <span className="ordisChoreoBadge">
+                  {voicePackStatus?.runtimeInstalled
+                    ? L('✓ 运行时', '✓ Runtime')
+                    : L('○ 运行时 · 31 MB', '○ Runtime · 31 MB')}
+                </span>
+                <span className="ordisChoreoBadge">
+                  {voicePackStatus?.ttsInstalled
+                    ? L('✓ Kokoro TTS', '✓ Kokoro TTS')
+                    : L('○ Kokoro TTS · 140 MB', '○ Kokoro TTS · 140 MB')}
+                </span>
+                <span className="ordisChoreoBadge">
+                  {voicePackStatus?.sttInstalled
+                    ? L('✓ SenseVoice 识别', '✓ SenseVoice STT')
+                    : L('○ SenseVoice 识别 · 158 MB', '○ SenseVoice STT · 158 MB')}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                {!(voicePackStatus?.ttsInstalled && voicePackStatus?.sttInstalled) && (
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleDownloadVoicePack('full')}
+                  >
+                    {voicePackBusy === 'full' || voicePackStatus?.downloading ? (
+                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                    ) : (
+                      <Download size={12} aria-hidden="true" />
+                    )}
+                    <span>{L('下载完整包（329 MB）', 'Download Full (329 MB)')}</span>
+                  </button>
+                )}
+                {!voicePackStatus?.ttsInstalled && (
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleDownloadVoicePack('tts')}
+                  >
+                    {voicePackBusy === 'tts' ? (
+                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                    ) : (
+                      <Download size={12} aria-hidden="true" />
+                    )}
+                    <span>{L('仅 TTS（170 MB）', 'TTS Only (170 MB)')}</span>
+                  </button>
+                )}
+                {!voicePackStatus?.sttInstalled && (
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleDownloadVoicePack('stt')}
+                  >
+                    {voicePackBusy === 'stt' ? (
+                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                    ) : (
+                      <Download size={12} aria-hidden="true" />
+                    )}
+                    <span>{L('仅识别（189 MB）', 'STT Only (189 MB)')}</span>
+                  </button>
+                )}
+                {voicePackStatus?.ttsInstalled && prefs.ttsProvider !== 'sherpa_onnx_local' && (
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    onClick={() => update(buildTtsProviderSwitchPatch('sherpa_onnx_local'))}
+                  >
+                    <Volume2 size={12} aria-hidden="true" />
+                    <span>{L('启用离线 TTS', 'Use Offline TTS')}</span>
+                  </button>
+                )}
+                {(voicePackStatus?.installed || voicePackStatus?.runtimeInstalled) && (
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn is-danger"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleRemoveVoicePack()}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />
+                    <span>{L('移除', 'Remove')}</span>
+                  </button>
+                )}
+              </div>
+
+              <small className="ordisVoiceEngineHint" style={{ marginTop: 6, display: 'block' }}>
                 {voicePackStatus?.error
                   ? localizeBackendError(voicePackStatus.error, lang)
                   : voicePackStatus?.downloading
-                    ? L(
-                        `正在后台下载并校验 Silero VAD 离线模型文件（${voicePackStatus.progressPct.toFixed(0)}%），当前发声仍使用内置 SAPI 中枢滤波。`,
-                        `Downloading and verifying Silero VAD ONNX model (${voicePackStatus.progressPct.toFixed(0)}%) in background; speech synthesis continues using built-in SAPI Cephalon DSP.`,
-                      )
-                    : voicePackStatus?.installed
-                      ? L(
-                          `${voicePackStatus.engineKind === 'silero_vad_onnx' ? 'Silero VAD ONNX 模型已校验并预置（供本地语音服务使用，当前发声与收音仍由内置 SAPI / Web Audio 中枢滤波处理）' : `离线语音包已安装（${voicePackStatus.engineKind}）`}${voicePackStatus.packDir ? ` · ${voicePackStatus.packDir}` : ''}`,
-                          `${voicePackStatus.engineKind === 'silero_vad_onnx' ? 'Silero VAD ONNX model verified and pre-staged for local voice runtimes (live audio capture and speech synthesis use built-in Web Audio / SAPI Cephalon DSP)' : `Offline voice pack installed (${voicePackStatus.engineKind})`}${voicePackStatus.packDir ? ` · ${voicePackStatus.packDir}` : ''}`,
-                        )
-                      : L(
-                          '默认使用 Windows 零配置 SAPI 中枢滤波；也可按需预下载并校验 Silero VAD ONNX 模型供本地语音服务使用（主安装包 0 MB 增量）。',
-                          'Zero-config SAPI Cephalon Synth works out of the box; optionally pre-stage the verified Silero VAD ONNX model for local voice runtimes.',
-                        )}
+                    ? `${voicePackStageText(voicePackStatus.stageLabel)} · ${Math.round(voicePackStatus.progressPct)}%`
+                    : voicePackStatus?.ttsInstalled || voicePackStatus?.sttInstalled
+                      ? voicePackStatus.packDir || 'voice-packs/sherpa-onnx'
+                      : L('纯 CPU 离线运行，支持中英双语合成与识别。', 'Offline CPU inference for bilingual TTS & STT.')}
               </small>
             </div>
           )}
@@ -1089,8 +1248,8 @@ export default function OrdisVoiceSettings() {
           {prefs.ttsProvider === 'windows_sapi' && (
             <p className="ordisVoiceWarnNote" role="note">
               {L(
-                '零配置离线模式：直接调用 Windows 系统语音合成器并叠加下方中枢通讯滤波（Web Audio DSP），无需下载模型或填写 API 密钥。',
-                'Zero-config offline mode: invokes Windows built-in SAPI synthesizer through Web Audio Cephalon DSP — no external server or API key needed.',
+                '直接调用 Windows 系统语音，无需下载模型或填写密钥。',
+                'Uses Windows built-in speech with no model download or API key.',
               )}
             </p>
           )}
@@ -1098,14 +1257,8 @@ export default function OrdisVoiceSettings() {
           {prefs.ttsProvider === 'gemini_tts' && (
             <p className="ordisVoiceWarnNote" role="note">
               {ttsReusesGoogleKey
-                ? L(
-                    '已自动复用 AI 服务商中保存的 Google Gemini API 密钥（也可在下方保存专用语音密钥覆盖）。播报时自动将 Ordis 情绪与 <glitch> 故障段映射为 Gemini 3.8 speech_metadata 演技指令并输出原生 WAV，无缝叠加中枢滤波与 60fps 口型同步。',
-                    'Automatically reusing your saved Google Gemini API key from AI Provider settings (optional override below). Maps Ordis mood and <glitch> bursts to Gemini 3.8 speech_metadata style cues with native WAV output, Cephalon DSP, and 60fps lip-sync.',
-                  )
-                : L(
-                    '使用 Gemini 3.8 Interactions API 原生 WAV 合成，自动将 Ordis 情绪与 <glitch> 故障语段映射为 speech_metadata 语音风格指令。已保存 Google Gemini 对话密钥时可直接复用，或在此填写专用密钥。',
-                    'Synthesizes native WAV via Gemini 3.8 Interactions API, mapping Ordis moods and <glitch> bursts to speech_metadata style instructions. Reuses your saved Google Gemini key or accepts a dedicated key below.',
-                  )}
+                ? L('已复用 AI 设置中的 Google 密钥。', 'Reusing Google key from AI settings.')
+                : L('可复用 AI 设置中的 Google 密钥，或在下方单独填写。', 'Reuses your Google AI key, or set a dedicated key below.')}
             </p>
           )}
 
@@ -1187,12 +1340,12 @@ export default function OrdisVoiceSettings() {
                   onChange={e => setTtsKeyDraft(e.target.value)}
                   placeholder={
                     hasTtsKey
-                      ? L('已保存专用 TTS 密钥（留空保持不变）', 'Dedicated TTS key saved (leave blank to keep)')
+                      ? L('已保存专用密钥', 'Dedicated key saved')
                       : ttsReusesGoogleKey
-                        ? L('已复用 Google Gemini 密钥（可留空，或填入专用密钥覆盖）', 'Reusing Google Gemini key (optional override)')
+                        ? L('已复用 Google 密钥（留空即可）', 'Reusing Google key (optional)')
                         : prefs.ttsProvider === 'gemini_tts'
-                          ? L('填入 Gemini API Key（或先在上方 AI 服务商保存 Google 密钥）', 'Enter Gemini API Key (or save Google key in AI Provider settings)')
-                          : L('本地服务可留空；云端 TTS 填入 API Key', 'Optional for local servers; required for cloud TTS')
+                          ? L('输入 Gemini API Key', 'Enter Gemini API Key')
+                          : L('本地服务可留空；云端填写 API Key', 'Optional for local; required for cloud')
                   }
                 />
                 <button
@@ -1228,6 +1381,26 @@ export default function OrdisVoiceSettings() {
                 </button>
               </div>
             </div>
+          )}
+
+          {isCloudTtsProvider(prefs.ttsProvider) && (
+            <label className="settingRow" style={{ marginTop: 6 }}>
+              <div>
+                <span>{L('云端异常时回退本地语音', 'Fallback to Local Voice on Error')}</span>
+                <small>
+                  {L(
+                    '限流、断网或未配密钥时，优先使用离线 Sherpa-ONNX，其次系统 SAPI',
+                    'Uses offline Sherpa-ONNX first, then Windows SAPI on rate limit or network error',
+                  )}
+                </small>
+              </div>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={prefs.ttsCloudFallbackLocal !== false}
+                onChange={e => update({ ttsCloudFallbackLocal: e.target.checked })}
+              />
+            </label>
           )}
 
           {/* Audio Output Device Picker */}

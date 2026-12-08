@@ -22,11 +22,13 @@ import ChangelogModal from './ChangelogModal';
 import {useEscapeHandler} from './escapeStack';
 import metadata from '../package.json';
 import {communityThemes} from './themeCatalog';
+import {appearanceKey,languageKey,readAppearance} from './settingsModel';
+import {useTheme} from './useTheme';
+import {currentLanguagePreference} from './i18n';
 import './help.css';
 
-const THEME_STORAGE_KEY='myframe.theme.v1';
-const APPEARANCE_STORAGE_KEY='myframe.appearance.v1';
-const LANGUAGE_STORAGE_KEY='myframe.language.v1';
+const APPEARANCE_STORAGE_KEY=appearanceKey;
+const LANGUAGE_STORAGE_KEY=languageKey;
 
 type WelcomeThemeOption={
  name:string;
@@ -86,9 +88,10 @@ function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a; const motion = useMotion(), { reduced } = motion;
  const ref=useRef<HTMLElement>(null),body=useRef<HTMLDivElement>(null);
  const collector=useCollector();
- const [langPref,setLangPref]=useState(()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY)||'auto';}catch{return 'auto';}});
- const [selectedThemeName,setSelectedThemeName]=useState<string|null>(()=>{try{const raw=localStorage.getItem(THEME_STORAGE_KEY);const parsed=raw?JSON.parse(raw) as {name?:string}:null;return typeof parsed?.name==='string'?parsed.name:null;}catch{return null;}});
- const [reducedMotionPref,setReducedMotionPref]=useState<boolean>(()=>{try{const raw=localStorage.getItem(APPEARANCE_STORAGE_KEY);const parsed=raw?JSON.parse(raw) as {reducedMotion?:boolean}:null;return Boolean(parsed?.reducedMotion);}catch{return false;}});
+ const [activeTheme,setActiveTheme]=useTheme();
+ const [langPref,setLangPref]=useState(()=>{try{return currentLanguagePreference();}catch{return 'auto';}});
+ const selectedThemeName=activeTheme?.name??null;
+ const [reducedMotionPref,setReducedMotionPref]=useState<boolean>(()=>{try{return readAppearance(localStorage.getItem(APPEARANCE_STORAGE_KEY)).reducedMotion;}catch{return false;}});
  const [quickThemes]=useState<WelcomeThemeOption[]>(()=>communityThemes.filter(t=>['Midnight Abyss','Orokin','High Contrast','WFMarket Light','Discord Light'].includes(t.name)).slice(0,5).map(t=>({name:t.name,author:t.author,bg:t.palette['color-bg-1'],accent:t.palette['color-tab-active'],raw:t})));
  const [syncBusy,setSyncBusy]=useState(false);
  const [syncMsg,setSyncMsg]=useState('');
@@ -112,14 +115,7 @@ function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number
 
  const applyQuickTheme=(option:WelcomeThemeOption|null)=>{
   try{
-   if(!option){
-    localStorage.removeItem(THEME_STORAGE_KEY);
-    setSelectedThemeName(null);
-   }else{
-    localStorage.setItem(THEME_STORAGE_KEY,JSON.stringify(option.raw));
-    setSelectedThemeName(option.name);
-   }
-   window.dispatchEvent(new Event(THEME_STORAGE_KEY));
+   setActiveTheme(option?(option.raw as Parameters<typeof setActiveTheme>[0]):null);
   }catch{}
  };
 

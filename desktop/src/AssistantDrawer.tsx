@@ -118,6 +118,7 @@ import {
   type ActionReceipt,
 } from './assistant/actionReceiptModel';
 import { classifyAssistantError, isAbortError } from './assistant/errorModel';
+import { getLocalDirectStarterPrompts } from './assistant/localDirectModel';
 import type { AssistantAmbientContext } from './assistant/promptModel';
 import {
   commitActiveBranchTail,
@@ -1216,10 +1217,12 @@ const ComposerBar = memo(
             ref={textareaRef}
             className="cmdComposerTextarea"
             rows={1}
-            disabled={keysLoaded && !aiReady}
             placeholder={
               keysLoaded && !aiReady
-                ? aiDisabledCopy.placeholder
+                ? L(
+                    '查价、库存、世界周期、待办…',
+                    'Prices, inventory, world cycles, todos…',
+                  )
                 : L(
                     '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
                     'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
@@ -1264,7 +1267,6 @@ const ComposerBar = memo(
               }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (keysLoaded && !aiReady) return;
                 if (generating) {
                   onEnqueueFollowUp(input);
                 } else {
@@ -1280,7 +1282,11 @@ const ComposerBar = memo(
                 type="button"
                 className="ordisAttachImgBtn"
                 disabled={(keysLoaded && !aiReady) || generating || pendingImages.length >= 2}
-                title={L('上传或 Ctrl+V 粘贴配卡截图', 'Attach or Ctrl+V paste build screenshot')}
+                title={
+                  keysLoaded && !aiReady
+                    ? L('识图配卡需先配置支持视觉的 AI 模型（支持免费档 Gemini）', 'Image vision requires a vision-capable AI model in Settings')
+                    : L('上传或 Ctrl+V 粘贴配卡截图', 'Attach or Ctrl+V paste build screenshot')
+                }
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImagePlus size={13} />
@@ -1290,10 +1296,14 @@ const ComposerBar = memo(
                 type="button"
                 className="ordisAttachImgBtn"
                 disabled={(keysLoaded && !aiReady) || generating || capturingScreen || pendingImages.length >= 2}
-                title={L(
-                  '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
-                  'Capture live Warframe game window for Ordis vision inspection',
-                )}
+                title={
+                  keysLoaded && !aiReady
+                    ? L('截屏识别需先配置支持视觉的 AI 模型（支持免费档 Gemini）', 'Screen capture vision requires a vision-capable AI model in Settings')
+                    : L(
+                        '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
+                        'Capture live Warframe game window for Ordis vision inspection',
+                      )
+                }
                 onClick={onCaptureWarframeScreen}
               >
                 {capturingScreen ? <Loader2 size={13} className="cmdSpin" /> : <Camera size={13} />}
@@ -1302,7 +1312,6 @@ const ComposerBar = memo(
               {voicePrefs.sttEnabled && (
                 <button
                   type="button"
-                  disabled={keysLoaded && !aiReady}
                   className={
                     'ordisAttachImgBtn' +
                     (voiceCaptureState === 'listening'
@@ -1429,7 +1438,7 @@ const ComposerBar = memo(
               <button
                 type="button"
                 className="cmdSendBtn"
-                disabled={(keysLoaded && !aiReady) || (!input.trim() && pendingImages.length === 0)}
+                disabled={!input.trim() && pendingImages.length === 0}
                 aria-label={L('发送', 'Send')}
                 title={L('发送 (Enter)', 'Send (Enter)')}
                 onClick={() => onSendPrompt(input)}
@@ -2051,20 +2060,20 @@ export default function AssistantDrawer({
     const firstErr = validation.errors[0] ?? null;
     if (missingKey && !missingModel && !invalidBaseUrl) {
       return {
-        title: L('尚未填写 API 密钥', 'API Key Required to Activate Ordis AI'),
+        title: L('本地模式', 'Local Mode'),
         desc: L(
-          '当前服务商尚未配置 API 密钥，Ordis 智能对话、长期记忆提炼与主动独白处于关闭状态。前往设置填写密钥后即可立即开启。',
-          'No API key is saved for the current provider. Configure your API key in Settings to enable Ordis AI chat, memory consolidation, and companion guidance.',
+          '未配置 AI 密钥，可直接查价、库存、规划与待办。',
+          'No AI key set. Local queries for prices, inventory, planners & todos work directly.',
         ),
         inlineDesc: L(
-          'AI 功能已关闭：当前服务商尚未配置 API 密钥。',
-          'AI Disabled: configure an API key in Settings to continue chatting.',
+          '当前为本地模式；配置 AI 后可用自由对话与识图。',
+          'Local mode active. Configure AI for freeform chat & vision.',
         ),
-        cta: L('前往设置填写 API 密钥', 'Configure API Key in Settings'),
-        ctaShort: L('前往设置填写 API 密钥', 'Configure API Key'),
+        cta: L('配置 AI 模型', 'Configure AI'),
+        ctaShort: L('配置 AI', 'Configure AI'),
         placeholder: L(
-          '请先填写 API 密钥以开启 Ordis AI 对话',
-          'Configure an API key in Settings to enable Ordis AI chat',
+          '查价、库存、世界周期、待办…',
+          'Prices, inventory, world cycles, todos…',
         ),
       };
     }
@@ -2902,13 +2911,6 @@ export default function AssistantDrawer({
       stopOrdisSpeech();
       setSpeakingMsgId(null);
 
-      if (!validation.ok) {
-        const first = validation.errors[0];
-        setActionNotice(en ? first.messageEn : first.messageZh);
-        openOrdisSettings();
-        return;
-      }
-
       sendingRef.current = true;
       const turnEpoch = (sessionEpochRef.current += 1);
       const turnScope = accountScope;
@@ -3557,7 +3559,7 @@ export default function AssistantDrawer({
     }
     consumedPromptIdRef.current = queuedPrompt.id;
     onConsumeQueuedPrompt?.();
-    if (queuedPrompt.autoSend && validation.ok && !generating) {
+    if (queuedPrompt.autoSend && !generating) {
       void sendPrompt(queuedPrompt.prompt, {
         ...(queuedPrompt.images?.length ? { images: queuedPrompt.images } : {}),
       });
@@ -3568,7 +3570,7 @@ export default function AssistantDrawer({
       }
       setTimeout(() => composerRef.current?.focus(), 60);
     }
-  }, [open, keyChecked, queuedPrompt, onConsumeQueuedPrompt, validation.ok, generating, sendPrompt]);
+  }, [open, keyChecked, queuedPrompt, onConsumeQueuedPrompt, generating, sendPrompt]);
 
   async function handleRegenerateLast() {
     if (generating || sendingRef.current || messages.length === 0) return;
@@ -3939,45 +3941,68 @@ export default function AssistantDrawer({
         {messages.length === 0 && !streamingDraft ? (
           <div className="cmdEmptyBriefing">
             {keysLoaded && !aiReady ? (
-              <div
-                role="status"
-                className="cmdSetupCallout"
-                style={{
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  textAlign: 'center',
-                  gap: 12,
-                  padding: '22px 20px',
-                  maxWidth: 420,
-                  margin: '18px auto 0',
-                }}
-              >
-                <div className="cmdBriefHeroHalo" aria-hidden="true">
-                  <VoiceReactiveOrdisAvatar
-                    size={44}
-                    mood="idle"
-                    appearance={ordisAppearance}
-                    reactionKind={null}
-                    talking={false}
-                    useRive={canUseWorkspaceRive && isRiveCompanionAppearance(ordisAppearance)}
-                    reduced={reduced}
-                  />
+              <>
+                <div className="cmdBriefHeader is-codex">
+                  <div className="cmdBriefHeroHalo" aria-hidden="true">
+                    <VoiceReactiveOrdisAvatar
+                      size={44}
+                      mood="idle"
+                      appearance={ordisAppearance}
+                      reactionKind={null}
+                      talking={false}
+                      useRive={canUseWorkspaceRive && isRiveCompanionAppearance(ordisAppearance)}
+                      reduced={reduced}
+                    />
+                  </div>
+                  <h3>
+                    {L('Ordis 本地模式', 'Ordis Local Mode')}
+                  </h3>
+                  <div
+                    role="status"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      marginTop: 6,
+                    }}
+                  >
+                    <span className="cmdPillMicro">
+                      {L('无需密钥', 'No Key')}
+                    </span>
+                    <button
+                      type="button"
+                      className="cmdGhostCardBtn"
+                      onClick={openOrdisSettings}
+                    >
+                      <span>{aiDisabledCopy.ctaShort}</span>
+                    </button>
+                  </div>
                 </div>
-                <span className="cmdPillMicro is-warn">
-                  {L('AI 功能已关闭', 'AI Disabled')}
-                </span>
-                <strong style={{ fontSize: 15 }}>{aiDisabledCopy.title}</strong>
-                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, opacity: 0.82 }}>
-                  {aiDisabledCopy.desc}
-                </p>
-                <button
-                  type="button"
-                  className="cmdSetupCalloutBtn"
-                  onClick={openOrdisSettings}
-                >
-                  {aiDisabledCopy.cta}
-                </button>
-              </div>
+
+                <div className="cmdStarterSection">
+                  <div className="cmdStarterGrid is-codex-3">
+                    {getLocalDirectStarterPrompts(lang).map(item => {
+                      const Icon = STARTER_ICON_MAP[item.icon] ?? Sparkles;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="cmdStarterCard"
+                          title={item.caption}
+                          onClick={() => void sendPrompt(item.prompt)}
+                        >
+                          <span className="cmdStarterIcon">
+                            <Icon size={15} strokeWidth={1.85} />
+                          </span>
+                          <span className="cmdStarterTitle">{item.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
             ) : (
               <>
                 <div className="cmdBriefHeader is-codex">

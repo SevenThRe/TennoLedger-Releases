@@ -342,3 +342,63 @@ test('evaluate dispatches matched webhooks with bounded concurrency and maps int
     await broken.close();
   }
 });
+
+test('concurrent /api/v1/evaluate calls claim cooldown atomically and block expanded IPv6 SSRF', async () => {
+  const { isPrivateOrReservedIp } = await import('./model.mjs');
+  for (const addr of ['0:0:0:0:0:0:0:1', '64:ff9b::10.0.0.1', '2002:0a00:0001::1', '::ffff:0:127.0.0.1']) {
+    assert.equal(isPrivateOrReservedIp(addr), true, `expected blocked IP: ${addr}`);
+  }
+
+  let sent = 0;
+  const ctx = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    now: () => 2_000_000_000,
+    fetchImpl: async () => {
+      sent += 1;
+      await new Promise(r => setTimeout(r, 40));
+      return { ok: true, status: 200 };
+    },
+  });
+  try {
+    const createRes = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer cli-tok',
+      },
+      body: JSON.stringify({
+        ownerId: 'tenno-race',
+        ruleType: 'price_below',
+        channel: 'discord',
+        target: { webhookUrl: 'https://discord.com/api/webhooks/111/tok' },
+        condition: { itemSlug: 'arcane_energize', targetPlat: 400 },
+        cooldownSec: 300,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+
+    const payload = JSON.stringify({
+      events: [{ kind: 'price_tick', itemSlug: 'arcane_energize', platinum: 300 }],
+    });
+    const [r1, r2] = await Promise.all([
+      fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+        body: payload,
+      }),
+      fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+        body: payload,
+      }),
+    ]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    const totalTriggered = (await r1.json()).triggeredCount + (await r2.json()).triggeredCount;
+    assert.equal(totalTriggered, 1);
+    assert.equal(sent, 1);
+  } finally {
+    await ctx.close();
+  }
+});

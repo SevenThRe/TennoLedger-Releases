@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1445,36 +1445,8 @@ fn parse_literal_ip(host: &str) -> Option<IpAddr> {
     trimmed.parse::<IpAddr>().ok()
 }
 
-fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || octets[0] >= 240
-}
-
-fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_disallowed_remote_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-}
-
 fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
-    }
+    crate::assistant_proxy::net_guard::is_disallowed_remote_ip(ip, false)
 }
 
 pub fn validate_mcp_server_url(raw: &str) -> Result<reqwest::Url, String> {
@@ -1585,8 +1557,23 @@ impl reqwest::dns::Resolve for McpSafeDnsResolver {
                 ))) as Box<dyn std::error::Error + Send + Sync>);
             }
 
-            if !is_exempt_proxy {
+            let resolved = if is_exempt_proxy {
                 for addr in &resolved {
+                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip()) {
+                        return Err(Box::new(McpDnsError(crate::i18n_error::code(
+                            "MCP_CLIENT_URL_INVALID",
+                        ))) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
+                resolved
+            } else {
+                let filtered = crate::assistant_proxy::net_guard::filter_tun_dual_stack_addrs(resolved);
+                if filtered.is_empty() {
+                    return Err(Box::new(McpDnsError(crate::i18n_error::code(
+                        "MCP_CLIENT_URL_INVALID",
+                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                for addr in &filtered {
                     let ip = addr.ip();
                     if is_allowed_loopback && ip.is_loopback() {
                         continue;
@@ -1597,7 +1584,8 @@ impl reqwest::dns::Resolve for McpSafeDnsResolver {
                         ))) as Box<dyn std::error::Error + Send + Sync>);
                     }
                 }
-            }
+                filtered
+            };
 
             let addrs: reqwest::dns::Addrs = Box::new(resolved.into_iter());
             Ok(addrs)
@@ -1917,15 +1905,11 @@ fn resolve_optional_bearer_key(
     let Some(profile) = bearer_profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    if !crate::assistant_proxy::valid_profile_id(profile) {
-        return Err(crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"));
-    }
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
-    let vault_path = crate::assistant_proxy::secret_path(&dir);
-    crate::assistant_proxy::load_profile_key_from_path(&vault_path, Some(profile))
+    crate::assistant_proxy::load_mcp_bearer_key_from_dir(&dir, profile)
 }
 
 async fn resolve_optional_bearer_key_async(
@@ -2139,7 +2123,7 @@ async fn send_mcp_jsonrpc_raw(
     let response = req.send().await.map_err(|e| {
         McpRpcError::Other(crate::i18n_error::with_detail(
             "MCP_CLIENT_REQUEST_FAILED",
-            e,
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
         ))
     })?;
 
@@ -3819,5 +3803,26 @@ mod tests {
         assert_eq!(call_res.unwrap_err(), crate::i18n_error::code("AI_REQUEST_ABORTED"));
         assert!(started.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_safe_dns_resolver_allows_clash_tun_dual_stack_fake_ip() {
+        let resolver = McpSafeDnsResolver::with_lookup_and_proxy_hosts(
+            |_host| {
+                Ok(vec![
+                    SocketAddr::new("fc00::1".parse().unwrap(), 443),
+                    SocketAddr::new("198.18.0.42".parse().unwrap(), 443),
+                ])
+            },
+            HashSet::new(),
+        );
+        let name: reqwest::dns::Name = "remote.mcp.example".parse().unwrap();
+        let resolved: Vec<SocketAddr> = tauri::async_runtime::block_on(async move {
+            reqwest::dns::Resolve::resolve(&resolver, name).await
+        })
+        .expect("Clash TUN dual-stack Fake-IP must pass")
+        .collect();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].ip().to_string(), "198.18.0.42");
     }
 }

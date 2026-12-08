@@ -18,11 +18,13 @@ export const CORE_ALWAYS_ON_TOOLS: readonly string[] = [
   'web_search',
 ];
 
+import type { AssistantAppPage } from '../assistantModel.ts';
+
 type DomainRule = {
   domain: string;
   tools: readonly string[];
   promptRe: RegExp;
-  pages?: readonly string[];
+  pages?: readonly AssistantAppPage[];
   includeOnImages?: boolean;
 };
 
@@ -32,21 +34,21 @@ const DOMAIN_RULES: readonly DomainRule[] = [
     tools: ['plan_farming_and_mastery', 'plan_relics_and_economy'],
     promptRe:
       /刷|农|掉落|出处|路线|精通|段位|核桃|遗物|阿耶|杜卡德|奸商|虚空|裂缝|入库|出库|套|锻造|铸造|蓝图|部件|farm|drop|route|mastery|relic|aya|ducat|baro|fissure|prime|vault|craft|foundry|blueprint/i,
-    pages: ['farming', 'relics', 'mastery', 'foundry', 'collection', 'sets'],
+    pages: ['relic', 'mastery', 'foundry', 'resources', 'inventory'],
   },
   {
     domain: 'market_write',
     tools: ['propose_market_orders', 'prepare_missing_purchases'],
     promptRe:
       /挂单|上架|下架|改价|卖|买|交易|收件箱|补齐|缺卡|市场|白金|盘口|wfm|market|order|sell|buy|trade|plat|platinum|reprice|unlist|missing/i,
-    pages: ['market', 'trade', 'ledger'],
+    pages: ['market', 'analytics', 'inventory'],
   },
   {
     domain: 'build_riven',
     tools: ['propose_build_loadout', 'manage_loadouts', 'compare_riven_rolls', 'prepare_missing_purchases'],
     promptRe:
       /配卡|配置|极化|紫卡|洗卡|洗紫|留旧|留新|属性|暴击|触发|伤害|赋能|战甲|武器|近战|主武器|副武器|配装|套路|mod|riven|roll|build|loadout|forma|arcane|crit|status|damage|weapon|warframe|screenshot|截图/i,
-    pages: ['builds', 'loadouts', 'rivens'],
+    pages: ['planner', 'rivens'],
     includeOnImages: true,
   },
   {
@@ -164,7 +166,7 @@ export function selectTurnToolSubset(params: {
     const matchedPage =
       Boolean(activePage) &&
       Array.isArray(rule.pages) &&
-      rule.pages.includes(activePage);
+      (rule.pages as readonly string[]).includes(activePage);
     const matchedImages = Boolean(params.hasImages && rule.includeOnImages);
 
     if (matchedPrompt || matchedPage || matchedImages) {

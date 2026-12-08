@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -2202,58 +2202,16 @@ pub fn rrf_fuse(lexical_rank: Option<usize>, vector_rank: Option<usize>, k: f32)
     score
 }
 
-fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || octets[0] >= 240
-}
-
-fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_disallowed_remote_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-}
-
 fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
-    }
+    crate::assistant_proxy::net_guard::is_disallowed_remote_ip(ip, false)
 }
 
 fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
+    crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip)
 }
 
 fn is_ipv6_ula(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V6(v6) => {
-            if v6.to_ipv4_mapped().is_some() || v6.to_ipv4().is_some() {
-                return false;
-            }
-            (v6.segments()[0] & 0xfe00) == 0xfc00
-        }
-        IpAddr::V4(_) => false,
-    }
+    crate::assistant_proxy::net_guard::is_ipv6_ula(ip)
 }
 
 #[cfg(test)]
@@ -2399,6 +2357,7 @@ fn validate_download_url_syntax(
     allow_query: bool,
 ) -> Result<String, String> {
     if parsed.scheme() != "https"
+        || !matches!(parsed.port(), None | Some(443))
         || parsed.host_str().is_none_or(str::is_empty)
         || !parsed.username().is_empty()
         || parsed.password().is_some()

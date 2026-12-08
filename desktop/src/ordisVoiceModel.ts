@@ -58,22 +58,37 @@ export const GEMINI_TTS_DEFAULT_MODEL = 'gemini-3.8-flash-tts';
 export const GEMINI_TTS_DEFAULT_VOICE = 'Kore';
 export const GEMINI_STT_DEFAULT_MODEL = 'gemini-3.5-transcribe';
 
+export const SHERPA_OFFLINE_TTS_DEFAULT_MODEL = 'kokoro-int8-multi-lang-v1_1';
+export const SHERPA_OFFLINE_STT_DEFAULT_MODEL = 'sense-voice-int8-zh-en-ja-ko-yue';
+
 export type GeminiVoiceOption = {
   id: string;
   labelZh: string;
   labelEn: string;
 };
 
+export const KOKORO_OFFLINE_VOICES: readonly GeminiVoiceOption[] = [
+  { id: '', labelZh: '自动匹配语种（默认）', labelEn: 'Auto by Language (Default)' },
+  { id: '58', labelZh: 'zm_009 · 沉稳男声', labelEn: 'zm_009 · Calm Male (ZH)' },
+  { id: '60', labelZh: 'zm_011 · 清晰男声', labelEn: 'zm_011 · Crisp Male (ZH)' },
+  { id: '65', labelZh: 'zm_016 · 低沉男声', labelEn: 'zm_016 · Deep Male (ZH)' },
+  { id: '3', labelZh: 'zf_001 · 温和女声', labelEn: 'zf_001 · Gentle Female (ZH)' },
+  { id: '10', labelZh: 'zf_008 · 明亮女声', labelEn: 'zf_008 · Bright Female (ZH)' },
+  { id: '0', labelZh: 'af_maple · 美式女声', labelEn: 'af_maple · US Female' },
+  { id: '1', labelZh: 'af_sol · 活力女声', labelEn: 'af_sol · Upbeat US Female' },
+  { id: '2', labelZh: 'bf_vale · 英式女声', labelEn: 'bf_vale · UK Female' },
+];
+
 export const GEMINI_TTS_MODELS: readonly GeminiVoiceOption[] = [
   {
     id: 'gemini-3.8-flash-tts',
-    labelZh: 'gemini-3.8-flash-tts（推荐 · 高表现力中枢语调）',
-    labelEn: 'gemini-3.8-flash-tts (Recommended · Expressive)',
+    labelZh: 'gemini-3.8-flash-tts（推荐）',
+    labelEn: 'gemini-3.8-flash-tts (Recommended)',
   },
   {
     id: 'gemini-3.8-flash-lite-tts',
-    labelZh: 'gemini-3.8-flash-lite-tts（极速 · 低成本高频播报）',
-    labelEn: 'gemini-3.8-flash-lite-tts (Fast · Low-Cost)',
+    labelZh: 'gemini-3.8-flash-lite-tts（轻量快速）',
+    labelEn: 'gemini-3.8-flash-lite-tts (Fast)',
   },
 ];
 
@@ -90,7 +105,11 @@ export const GEMINI_TTS_PREBUILT_VOICES: readonly GeminiVoiceOption[] = [
   { id: 'Sulafat', labelZh: 'Sulafat · 温暖柔和', labelEn: 'Sulafat · Warm' },
 ];
 
-export type OrdisSttProvider = 'browser' | 'whisper_api' | 'gemini_transcribe';
+export type OrdisSttProvider =
+  | 'browser'
+  | 'whisper_api'
+  | 'gemini_transcribe'
+  | 'sherpa_onnx_local';
 export type OrdisTtsProvider =
   | 'ordis_voice_local'
   | 'windows_sapi'
@@ -104,6 +123,7 @@ const VALID_STT_PROVIDERS: ReadonlySet<string> = new Set<OrdisSttProvider>([
   'browser',
   'whisper_api',
   'gemini_transcribe',
+  'sherpa_onnx_local',
 ]);
 
 const VALID_TTS_PROVIDERS: ReadonlySet<string> = new Set<OrdisTtsProvider>([
@@ -154,6 +174,10 @@ export const ORDIS_STT_PRESETS: readonly OrdisSttPreset[] = [
   },
 ];
 
+export function isCloudTtsProvider(provider: OrdisTtsProvider): boolean {
+  return provider === 'gemini_tts' || provider === 'openai_tts';
+}
+
 export type OrdisVoicePrefs = {
   sttEnabled: boolean;
   sttProvider: OrdisSttProvider;
@@ -175,6 +199,7 @@ export type OrdisVoicePrefs = {
   ttsVolume: number;
   ttsAutoReadReplies: boolean;
   ttsCephalonFilter: boolean;
+  ttsCloudFallbackLocal?: boolean;
   ttsOutputDeviceId: string;
   duckGameAudio: boolean;
   muteOnVoiceChat: boolean;
@@ -207,15 +232,15 @@ export const ORDIS_VOICE_OPTIONAL_ENGINES: readonly OrdisOptionalVoiceEngineGuid
   {
     id: 'gemini_voice',
     kind: 'both',
-    titleZh: 'Google Gemini 原生语音（3.8 Flash TTS + 3.5 Transcribe）',
-    titleEn: 'Google Gemini Native Voice (3.8 Flash TTS + 3.5 Transcribe)',
+    titleZh: 'Google Gemini 语音（3.8 TTS + 3.5 Transcribe）',
+    titleEn: 'Google Gemini Voice (3.8 TTS + 3.5 Transcribe)',
     sizeBadge: '0 MB',
-    summaryZh: '通过 Gemini Interactions API 直接合成高表现力中枢语音（自动映射情绪与故障态）与中英混说智能语音转写，可自动复用已保存的 Google Gemini 密钥。',
-    summaryEn: 'Uses Gemini Interactions API for expressive mood/glitch-styled WAV TTS and smart bilingual Warframe transcription; automatically reuses your saved Google Gemini key.',
+    summaryZh: '云端语音合成与转写，可复用 AI 设置中的 Google 密钥。',
+    summaryEn: 'Cloud TTS and transcription; reuses your Google AI key.',
     downloadUrl: 'https://aistudio.google.com/docs/speech-generation',
     defaultBaseUrl: GEMINI_API_DEFAULT_BASE_URL,
-    launchHintZh: '将 STT 设为「Gemini 3.5 智能转写」或将 TTS 设为「Google Gemini 3.8 表现力语音」，无需下载本地模型即可直接体验。',
-    launchHintEn: 'Select "Gemini 3.5 Transcribe" for STT or "Google Gemini 3.8 Expressive TTS" for TTS to use immediately with zero local downloads.',
+    launchHintZh: '在上方 STT/TTS 下拉框中直接选择即可。',
+    launchHintEn: 'Select directly in the STT/TTS dropdowns above.',
   },
   {
     id: 'ordis_voice',
@@ -232,16 +257,16 @@ export const ORDIS_VOICE_OPTIONAL_ENGINES: readonly OrdisOptionalVoiceEngineGuid
   },
   {
     id: 'sherpa_onnx',
-    kind: 'tts',
-    titleZh: 'Sherpa-ONNX 轻量离线神经语音（Tier-2 无需独立显卡）',
-    titleEn: 'Sherpa-ONNX Lightweight Offline Neural TTS (Tier-2 CPU-Friendly)',
-    sizeBadge: '~60–150 MB',
-    summaryZh: '基于 ONNX Runtime 的超轻量中英双语 VITS/Kokoro 离线语音模型，纯 CPU 实时合成且内存占用极低。',
-    summaryEn: 'Ultra-lightweight ONNX Runtime bilingual VITS/Kokoro neural TTS running real-time on CPU with minimal RAM.',
+    kind: 'both',
+    titleZh: 'Sherpa-ONNX 离线语音包（Kokoro + SenseVoice）',
+    titleEn: 'Sherpa-ONNX Offline Pack (Kokoro + SenseVoice)',
+    sizeBadge: '170–329 MB',
+    summaryZh: '本地 CPU 离线中英双语 TTS 与语音识别，无需显卡或密钥。',
+    summaryEn: 'Offline CPU bilingual TTS and STT with no GPU or API key.',
     downloadUrl: 'https://github.com/k2-fsa/sherpa-onnx/releases',
-    defaultBaseUrl: 'http://127.0.0.1:8790/v1',
-    launchHintZh: '下载 sherpa-onnx 离线 TTS 服务监听 127.0.0.1:8790，再将 TTS 引擎切为「Sherpa-ONNX 本地轻量语音」即可连接。',
-    launchHintEn: 'Run a local Sherpa-ONNX OpenAI-compatible TTS endpoint on 127.0.0.1:8790 and select "Sherpa-ONNX Local Lightweight TTS".',
+    defaultBaseUrl: '',
+    launchHintZh: '在上方「离线语音包」卡片中下载安装即可。',
+    launchHintEn: 'Install directly from the Offline Voice Pack card above.',
   },
   {
     id: 'fish_speech',
@@ -310,6 +335,7 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
     ttsVolume: 0.85,
     ttsAutoReadReplies: true,
     ttsCephalonFilter: true,
+    ttsCloudFallbackLocal: true,
     ttsOutputDeviceId: '',
     duckGameAudio: true,
     muteOnVoiceChat: true,
@@ -322,6 +348,13 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
 export function buildSttProviderSwitchPatch(
   nextProvider: OrdisSttProvider,
 ): Pick<OrdisVoicePrefs, 'sttProvider' | 'sttBaseUrl' | 'sttModel'> {
+  if (nextProvider === 'sherpa_onnx_local') {
+    return {
+      sttProvider: 'sherpa_onnx_local',
+      sttBaseUrl: '',
+      sttModel: SHERPA_OFFLINE_STT_DEFAULT_MODEL,
+    };
+  }
   if (nextProvider === 'gemini_transcribe') {
     return {
       sttProvider: 'gemini_transcribe',
@@ -365,9 +398,9 @@ export function buildTtsProviderSwitchPatch(
   if (nextProvider === 'sherpa_onnx_local') {
     return {
       ttsProvider: 'sherpa_onnx_local',
-      ttsBaseUrl: 'http://127.0.0.1:8790/v1',
-      ttsModel: 'vits-melo-tts-zh_en',
-      ttsVoice: '0',
+      ttsBaseUrl: '',
+      ttsModel: SHERPA_OFFLINE_TTS_DEFAULT_MODEL,
+      ttsVoice: '',
     };
   }
   if (nextProvider === 'gemini_tts') {
@@ -415,7 +448,7 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
       ttsProvider === 'ordis_voice_local'
         ? 'http://127.0.0.1:8789'
         : ttsProvider === 'sherpa_onnx_local'
-          ? 'http://127.0.0.1:8790/v1'
+          ? ''
           : ttsProvider === 'gemini_tts'
             ? GEMINI_API_DEFAULT_BASE_URL
             : ttsProvider === 'windows_sapi'
@@ -426,9 +459,17 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
         ? (rec.sttProvider as OrdisSttProvider)
         : base.sttProvider;
     const defaultSttBase =
-      sttProvider === 'gemini_transcribe' ? GEMINI_API_DEFAULT_BASE_URL : base.sttBaseUrl;
+      sttProvider === 'sherpa_onnx_local'
+        ? ''
+        : sttProvider === 'gemini_transcribe'
+          ? GEMINI_API_DEFAULT_BASE_URL
+          : base.sttBaseUrl;
     const defaultSttModel =
-      sttProvider === 'gemini_transcribe' ? GEMINI_STT_DEFAULT_MODEL : base.sttModel;
+      sttProvider === 'sherpa_onnx_local'
+        ? SHERPA_OFFLINE_STT_DEFAULT_MODEL
+        : sttProvider === 'gemini_transcribe'
+          ? GEMINI_STT_DEFAULT_MODEL
+          : base.sttModel;
     return {
       sttEnabled: typeof rec.sttEnabled === 'boolean' ? rec.sttEnabled : base.sttEnabled,
       sttProvider,
@@ -487,6 +528,10 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
         typeof rec.ttsCephalonFilter === 'boolean'
           ? rec.ttsCephalonFilter
           : base.ttsCephalonFilter,
+      ttsCloudFallbackLocal:
+        typeof rec.ttsCloudFallbackLocal === 'boolean'
+          ? rec.ttsCloudFallbackLocal
+          : base.ttsCloudFallbackLocal,
       ttsOutputDeviceId:
         typeof rec.ttsOutputDeviceId === 'string'
           ? rec.ttsOutputDeviceId.trim().slice(0, 200)
@@ -1443,7 +1488,18 @@ export function buildSttEndpointUrl(baseUrl: string): string {
   return `${clean}/v1/audio/transcriptions`;
 }
 
-export type TtsRequestTransport = 'http_audio' | 'http_ndjson' | 'http_gemini_json' | 'tauri_sapi';
+export type TtsRequestTransport =
+  | 'http_audio'
+  | 'http_ndjson'
+  | 'http_gemini_json'
+  | 'tauri_sapi'
+  | 'tauri_sherpa';
+
+export function isManagedOfflineSherpaTts(prefs: Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl'>): boolean {
+  if (prefs.ttsProvider !== 'sherpa_onnx_local') return false;
+  const trimmed = prefs.ttsBaseUrl.trim().toLowerCase();
+  return !trimmed || trimmed === 'local://sherpa-onnx';
+}
 
 export function buildTtsRequestSpec(
   prefs: OrdisVoicePrefs,
@@ -1476,6 +1532,20 @@ export function buildTtsRequestSpec(
       headers: {},
       body: JSON.stringify({
         text,
+        rate: clamp(prefs.ttsRate, 0.6, 1.6),
+      }),
+    };
+  }
+
+  if (isManagedOfflineSherpaTts(prefs)) {
+    return {
+      ok: true,
+      transport: 'tauri_sherpa',
+      url: '',
+      headers: {},
+      body: JSON.stringify({
+        text,
+        voice: prefs.ttsVoice.trim(),
         rate: clamp(prefs.ttsRate, 0.6, 1.6),
       }),
     };
@@ -1885,6 +1955,9 @@ export function buildMultipartFormData(
   };
 }
 
+export type OrdisVoicePackMirror = 'cn_mirror' | 'hf_mirror' | 'github';
+export type OrdisVoicePackComponents = 'full' | 'tts' | 'stt' | 'vad';
+
 export type OrdisVoicePackStatus = {
   installed: boolean;
   packDir: string;
@@ -1893,6 +1966,10 @@ export type OrdisVoicePackStatus = {
   downloading: boolean;
   progressPct: number;
   error: string | null;
+  runtimeInstalled?: boolean;
+  ttsInstalled?: boolean;
+  sttInstalled?: boolean;
+  stageLabel?: string | null;
 };
 
 export type RecentTtsUtterance = {

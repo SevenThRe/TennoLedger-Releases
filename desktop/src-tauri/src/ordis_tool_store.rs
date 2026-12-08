@@ -256,10 +256,19 @@ fn validate_identifier(raw: &str, max_len: usize, code_name: &str) -> Result<Str
 }
 
 fn resolve_or_validate_id(raw_id: &str, prefix: &str, safe_name: &str, now_ms: i64) -> Result<String, String> {
+    static AUTO_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let trimmed = raw_id.trim();
     if trimmed.is_empty() {
-        let fallback = format!("{prefix}-{safe_name}-{now_ms}");
-        return Ok(fallback.chars().take(MAX_ID_LEN).collect());
+        let mut h: u64 = 14695981039346656037;
+        for b in safe_name.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        let seq = AUTO_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let suffix = format!("-{:08x}-{now_ms}-{seq}", (h & 0xffff_ffff) as u32);
+        let max_name = MAX_ID_LEN.saturating_sub(prefix.len() + 1 + suffix.len());
+        let name_part: String = safe_name.chars().take(max_name).collect();
+        return Ok(format!("{prefix}-{name_part}{suffix}"));
     }
     validate_identifier(trimmed, MAX_ID_LEN, "ORDIS_TOOL_ID_INVALID")
 }

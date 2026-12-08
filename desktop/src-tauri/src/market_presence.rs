@@ -571,11 +571,32 @@ fn spawn_chat_notifier() -> mpsc::SyncSender<(String, IncomingWfmMessage)> {
                     if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
                         let _ = world.publish_wfm_message(
                             app,
-                            incoming.message_id,
+                            incoming.message_id.clone(),
                             &account_id,
                             incoming.sender_name.as_deref(),
                             &incoming.body,
                         );
+                    }
+                    if let Some((intent, item_name, platinum, quantity)) =
+                        crate::game_events::parse_wm_trade_inquiry(&incoming.body)
+                    {
+                        let scope = app
+                            .try_state::<crate::AppState>()
+                            .and_then(|st| st.0.lock().ok().and_then(|db| db.active_scope().ok()));
+                        if let Some(scope) = scope {
+                            crate::game_events::notify_trade_whisper(
+                                app,
+                                &scope,
+                                &format!("wfm-chat:{}", incoming.message_id),
+                                incoming.sender_name.as_deref(),
+                                &intent,
+                                &item_name,
+                                platinum,
+                                quantity,
+                                "wfm-chat",
+                                None,
+                            );
+                        }
                     }
                 }
             }

@@ -4,7 +4,7 @@ export type BulkAction='prices'|'show'|'hide'|'fix'|'delete';
 export type BulkContext={accountId:string;platform:string};
 export type BulkOrder={id:string;itemId:string;type:'sell'|'buy';platinum:number;quantity:number;visible?:boolean;rank?:number|null;subtype?:string|null;charges?:number|null;amberStars?:number|null;cyanStars?:number|null;perTrade?:number|null};
 export type BulkQuote=BulkOrder&{user?:{id?:string;status?:string;locale?:string}};
-export type BulkItem={order:BulkOrder;label:string;action:'update'|'delete'|'close'|null;body:Record<string,number|boolean>;reason:string;source:string;inventoryOwned?:number};
+export type BulkItem={order:BulkOrder;label:string;action:'update'|'delete'|'close'|null;body:Record<string,number|boolean>;reason:string;source:string;detail?:string;protectedPrice?:number|null;inventoryOwned?:number};
 export type BulkScope='all'|'filtered';
 export type BulkPlan={id:string;context:BulkContext;createdAt:string;action:BulkAction;items:BulkItem[];scope?:BulkScope;totalOrders?:number};
 export const sameBulkContext=(a:BulkContext,b:BulkContext)=>!!a.accountId&&a.accountId===b.accountId&&a.platform===b.platform;
@@ -47,8 +47,8 @@ export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ow
  if(effective.length===2)return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:Math.round((effective[0].price+effective[1].price)/2);
  return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price;
 }
-export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;owned?:ReadonlyMap<string,number|null>;scope?:BulkScope}):BulkPlan{
- if(!context.accountId||!['pc','ps4','xbox','switch'].includes(context.platform))throw Error('请重新登录并读取当前市场账号');
+export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;priceReasons?:ReadonlyMap<string,string>;priceDetails?:ReadonlyMap<string,string>;protectedPrices?:ReadonlyMap<string,number|null>;owned?:ReadonlyMap<string,number|null>;scope?:BulkScope}):BulkPlan{
+ if(!context.accountId||!['pc','ps4','xbox','switch','mobile'].includes(context.platform))throw Error('请重新登录并读取当前市场账号');
  const ids=new Set<string>();
  const chosen=selected.filter(o=>{if(!o.id||ids.has(o.id))return false;ids.add(o.id);return true;});
  const reserved=new Map<string,number>();
@@ -69,9 +69,11 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
    if(quantity===order.quantity)item.reason='无需变更';else if(quantity===0)item.action='delete';else {item.action='update';item.body={quantity};}
    return item;
   }
+  if(options.priceDetails?.has(order.id))item.detail=options.priceDetails.get(order.id);
+  if(options.protectedPrices?.has(order.id))item.protectedPrice=options.protectedPrices.get(order.id)??null;
   if(options.priceErrors?.has(order.id)){item.reason='报价读取失败，未生成改价';return item;}
   const price=options.prices?.get(order.id);
-  if(price==null||!Number.isSafeInteger(price)||price<1||price>800000){item.reason='没有可用的相同规格报价';return item;}
+  if(price==null||!Number.isSafeInteger(price)||price<1||price>800000){item.reason=options.priceReasons?.get(order.id)||'没有可用的相同规格报价';return item;}
   if(price===order.platinum){item.reason='价格未变';return item;}
   if(all.some(o=>o.id!==order.id&&bulkVariant(o)===bulkVariant(order)&&o.platinum===price)){item.reason='相同规格已有同价订单';return item;}
   const priceKey=bulkVariant(order)+':'+price;

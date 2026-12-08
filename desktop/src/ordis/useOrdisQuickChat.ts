@@ -296,13 +296,13 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
 
     if (missingKey && !missingModel && !invalidBaseUrl) {
       return {
-        title: L('AI 功能已关闭', 'AI Chat Disabled'),
+        title: L('本地模式', 'Local Mode'),
         desc: L(
-          '尚未填写 API 密钥，AI 对话处于关闭状态',
-          'No API key configured. AI chat is currently disabled.',
+          '未配置 AI 密钥，可直接查价、库存、周期与待办。',
+          'No AI key set. Direct local queries are ready.',
         ),
-        cta: L('前往设置填写 API 密钥', 'Configure API Key in Settings'),
-        placeholder: L('请先前往设置填写 API 密钥…', 'Configure an API key in Settings first…'),
+        cta: L('配置 AI', 'Configure AI'),
+        placeholder: L('查价、库存、世界周期、待办…', 'Prices, inventory, world cycles, todos…'),
       };
     }
     if (!missingKey && missingModel && !invalidBaseUrl) {
@@ -1398,27 +1398,6 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
 
         const hasSavedKey =
           savedProfiles.includes(activeProfile.id) || Boolean(envProfiles[activeProfile.id]);
-        const validation = configMod.validateAssistantConfig(activeProfile, hasSavedKey);
-        if (!validation.ok) {
-          settled = true;
-          const firstErr = validation.errors[0];
-          patchAsst({
-            status: 'error',
-            toolLabel: null,
-            retryPrompt: effectivePrompt,
-            ...(attachedImages.length > 0 ? { retryImages: attachedImages } : {}),
-            retryUserMsgId: userMsgId,
-            errorTitle: L('尚未配置 AI 服务商或密钥', 'AI provider or API key not configured'),
-            errorDetail:
-              (firstErr ? (en ? firstErr.messageEn : firstErr.messageZh) : null) ??
-              L(
-                '请先在「设置 → Ordis」中配置模型与 API 密钥。',
-                'Configure a provider and API key in Settings -> Ordis first.',
-              ),
-            errorAction: 'open_settings',
-          });
-          return;
-        }
 
         const [todos, ledger, livePriceSnap] = await Promise.all([
           todoMod.loadTodos(accountScope).catch(() => []),
@@ -1958,7 +1937,6 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
   );
 
   const handleSubmitQuickAsk = useCallback(() => {
-    if (aiDisabledNoKey) return;
     const trimmed = quickAskTextRef.current.trim();
     const busyNow = chatMessagesRef.current.some(
       m => m.status === 'thinking' || m.status === 'streaming',
@@ -1976,7 +1954,6 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
     setVoiceErrorText('');
     void runInlineQuickAsk(trimmed);
   }, [
-    aiDisabledNoKey,
     pendingImagesRef,
     quickAskInputRef,
     quickAskTextRef,
@@ -2002,7 +1979,6 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
 
   const handleQuickAskFollowUp = useCallback(
     (promptText: string) => {
-      if (aiDisabledNoKey) return;
       const clean = promptText.trim();
       if (!clean) return;
       const busyNow = chatMessagesRef.current.some(
@@ -2014,7 +1990,7 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
         void runInlineQuickAskRef.current(clean);
       }
     },
-    [aiDisabledNoKey, updateQuickQueuedFollowUp],
+    [updateQuickQueuedFollowUp],
   );
 
   const handleCaptureQuickScreen = useCallback(async () => {
@@ -2234,7 +2210,6 @@ export function useOrdisQuickChat(params: UseOrdisQuickChatParams) {
   }, [accountScope, queueDesktopSave]);
 
   const handleToggleQuickVoice = useCallback(() => {
-    if (aiDisabledNoKey) return;
     if (voiceCaptureState === 'listening') {
       voiceCaptureRef.current?.stop();
       return;

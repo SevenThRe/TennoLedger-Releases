@@ -1,5 +1,5 @@
 import {MarketBulkRunner,type BulkOrder} from '../src/marketBulkModel.ts';
-import test from 'node:test';import assert from 'node:assert/strict';import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,type AutoTradeView} from '../src/tradeAutoModel.ts';
+import test from 'node:test';import assert from 'node:assert/strict';import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,autoPurchaseReviewEligible,type AutoTradeView} from '../src/tradeAutoModel.ts';
 function setup(){let now=0,id=0,eligible=true,writes=0;const timers=new Map<number,{at:number;cb:()=>void}>(),views:AutoTradeView[]=[];const clock={now:()=>now,set:(cb:()=>void,ms:number)=>{timers.set(++id,{at:now+ms,cb});return id;},clear:(key:unknown)=>{timers.delete(key as number);}};let during:((guard:()=>boolean)=>Promise<void>)|null=null;const machine=new TradeAutoCountdown({clock,eligible:()=>eligible,execute:async guard=>{if(during)await during(guard);if(guard())writes++;},update:v=>views.push(v)});const advance=async(ms:number)=>{const end=now+ms;while(true){const next=[...timers.entries()].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].cb();await Promise.resolve();await Promise.resolve();}now=end;};return {machine,advance,views,get writes(){return writes;},setEligible:(v:boolean)=>{eligible=v;},setDuring:(callback:typeof during)=>{during=callback;}};}
 test('exact eligible completion waits eight seconds and is single-use',async()=>{const f=setup();f.machine.start();await f.advance(7999);assert.equal(f.writes,0);await f.advance(1);assert.equal(f.writes,1);f.machine.start();await f.advance(9000);assert.equal(f.writes,1);});
 test('pointer/keyboard pause retains remaining delay and never restarts by itself',async()=>{const f=setup();f.machine.start();await f.advance(2000);f.machine.pause();await f.advance(30000);assert.equal(f.writes,0);assert.equal(f.views.at(-1)?.phase,'paused');f.machine.resume();await f.advance(5999);assert.equal(f.writes,0);await f.advance(1);assert.equal(f.writes,1);});
@@ -18,3 +18,36 @@ test('a changed order fingerprint after countdown never reserves or closes the o
 test('only explicit native active/visible same-scope event content allows auto; AltTab gap, preview and missing flags stop',()=>{const v={active:true,visible:true,preview:false,kind:'trade-finished',preferences:{enabled:true,tradeFinished:true},payload:{id:'event',accountScope:'scope',complete:true}};assert.equal(autoOverlayMatches(v,'event','scope'),true);for(const patch of [{payload:{id:'event',accountScope:'scope',complete:false}},{active:undefined},{active:false},{visible:false},{visible:undefined},{preview:true},{preview:undefined},{kind:'relic-rewards'},{preferences:{enabled:true}},{payload:{id:'other',accountScope:'scope'}},{payload:{id:'event',accountScope:'other'}}])assert.equal(autoOverlayMatches({...v,...patch},'event','scope'),false);});
 
 test('same event ID cannot authorize a changed item/rank/amount while candidate ordering itself is harmless',()=>{const c={id:'event',accountScope:'scope',occurredAt:'now',confirmed:true,side:'sale' as const,partner:'Tenno',platinum:20,identitiesComplete:true,items:[{itemId:'a',quantity:1,rank:0},{itemId:'b',quantity:2,rank:3}]};assert.equal(autoCandidateFingerprint(c),autoCandidateFingerprint({...c,items:[...c.items].reverse()}));for(const patch of [{quantity:3},{rank:0},{itemId:'other'}])assert.notEqual(autoCandidateFingerprint(c),autoCandidateFingerprint({...c,items:[c.items[0],{...c.items[1],...patch}]}));assert.notEqual(autoCandidateFingerprint(c),autoCandidateFingerprint({...c,platinum:null}));});
+
+test('custom shortened countdown delay fires at configured seconds and supports terminal manual cancellation',async()=>{
+ let now=0,id=0,writes=0;
+ const timers=new Map<number,{at:number;cb:()=>void}>(),views:AutoTradeView[]=[];
+ const clock={now:()=>now,set:(cb:()=>void,ms:number)=>{timers.set(++id,{at:now+ms,cb});return id;},clear:(k:unknown)=>{timers.delete(k as number);}};
+ const machine=new TradeAutoCountdown({delayMs:3000,clock,eligible:()=>true,execute:async current=>{if(current())writes++;},update:v=>views.push(v)});
+ const advance=async(ms:number)=>{const end=now+ms;while(true){const next=[...timers.entries()].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].cb();await Promise.resolve();await Promise.resolve();}now=end;};
+ machine.start();
+ assert.equal(views[0]?.seconds,3);
+ await advance(2999);
+ assert.equal(writes,0);
+ await advance(1);
+ assert.equal(writes,1);
+});
+
+test('autoPurchaseReviewEligible only allows live overlay purchases with a valid partner and rejects sales/exchanges',()=>{
+ const base={enabled:true,compact:true,autoTrusted:true,readOnly:false,side:'purchase' as const,complete:true,canWrite:true,partner:'Seller_Tenno'};
+ assert.equal(autoPurchaseReviewEligible(base),true);
+ for(const patch of [
+  {side:'sale' as const},
+  {side:'exchange' as const},
+  {enabled:false},
+  {compact:false},
+  {autoTrusted:false},
+  {readOnly:true},
+  {complete:false},
+  {canWrite:false},
+  {partner:''},
+  {partner:'../bad'},
+ ]){
+  assert.equal(autoPurchaseReviewEligible({...base,...patch}),false);
+ }
+});

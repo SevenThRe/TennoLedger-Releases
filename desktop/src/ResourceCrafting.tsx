@@ -56,7 +56,7 @@ export default function ResourceCrafting({uiPreferences,onPreferences,catalog,it
  const favorites=new Set(snapshot?.favorites??[]);
  const qualified=useMemo(()=>craftingNames(items,en),[items,en]);
  const name=(id:string)=>id==='credits'?L('现金','Credits'):qualified(id);
- const categoryName=(c:string)=>en?c:({archgun:'Archwing 枪械',archmelee:'Archwing 近战',archwing:'Archwing',component:'装备与组件',melee:'近战',pet:'同伴',primary:'主武器',secondary:'副武器',sentinel:'守护',sentinelweapon:'守护武器',warframe:'战甲'} as Record<string,string>)[c]??c;
+ const categoryName=(c:string)=>en?({amp:'Amp',archgun:'Archgun',archmelee:'Archmelee',archwing:'Archwing',component:'Component',melee:'Melee',pet:'Companion',primary:'Primary',secondary:'Secondary',sentinel:'Sentinel',sentinelweapon:'Sentinel Weapon',warframe:'Warframe'} as Record<string,string>)[c]??c:({amp:'增幅器',archgun:'Archwing 枪械',archmelee:'Archwing 近战',archwing:'Archwing',component:'装备与组件',melee:'近战',pet:'同伴',primary:'主武器',secondary:'副武器',sentinel:'守护',sentinelweapon:'守护武器',warframe:'战甲'} as Record<string,string>)[c]??c;
  const material=(id:string)=>items.get(id)??{id,name:name(id),zh:name(id),category:'resource'};
  const blueprints=useMemo(()=>new Set(catalog.blueprintIds),[catalog]);
  const rows=filterMaterials(plan.requirements,{focus,missingOnly,kind:materialType,search,order:sort},id=>({name:name(id),alternateName:items.get(id)?.name,kind:materialKind(id,blueprints,catalog.recipes,resourceIds,new Set(craft)),sources:materialLocationText(catalog.dropSources?.[id]??items.get(id)?.detail?.drops,translateLocation)}));

@@ -33,14 +33,45 @@ const SILERO_VAD_HF_SHA256: &str =
 const SILERO_VAD_GITHUB_SHA256: &str =
     "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
 
+const SHERPA_RUNTIME_GITHUB_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release.tar.bz2";
+const SHERPA_RUNTIME_CN_MIRROR_URL: &str =
+    "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release.tar.bz2";
+const SHERPA_RUNTIME_SHA256: &str =
+    "1d2414ac8921f718ba3188782f80475f525a3d82eeb59cef75ceb9360fbf8182";
+const SHERPA_RUNTIME_BYTES: u64 = 32_180_449;
+
+const SHERPA_KOKORO_TTS_GITHUB_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2";
+const SHERPA_KOKORO_TTS_CN_MIRROR_URL: &str =
+    "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2";
+const SHERPA_KOKORO_TTS_SHA256: &str =
+    "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c";
+const SHERPA_KOKORO_TTS_BYTES: u64 = 147_052_523;
+
+const SHERPA_SENSEVOICE_STT_GITHUB_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2";
+const SHERPA_SENSEVOICE_STT_CN_MIRROR_URL: &str =
+    "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2";
+const SHERPA_SENSEVOICE_STT_SHA256: &str =
+    "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63";
+const SHERPA_SENSEVOICE_STT_BYTES: u64 = 165_783_878;
+
+const MAX_SHERPA_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SHERPA_WAV_BASE64_BYTES: usize = 32 * 1024 * 1024;
+const SHERPA_PROCESS_TIMEOUT: Duration = Duration::from_secs(45);
+const SHERPA_TAR_TIMEOUT: Duration = Duration::from_secs(180);
+
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
 static SIDECAR_STATE: OnceLock<Mutex<SidecarRuntime>> = OnceLock::new();
 static VOICE_PACK_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static VOICE_PACK_PROGRESS: AtomicU8 = AtomicU8::new(0);
 static VOICE_PACK_LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static VOICE_PACK_STAGE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 const ALLOWED_VOICE_PACK_HOSTS: &[&str] = &[
+    "gh-proxy.com",
     "hf-mirror.com",
     "huggingface.co",
     "cas-bridge.xethub.hf.co",
@@ -54,6 +85,9 @@ const ALLOWED_VOICE_PACK_HOSTS: &[&str] = &[
 
 const SHERPA_VAD_MODEL_REL_PATH: &str = "sherpa-onnx/silero_vad.onnx";
 const SHERPA_PACK_MANIFEST_REL_PATH: &str = "sherpa-onnx/pack-manifest.json";
+const SHERPA_RUNTIME_SUBDIR: &str = "runtime";
+const SHERPA_TTS_SUBDIR: &str = "tts-kokoro";
+const SHERPA_STT_SUBDIR: &str = "stt-sense-voice";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +99,10 @@ pub struct VoicePackStatus {
     pub downloading: bool,
     pub progress_pct: u8,
     pub error: Option<String>,
+    pub runtime_installed: bool,
+    pub tts_installed: bool,
+    pub stt_installed: bool,
+    pub stage_label: Option<String>,
 }
 
 fn voice_pack_error_slot() -> &'static Mutex<Option<String>> {
@@ -75,6 +113,98 @@ fn set_voice_pack_error(err: Option<String>) {
     *voice_pack_error_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = err;
+}
+
+fn voice_pack_stage_slot() -> &'static Mutex<Option<String>> {
+    VOICE_PACK_STAGE.get_or_init(|| Mutex::new(None))
+}
+
+fn set_voice_pack_stage(stage: Option<&str>) {
+    *voice_pack_stage_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = stage.map(ToString::to_string);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SherpaPackComponent {
+    Runtime,
+    TtsKokoro,
+    SttSenseVoice,
+}
+
+impl SherpaPackComponent {
+    fn stage_name(self) -> &'static str {
+        match self {
+            Self::Runtime => "runtime",
+            Self::TtsKokoro => "tts",
+            Self::SttSenseVoice => "stt",
+        }
+    }
+
+    fn subdir_name(self) -> &'static str {
+        match self {
+            Self::Runtime => SHERPA_RUNTIME_SUBDIR,
+            Self::TtsKokoro => SHERPA_TTS_SUBDIR,
+            Self::SttSenseVoice => SHERPA_STT_SUBDIR,
+        }
+    }
+
+    fn sha256(self) -> &'static str {
+        match self {
+            Self::Runtime => SHERPA_RUNTIME_SHA256,
+            Self::TtsKokoro => SHERPA_KOKORO_TTS_SHA256,
+            Self::SttSenseVoice => SHERPA_SENSEVOICE_STT_SHA256,
+        }
+    }
+
+    fn expected_bytes(self) -> u64 {
+        match self {
+            Self::Runtime => SHERPA_RUNTIME_BYTES,
+            Self::TtsKokoro => SHERPA_KOKORO_TTS_BYTES,
+            Self::SttSenseVoice => SHERPA_SENSEVOICE_STT_BYTES,
+        }
+    }
+
+    fn candidate_urls(self, mirror: Option<&str>) -> Vec<&'static str> {
+        let mode = mirror
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (cn_url, gh_url) = match self {
+            Self::Runtime => (SHERPA_RUNTIME_CN_MIRROR_URL, SHERPA_RUNTIME_GITHUB_URL),
+            Self::TtsKokoro => (SHERPA_KOKORO_TTS_CN_MIRROR_URL, SHERPA_KOKORO_TTS_GITHUB_URL),
+            Self::SttSenseVoice => (
+                SHERPA_SENSEVOICE_STT_CN_MIRROR_URL,
+                SHERPA_SENSEVOICE_STT_GITHUB_URL,
+            ),
+        };
+        if mode == "github" {
+            vec![gh_url]
+        } else {
+            vec![cn_url, gh_url]
+        }
+    }
+}
+
+fn resolve_sherpa_components(components: Option<&str>) -> Vec<SherpaPackComponent> {
+    match components
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "tts" => vec![SherpaPackComponent::Runtime, SherpaPackComponent::TtsKokoro],
+        "stt" => vec![
+            SherpaPackComponent::Runtime,
+            SherpaPackComponent::SttSenseVoice,
+        ],
+        "runtime" => vec![SherpaPackComponent::Runtime],
+        _ => vec![
+            SherpaPackComponent::Runtime,
+            SherpaPackComponent::TtsKokoro,
+            SherpaPackComponent::SttSenseVoice,
+        ],
+    }
 }
 
 fn is_symlink_path(path: &Path) -> bool {
@@ -364,8 +494,8 @@ fn build_voice_pack_download_client_from_plan(
         }
     });
     let mut builder = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
         .redirect(redirect_policy)
         .dns_resolver(Arc::new(PinnedVoicePackDnsResolver::system(
             exempt_proxy_hosts,
@@ -477,6 +607,107 @@ fn voice_packs_root(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("voice-packs")
 }
 
+fn sherpa_exe_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+fn sherpa_runtime_bin_dir(sherpa_dir: &Path) -> PathBuf {
+    sherpa_dir.join(SHERPA_RUNTIME_SUBDIR).join("bin")
+}
+
+fn sherpa_tts_exe_path(sherpa_dir: &Path) -> PathBuf {
+    sherpa_runtime_bin_dir(sherpa_dir).join(sherpa_exe_name("sherpa-onnx-offline-tts"))
+}
+
+fn sherpa_stt_exe_path(sherpa_dir: &Path) -> PathBuf {
+    sherpa_runtime_bin_dir(sherpa_dir).join(sherpa_exe_name("sherpa-onnx-offline"))
+}
+
+fn find_onnx_model_in_dir(dir: &Path) -> Option<PathBuf> {
+    for name in ["model.int8.onnx", "model.onnx"] {
+        let candidate = dir.join(name);
+        if !is_symlink_path(&candidate)
+            && std::fs::metadata(&candidate)
+                .map(|m| m.is_file() && m.len() >= 1024 * 1024)
+                .unwrap_or(false)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_sherpa_runtime_ready(sherpa_dir: &Path) -> bool {
+    let tts_exe = sherpa_tts_exe_path(sherpa_dir);
+    let stt_exe = sherpa_stt_exe_path(sherpa_dir);
+    !is_symlink_path(&tts_exe)
+        && tts_exe.is_file()
+        && !is_symlink_path(&stt_exe)
+        && stt_exe.is_file()
+}
+
+fn is_sherpa_tts_model_ready(sherpa_dir: &Path) -> bool {
+    let tts_dir = sherpa_dir.join(SHERPA_TTS_SUBDIR);
+    let voices = tts_dir.join("voices.bin");
+    let tokens = tts_dir.join("tokens.txt");
+    find_onnx_model_in_dir(&tts_dir).is_some()
+        && !is_symlink_path(&voices)
+        && std::fs::metadata(&voices)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+        && !is_symlink_path(&tokens)
+        && std::fs::metadata(&tokens)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+}
+
+fn is_sherpa_stt_model_ready(sherpa_dir: &Path) -> bool {
+    let stt_dir = sherpa_dir.join(SHERPA_STT_SUBDIR);
+    let tokens = stt_dir.join("tokens.txt");
+    find_onnx_model_in_dir(&stt_dir).is_some()
+        && !is_symlink_path(&tokens)
+        && std::fs::metadata(&tokens)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+}
+
+fn is_sherpa_component_ready(sherpa_dir: &Path, comp: SherpaPackComponent) -> bool {
+    match comp {
+        SherpaPackComponent::Runtime => is_sherpa_runtime_ready(sherpa_dir),
+        SherpaPackComponent::TtsKokoro => is_sherpa_tts_model_ready(sherpa_dir),
+        SherpaPackComponent::SttSenseVoice => is_sherpa_stt_model_ready(sherpa_dir),
+    }
+}
+
+fn dir_bytes_bounded(dir: &Path, max_depth: usize) -> u64 {
+    if max_depth == 0 || is_symlink_path(dir) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_symlink_path(&path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_bytes_bounded(&path, max_depth - 1));
+        }
+    }
+    total
+}
+
 pub fn inspect_voice_pack_status_in_dir(
     app_data_dir: &Path,
     exe: Option<&Path>,
@@ -499,11 +730,18 @@ pub fn inspect_voice_pack_status_in_dir(
     } else {
         std::fs::metadata(&vad_path).map(|m| m.len()).unwrap_or(0)
     };
-    let sherpa_tts_dir = root.join("sherpa-onnx");
-    let sherpa_tokens_bytes = std::fs::metadata(sherpa_tts_dir.join("tokens.txt"))
+    let sherpa_dir = root.join("sherpa-onnx");
+    let runtime_installed = is_sherpa_runtime_ready(&sherpa_dir);
+    let tts_installed = runtime_installed && is_sherpa_tts_model_ready(&sherpa_dir);
+    let stt_installed = runtime_installed && is_sherpa_stt_model_ready(&sherpa_dir);
+    let sherpa_managed_bytes = dir_bytes_bounded(&sherpa_dir.join(SHERPA_RUNTIME_SUBDIR), 6)
+        .saturating_add(dir_bytes_bounded(&sherpa_dir.join(SHERPA_TTS_SUBDIR), 6))
+        .saturating_add(dir_bytes_bounded(&sherpa_dir.join(SHERPA_STT_SUBDIR), 6));
+
+    let sherpa_tokens_bytes = std::fs::metadata(sherpa_dir.join("tokens.txt"))
         .map(|m| m.len())
         .unwrap_or(0);
-    let sherpa_tts_model_bytes = std::fs::metadata(sherpa_tts_dir.join("model.onnx"))
+    let sherpa_tts_model_bytes = std::fs::metadata(sherpa_dir.join("model.onnx"))
         .map(|m| m.len())
         .unwrap_or(0);
     let bin_bytes = sidecar_bin
@@ -513,7 +751,19 @@ pub fn inspect_voice_pack_status_in_dir(
         .unwrap_or(0);
 
     let (installed, engine_kind, total_bytes) = if sidecar_bin.is_some() {
-        (true, "ordis_voice_bin".to_string(), bin_bytes.saturating_add(vad_bytes))
+        (
+            true,
+            "ordis_voice_bin".to_string(),
+            bin_bytes
+                .saturating_add(vad_bytes)
+                .saturating_add(sherpa_managed_bytes),
+        )
+    } else if tts_installed || stt_installed {
+        (
+            true,
+            "sherpa_onnx".to_string(),
+            sherpa_managed_bytes.saturating_add(vad_bytes),
+        )
     } else if sherpa_tokens_bytes > 0 && sherpa_tts_model_bytes >= 1024 * 1024 {
         (
             true,
@@ -525,7 +775,7 @@ pub fn inspect_voice_pack_status_in_dir(
     } else if vad_bytes >= 64 * 1024 {
         (true, "silero_vad_onnx".to_string(), vad_bytes)
     } else {
-        (false, "sapi_cephalon_dsp".to_string(), 0)
+        (false, "sapi_cephalon_dsp".to_string(), sherpa_managed_bytes)
     };
 
     let downloading = VOICE_PACK_DOWNLOADING.load(Ordering::Acquire);
@@ -540,6 +790,14 @@ pub fn inspect_voice_pack_status_in_dir(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let stage_label = if downloading {
+        voice_pack_stage_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    } else {
+        None
+    };
 
     VoicePackStatus {
         installed,
@@ -549,6 +807,10 @@ pub fn inspect_voice_pack_status_in_dir(
         downloading,
         progress_pct,
         error,
+        runtime_installed,
+        tts_installed,
+        stt_installed,
+        stage_label,
     }
 }
 
@@ -990,9 +1252,446 @@ pub fn ordis_voice_pack_status(app: tauri::AppHandle) -> Result<VoicePackStatus,
     ))
 }
 
+struct TempPathGuard(PathBuf);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn read_pipe_bounded<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                if remaining > 0 {
+                    out.extend_from_slice(&buf[..n.min(remaining)]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn run_bounded_command(
+    mut cmd: Command,
+    timeout: Duration,
+    err_code: &str,
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| crate::i18n_error::with_detail(err_code, format!("spawn failed: {e}")))?;
+    #[cfg(windows)]
+    kill_on_close_job::assign(&child);
+
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || read_pipe_bounded(out, 4 * 1024 * 1024))
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || read_pipe_bounded(err, 512 * 1024))
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err(crate::i18n_error::with_detail(
+                        err_code,
+                        "process timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                return Err(crate::i18n_error::with_detail(err_code, e));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
+}
+
+fn validate_tar_entry_path(entry: &str) -> Result<(), String> {
+    let trimmed = entry.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() || trimmed.len() > 240 || trimmed.contains('\0') {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "invalid archive entry path",
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive contains absolute path",
+        ));
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive contains drive-prefixed path",
+        ));
+    }
+    for segment in trimmed.split(['/', '\\']) {
+        if segment == ".." {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "archive contains path traversal entry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_no_symlinks_recursive(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth == 0 {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive nesting exceeds depth limit",
+        ));
+    }
+    if is_symlink_path(dir) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive contains symlink",
+        ));
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+        let path = entry.path();
+        if is_symlink_path(&path) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "archive contains symlink",
+            ));
+        }
+        if path.is_dir() {
+            verify_no_symlinks_recursive(&path, depth - 1)?;
+        }
+    }
+    Ok(())
+}
+
+fn tar_executable() -> &'static str {
+    if cfg!(windows) {
+        "tar.exe"
+    } else {
+        "tar"
+    }
+}
+
+fn extract_tar_bz2_safely(archive_path: &Path, staging_dir: &Path) -> Result<(), String> {
+    let mut list_cmd = Command::new(tar_executable());
+    list_cmd.arg("-tjf").arg(archive_path);
+    let (list_code, list_stdout, list_stderr) = run_bounded_command(
+        list_cmd,
+        SHERPA_TAR_TIMEOUT,
+        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+    )?;
+    if list_code != 0 {
+        let detail = String::from_utf8_lossy(&list_stderr).trim().to_string();
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            if detail.is_empty() {
+                format!("tar list exited with status {list_code}")
+            } else {
+                detail
+            },
+        ));
+    }
+    let list_text = String::from_utf8_lossy(&list_stdout);
+    let mut entry_count: usize = 0;
+    for line in list_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        entry_count += 1;
+        if entry_count > 10_000 {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "archive entry count exceeds safety limit",
+            ));
+        }
+        validate_tar_entry_path(trimmed)?;
+    }
+    if entry_count == 0 {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive is empty",
+        ));
+    }
+
+    std::fs::create_dir_all(staging_dir)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    let mut extract_cmd = Command::new(tar_executable());
+    extract_cmd
+        .arg("-xjf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(staging_dir)
+        .arg("--no-same-owner");
+    let (ext_code, _ext_stdout, ext_stderr) = run_bounded_command(
+        extract_cmd,
+        SHERPA_TAR_TIMEOUT,
+        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+    )?;
+    if ext_code != 0 {
+        let detail = String::from_utf8_lossy(&ext_stderr).trim().to_string();
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            if detail.is_empty() {
+                format!("tar extract exited with status {ext_code}")
+            } else {
+                detail
+            },
+        ));
+    }
+    verify_no_symlinks_recursive(staging_dir, 12)?;
+    Ok(())
+}
+
+fn unwrap_single_root_dir(staging_dir: &Path) -> PathBuf {
+    let Ok(entries) = std::fs::read_dir(staging_dir) else {
+        return staging_dir.to_path_buf();
+    };
+    let items: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    if items.len() == 1 && items[0].is_dir() && !is_symlink_path(&items[0]) {
+        return items[0].clone();
+    }
+    staging_dir.to_path_buf()
+}
+
+fn sync_runtime_dlls_to_bin(runtime_root: &Path) {
+    let lib_dir = runtime_root.join("lib");
+    let bin_dir = runtime_root.join("bin");
+    if !lib_dir.is_dir() || !bin_dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&lib_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_symlink_path(&path) || !path.is_file() {
+            continue;
+        }
+        let is_shared_lib = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("dll")
+                    || ext.eq_ignore_ascii_case("so")
+                    || ext.eq_ignore_ascii_case("dylib")
+            });
+        if !is_shared_lib {
+            continue;
+        }
+        if let Some(name) = path.file_name() {
+            let dest = bin_dir.join(name);
+            if !dest.exists() {
+                let _ = std::fs::copy(&path, &dest);
+            }
+        }
+    }
+}
+
+fn swap_extracted_dir(src_dir: &Path, target_dir: &Path) -> Result<(), String> {
+    let mut bak_os = target_dir.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let bak_dir = PathBuf::from(bak_os);
+
+    if is_symlink_path(src_dir) || is_symlink_path(target_dir) || is_symlink_path(&bak_dir) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "voice pack path must not be a symlink",
+        ));
+    }
+    if bak_dir.exists() {
+        let _ = std::fs::remove_dir_all(&bak_dir);
+    }
+    let had_existing = target_dir.exists();
+    if had_existing {
+        std::fs::rename(target_dir, &bak_dir)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    }
+    if let Err(e) = std::fs::rename(src_dir, target_dir) {
+        if had_existing {
+            let _ = std::fs::rename(&bak_dir, target_dir);
+        }
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            e,
+        ));
+    }
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&bak_dir);
+    }
+    Ok(())
+}
+
+fn download_verified_file_to_part(
+    client: &reqwest::blocking::Client,
+    url_str: &str,
+    expected_sha256: &str,
+    part_path: &Path,
+    max_bytes: u64,
+    min_bytes: u64,
+    progress_base: u64,
+    progress_total: u64,
+) -> Result<(u64, String), String> {
+    let parsed_url = reqwest::Url::parse(url_str)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    if !is_allowed_voice_pack_url(&parsed_url) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "download URL host is not allowlisted",
+        ));
+    }
+    if is_symlink_path(part_path) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "voice pack target must not be a symlink",
+        ));
+    }
+
+    let mut resp = client
+        .get(parsed_url)
+        .send()
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    if !resp.status().is_success() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            format!("HTTP {}", resp.status().as_u16()),
+        ));
+    }
+    if resp.content_length().is_some_and(|cl| cl > max_bytes) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "voice pack exceeds size limit",
+        ));
+    }
+
+    let mut out_file = std::fs::File::create(part_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    let mut written: u64 = 0;
+    let mut chunk = [0u8; 64 * 1024];
+    let mut hasher = Sha256::new();
+    let denom = progress_total.max(65_536);
+
+    loop {
+        let n = match resp.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out_file);
+                let _ = std::fs::remove_file(part_path);
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    e,
+                ));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        if written > max_bytes {
+            drop(out_file);
+            let _ = std::fs::remove_file(part_path);
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "voice pack exceeds size limit",
+            ));
+        }
+        if let Err(e) = std::io::Write::write_all(&mut out_file, &chunk[..n]) {
+            drop(out_file);
+            let _ = std::fs::remove_file(part_path);
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                e,
+            ));
+        }
+        hasher.update(&chunk[..n]);
+        let done_bytes = progress_base.saturating_add(written);
+        let pct = ((done_bytes.saturating_mul(92)) / denom).clamp(2, 92) as u8;
+        VOICE_PACK_PROGRESS.store(pct, Ordering::Release);
+    }
+
+    if let Err(e) = out_file.sync_all() {
+        drop(out_file);
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            e,
+        ));
+    }
+    drop(out_file);
+
+    if written < min_bytes {
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "downloaded voice pack is truncated",
+        ));
+    }
+
+    let actual_sha256 = format!("{:x}", hasher.finalize());
+    if let Err(err) = verify_voice_pack_sha256(&actual_sha256, expected_sha256) {
+        let _ = std::fs::remove_file(part_path);
+        return Err(err);
+    }
+
+    Ok((written, actual_sha256))
+}
+
 #[tauri::command]
 pub async fn ordis_voice_pack_download(
     mirror: Option<String>,
+    components: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<VoicePackStatus, String> {
     let dir = app
@@ -1013,32 +1712,27 @@ pub async fn ordis_voice_pack_download(
         ));
     }
 
-    VOICE_PACK_PROGRESS.store(5, Ordering::Release);
+    VOICE_PACK_PROGRESS.store(2, Ordering::Release);
     set_voice_pack_error(None);
+    set_voice_pack_stage(Some("preparing"));
 
-    let source = resolve_voice_pack_source(mirror.as_deref());
+    let legacy_vad_only = components
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|c| c.eq_ignore_ascii_case("vad"));
 
     let join_res = tauri::async_runtime::spawn_blocking(move || {
         struct BusyReset;
         impl Drop for BusyReset {
             fn drop(&mut self) {
                 VOICE_PACK_DOWNLOADING.store(false, Ordering::Release);
+                set_voice_pack_stage(None);
             }
         }
         let _reset = BusyReset;
 
         let run_result = (|| -> Result<(), String> {
-            let parsed_url = reqwest::Url::parse(source.url).map_err(|e| {
-                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
-            })?;
-            if !is_allowed_voice_pack_url(&parsed_url) {
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    "download URL host is not allowlisted",
-                ));
-            }
             let client = build_voice_pack_download_client()?;
-
             let pack_root = voice_packs_root(&dir);
             let sherpa_dir = pack_root.join("sherpa-onnx");
             if is_symlink_path(&pack_root) || is_symlink_path(&sherpa_dir) {
@@ -1051,109 +1745,134 @@ pub async fn ordis_voice_pack_download(
                 crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
             })?;
 
-            let part_path = sherpa_dir.join("silero_vad.onnx.part");
-            let final_path = pack_root.join(SHERPA_VAD_MODEL_REL_PATH);
-            if is_symlink_path(&part_path) || is_symlink_path(&final_path) {
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    "voice pack target must not be a symlink",
-                ));
+            if legacy_vad_only {
+                let source = resolve_voice_pack_source(mirror.as_deref());
+                let part_path = sherpa_dir.join("silero_vad.onnx.part");
+                let final_path = pack_root.join(SHERPA_VAD_MODEL_REL_PATH);
+                set_voice_pack_stage(Some("vad"));
+                let (written, actual_sha256) = download_verified_file_to_part(
+                    &client,
+                    source.url,
+                    source.sha256,
+                    &part_path,
+                    32 * 1024 * 1024,
+                    64 * 1024,
+                    0,
+                    2_200_000,
+                )?;
+                finalize_voice_pack_file(&part_path, &final_path)?;
+                let manifest_json = serde_json::json!({
+                    "packVersion": 1,
+                    "engine": "silero_vad_onnx",
+                    "vadModel": "silero_vad.onnx",
+                    "sha256": actual_sha256,
+                    "stagedOnly": true,
+                    "bytes": written,
+                    "installedAtMs": chrono::Utc::now().timestamp_millis(),
+                });
+                let _ = std::fs::write(
+                    pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
+                    serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
+                );
+                return Ok(());
             }
 
-            let mut resp = client.get(parsed_url).send().map_err(|e| {
-                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
-            })?;
-            if !resp.status().is_success() {
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    format!("HTTP {}", resp.status().as_u16()),
-                ));
+            let requested = resolve_sherpa_components(components.as_deref());
+            let missing: Vec<SherpaPackComponent> = requested
+                .into_iter()
+                .filter(|c| !is_sherpa_component_ready(&sherpa_dir, *c))
+                .collect();
+
+            if missing.is_empty() {
+                VOICE_PACK_PROGRESS.store(100, Ordering::Release);
+                return Ok(());
             }
 
-            let total_expected = resp.content_length().unwrap_or(2_200_000).max(65_536);
-            let max_bytes: u64 = 32 * 1024 * 1024;
-            if resp.content_length().is_some_and(|cl| cl > max_bytes) {
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    "voice pack exceeds 32 MiB size limit",
-                ));
-            }
+            let total_expected: u64 = missing
+                .iter()
+                .map(|c| c.expected_bytes())
+                .fold(0u64, u64::saturating_add);
+            let mut completed_bytes: u64 = 0;
 
-            let mut out_file = std::fs::File::create(&part_path).map_err(|e| {
-                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
-            })?;
-            let mut written: u64 = 0;
-            let mut chunk = [0u8; 32 * 1024];
-            let mut hasher = Sha256::new();
-            loop {
-                let n = match resp.read(&mut chunk) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        drop(out_file);
-                        let _ = std::fs::remove_file(&part_path);
-                        return Err(crate::i18n_error::with_detail(
-                            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                            e,
-                        ));
+            for comp in missing {
+                set_voice_pack_stage(Some(comp.stage_name()));
+                let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+                let archive_path = sherpa_dir.join(format!(
+                    "_download_{}_{}.tar.bz2",
+                    comp.stage_name(),
+                    stamp
+                ));
+                let _archive_guard = TempPathGuard(archive_path.clone());
+
+                let urls = comp.candidate_urls(mirror.as_deref());
+                let mut last_err = String::new();
+                let mut downloaded_ok = false;
+                for url in urls {
+                    match download_verified_file_to_part(
+                        &client,
+                        url,
+                        comp.sha256(),
+                        &archive_path,
+                        MAX_SHERPA_ARCHIVE_BYTES,
+                        1024 * 1024,
+                        completed_bytes,
+                        total_expected,
+                    ) {
+                        Ok((written, _sha)) => {
+                            completed_bytes = completed_bytes.saturating_add(written);
+                            downloaded_ok = true;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = e;
+                            let _ = std::fs::remove_file(&archive_path);
+                        }
                     }
-                };
-                if n == 0 {
-                    break;
                 }
-                written = written.saturating_add(n as u64);
-                if written > max_bytes {
-                    drop(out_file);
-                    let _ = std::fs::remove_file(&part_path);
+                if !downloaded_ok {
+                    return Err(if last_err.is_empty() {
+                        crate::i18n_error::with_detail(
+                            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                            "all download mirrors failed",
+                        )
+                    } else {
+                        last_err
+                    });
+                }
+
+                set_voice_pack_stage(Some("extracting"));
+                let staging_dir = sherpa_dir.join(format!(
+                    "_staging_{}_{}",
+                    comp.stage_name(),
+                    stamp
+                ));
+                let _staging_guard = TempPathGuard(staging_dir.clone());
+                extract_tar_bz2_safely(&archive_path, &staging_dir)?;
+
+                let payload_root = unwrap_single_root_dir(&staging_dir);
+                if comp == SherpaPackComponent::Runtime {
+                    sync_runtime_dlls_to_bin(&payload_root);
+                }
+                let target_dir = sherpa_dir.join(comp.subdir_name());
+                swap_extracted_dir(&payload_root, &target_dir)?;
+
+                if !is_sherpa_component_ready(&sherpa_dir, comp) {
                     return Err(crate::i18n_error::with_detail(
                         "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                        "voice pack exceeds 32 MiB size limit",
+                        format!("extracted {} component failed readiness check", comp.stage_name()),
                     ));
                 }
-                if let Err(e) = std::io::Write::write_all(&mut out_file, &chunk[..n]) {
-                    drop(out_file);
-                    let _ = std::fs::remove_file(&part_path);
-                    return Err(crate::i18n_error::with_detail(
-                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                        e,
-                    ));
-                }
-                hasher.update(&chunk[..n]);
-                let pct = ((written.saturating_mul(95)) / total_expected).clamp(5, 95) as u8;
-                VOICE_PACK_PROGRESS.store(pct, Ordering::Release);
             }
-            if let Err(e) = out_file.sync_all() {
-                drop(out_file);
-                let _ = std::fs::remove_file(&part_path);
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    e,
-                ));
-            }
-            drop(out_file);
-
-            if written < 64 * 1024 {
-                let _ = std::fs::remove_file(&part_path);
-                return Err(crate::i18n_error::with_detail(
-                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    "downloaded voice pack is truncated",
-                ));
-            }
-
-            let actual_sha256 = format!("{:x}", hasher.finalize());
-            if let Err(err) = verify_voice_pack_sha256(&actual_sha256, source.sha256) {
-                let _ = std::fs::remove_file(&part_path);
-                return Err(err);
-            }
-
-            finalize_voice_pack_file(&part_path, &final_path)?;
 
             let manifest_json = serde_json::json!({
-                "packVersion": 1,
-                "engine": "silero_vad_onnx",
-                "vadModel": "silero_vad.onnx",
-                "sha256": actual_sha256,
-                "stagedOnly": true,
-                "bytes": written,
+                "packVersion": 2,
+                "engine": "sherpa_onnx",
+                "runtimeVersion": "v2.0.3",
+                "ttsModel": "kokoro-int8-multi-lang-v1_1",
+                "sttModel": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+                "runtimeInstalled": is_sherpa_runtime_ready(&sherpa_dir),
+                "ttsInstalled": is_sherpa_tts_model_ready(&sherpa_dir),
+                "sttInstalled": is_sherpa_stt_model_ready(&sherpa_dir),
                 "installedAtMs": chrono::Utc::now().timestamp_millis(),
             });
             let _ = std::fs::write(
@@ -1184,6 +1903,7 @@ pub async fn ordis_voice_pack_download(
         Err(e) => {
             VOICE_PACK_DOWNLOADING.store(false, Ordering::Release);
             VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+            set_voice_pack_stage(None);
             let msg = crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e);
             set_voice_pack_error(Some(msg.clone()));
             Err(msg)
@@ -1673,6 +2393,295 @@ pub async fn ordis_sapi_tts_synthesize(
     .map_err(|_| crate::i18n_error::code("ORDIS_SAPI_TASK_FAILED"))?
 }
 
+fn resolve_kokoro_speaker_id(voice: Option<&str>, text: &str, lang: Option<&str>) -> u32 {
+    if let Some(raw) = voice.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(sid) = raw.parse::<u32>() {
+            return sid.min(102);
+        }
+    }
+    let prefer_zh = contains_cjk(text)
+        || lang
+            .map(str::trim)
+            .is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"));
+    if prefer_zh { 58 } else { 0 }
+}
+
+fn map_rate_to_kokoro_length_scale(rate: f32) -> f32 {
+    if !rate.is_finite() {
+        return 1.0;
+    }
+    let clamped = rate.clamp(0.6, 1.6);
+    (1.0 / clamped).clamp(0.6, 1.7)
+}
+
+fn strip_sensevoice_special_tokens(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<|") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("|>") {
+            rest = &after[end + 2..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_sherpa_sensevoice_output(stdout: &str, stderr: &str) -> String {
+    let mut transcripts: Vec<String> = Vec::new();
+    for stream in [stdout, stderr] {
+        for line in stream.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(json_start) = trimmed.find('{') {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&trimmed[json_start..]) {
+                    if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
+                        let cleaned = strip_sensevoice_special_tokens(text);
+                        if !cleaned.is_empty() {
+                            transcripts.push(cleaned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !transcripts.is_empty() {
+        return transcripts.join(" ").trim().to_string();
+    }
+    String::new()
+}
+
+fn map_lang_to_sensevoice(lang: Option<&str>) -> &'static str {
+    match lang
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "zh" | "zh-cn" | "zh-hans" => "zh",
+        "en" | "en-us" | "en-gb" => "en",
+        "ja" | "ja-jp" => "ja",
+        "ko" | "ko-kr" => "ko",
+        "yue" | "zh-hk" => "yue",
+        _ => "auto",
+    }
+}
+
+#[tauri::command]
+pub async fn ordis_sherpa_tts_synthesize(
+    text: String,
+    voice: Option<String>,
+    rate: Option<f32>,
+    lang: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let cleaned = sanitize_sapi_text(&text)?;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let sid = resolve_kokoro_speaker_id(voice.as_deref(), &cleaned, lang.as_deref());
+    let length_scale = map_rate_to_kokoro_length_scale(rate.unwrap_or(1.0));
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("ordis_sherpa_tts_synthesize");
+        let sherpa_dir = voice_packs_root(&dir).join("sherpa-onnx");
+        if !is_sherpa_runtime_ready(&sherpa_dir) || !is_sherpa_tts_model_ready(&sherpa_dir) {
+            return Err(crate::i18n_error::code("ORDIS_SHERPA_TTS_NOT_INSTALLED"));
+        }
+
+        let bin_dir = sherpa_runtime_bin_dir(&sherpa_dir);
+        let tts_exe = sherpa_tts_exe_path(&sherpa_dir);
+        let tts_dir = sherpa_dir.join(SHERPA_TTS_SUBDIR);
+        let model_path = find_onnx_model_in_dir(&tts_dir)
+            .ok_or_else(|| crate::i18n_error::code("ORDIS_SHERPA_TTS_NOT_INSTALLED"))?;
+        let voices_path = tts_dir.join("voices.bin");
+        let tokens_path = tts_dir.join("tokens.txt");
+        let data_dir = tts_dir.join("espeak-ng-data");
+        let dict_dir = tts_dir.join("dict");
+
+        let mut lexicons: Vec<String> = Vec::new();
+        for lex in ["lexicon-us-en.txt", "lexicon-zh.txt"] {
+            let p = tts_dir.join(lex);
+            if p.is_file() && !is_symlink_path(&p) {
+                lexicons.push(p.to_string_lossy().into_owned());
+            }
+        }
+
+        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let out_wav = std::env::temp_dir().join(format!(
+            "tennoledger-sherpa-tts-{}-{}.wav",
+            std::process::id(),
+            seq
+        ));
+        let _wav_guard = TempPathGuard(out_wav.clone());
+
+        let mut cmd = Command::new(&tts_exe);
+        cmd.current_dir(&bin_dir)
+            .arg(format!("--kokoro-model={}", model_path.to_string_lossy()))
+            .arg(format!("--kokoro-voices={}", voices_path.to_string_lossy()))
+            .arg(format!("--kokoro-tokens={}", tokens_path.to_string_lossy()))
+            .arg(format!("--sid={sid}"))
+            .arg(format!("--kokoro-length-scale={length_scale:.3}"))
+            .arg("--num-threads=2")
+            .arg(format!("--output-filename={}", out_wav.to_string_lossy()));
+
+        if data_dir.is_dir() && !is_symlink_path(&data_dir) {
+            cmd.arg(format!("--kokoro-data-dir={}", data_dir.to_string_lossy()));
+        }
+        if dict_dir.is_dir() && !is_symlink_path(&dict_dir) {
+            cmd.arg(format!("--kokoro-dict-dir={}", dict_dir.to_string_lossy()));
+        }
+        if !lexicons.is_empty() {
+            cmd.arg(format!("--kokoro-lexicon={}", lexicons.join(",")));
+        }
+
+        let cli_text = if cleaned.starts_with('-') {
+            format!(" {cleaned}")
+        } else {
+            cleaned
+        };
+        cmd.arg(cli_text);
+
+        let (code, _stdout, stderr) = run_bounded_command(
+            cmd,
+            SHERPA_PROCESS_TIMEOUT,
+            "ORDIS_SHERPA_TTS_FAILED",
+        )?;
+        if code != 0 {
+            let detail: String = String::from_utf8_lossy(&stderr)
+                .trim()
+                .chars()
+                .take(240)
+                .collect();
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_SHERPA_TTS_FAILED",
+                if detail.is_empty() {
+                    format!("exited with status {code}")
+                } else {
+                    detail
+                },
+            ));
+        }
+
+        let wav = std::fs::read(&out_wav)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_SHERPA_TTS_FAILED", e))?;
+        let Some(sample_rate) = parse_wav_sample_rate(&wav).filter(|_| wav.len() >= 44) else {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_SHERPA_TTS_FAILED",
+                "generated wav output is invalid",
+            ));
+        };
+        let audio_base64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+        Ok(serde_json::json!({
+            "ok": true,
+            "mime": "audio/wav",
+            "audioBase64": audio_base64,
+            "sampleRate": sample_rate,
+            "provider": "sherpa_onnx_offline",
+        }))
+    })
+    .await
+    .map_err(|_| crate::i18n_error::with_detail("ORDIS_SHERPA_TTS_FAILED", "task aborted"))?
+}
+
+#[tauri::command]
+pub async fn ordis_sherpa_stt_transcribe(
+    audio_wav_base64: String,
+    lang: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let trimmed_b64 = audio_wav_base64.trim();
+    if trimmed_b64.is_empty() || trimmed_b64.len() > MAX_SHERPA_WAV_BASE64_BYTES {
+        return Err(crate::i18n_error::code("ORDIS_SHERPA_AUDIO_INVALID"));
+    }
+    let wav_bytes = base64::engine::general_purpose::STANDARD
+        .decode(trimmed_b64)
+        .map_err(|_| crate::i18n_error::code("ORDIS_SHERPA_AUDIO_INVALID"))?;
+    if wav_bytes.len() < 44 || parse_wav_sample_rate(&wav_bytes).is_none() {
+        return Err(crate::i18n_error::code("ORDIS_SHERPA_AUDIO_INVALID"));
+    }
+
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let sv_lang = map_lang_to_sensevoice(lang.as_deref());
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("ordis_sherpa_stt_transcribe");
+        let sherpa_dir = voice_packs_root(&dir).join("sherpa-onnx");
+        if !is_sherpa_runtime_ready(&sherpa_dir) || !is_sherpa_stt_model_ready(&sherpa_dir) {
+            return Err(crate::i18n_error::code("ORDIS_SHERPA_STT_NOT_INSTALLED"));
+        }
+
+        let bin_dir = sherpa_runtime_bin_dir(&sherpa_dir);
+        let stt_exe = sherpa_stt_exe_path(&sherpa_dir);
+        let stt_dir = sherpa_dir.join(SHERPA_STT_SUBDIR);
+        let model_path = find_onnx_model_in_dir(&stt_dir)
+            .ok_or_else(|| crate::i18n_error::code("ORDIS_SHERPA_STT_NOT_INSTALLED"))?;
+        let tokens_path = stt_dir.join("tokens.txt");
+
+        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let in_wav = std::env::temp_dir().join(format!(
+            "tennoledger-sherpa-stt-{}-{}.wav",
+            std::process::id(),
+            seq
+        ));
+        let _wav_guard = TempPathGuard(in_wav.clone());
+        std::fs::write(&in_wav, &wav_bytes)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_SHERPA_STT_FAILED", e))?;
+
+        let mut cmd = Command::new(&stt_exe);
+        cmd.current_dir(&bin_dir)
+            .arg(format!("--tokens={}", tokens_path.to_string_lossy()))
+            .arg(format!(
+                "--sense-voice-model={}",
+                model_path.to_string_lossy()
+            ))
+            .arg("--sense-voice-use-itn=1")
+            .arg(format!("--sense-voice-language={sv_lang}"))
+            .arg("--num-threads=2")
+            .arg("--debug=0")
+            .arg(&in_wav);
+
+        let (code, stdout, stderr) = run_bounded_command(
+            cmd,
+            SHERPA_PROCESS_TIMEOUT,
+            "ORDIS_SHERPA_STT_FAILED",
+        )?;
+        let stdout_str = String::from_utf8_lossy(&stdout);
+        let stderr_str = String::from_utf8_lossy(&stderr);
+        if code != 0 {
+            let detail: String = stderr_str.trim().chars().take(240).collect();
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_SHERPA_STT_FAILED",
+                if detail.is_empty() {
+                    format!("exited with status {code}")
+                } else {
+                    detail
+                },
+            ));
+        }
+
+        let transcript = parse_sherpa_sensevoice_output(&stdout_str, &stderr_str);
+        Ok(serde_json::json!({
+            "ok": true,
+            "text": transcript,
+            "provider": "sherpa_onnx_offline",
+        }))
+    })
+    .await
+    .map_err(|_| crate::i18n_error::with_detail("ORDIS_SHERPA_STT_FAILED", "task aborted"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1990,5 +2999,133 @@ mod tests {
         };
         assert!(build_voice_pack_download_client_from_plan(&proxy_plan).is_ok());
         assert!(health_client().is_ok());
+    }
+
+    #[test]
+    fn sherpa_pack_manifest_mirror_resolution_and_allowlist() {
+        for comp in [
+            SherpaPackComponent::Runtime,
+            SherpaPackComponent::TtsKokoro,
+            SherpaPackComponent::SttSenseVoice,
+        ] {
+            let cn_urls = comp.candidate_urls(Some("cn_mirror"));
+            assert_eq!(cn_urls.len(), 2);
+            assert!(cn_urls[0].starts_with("https://gh-proxy.com/"));
+            assert!(cn_urls[1].starts_with("https://github.com/"));
+            for u in &cn_urls {
+                let parsed = reqwest::Url::parse(u).unwrap();
+                assert!(is_allowed_voice_pack_url(&parsed), "not allowlisted: {u}");
+            }
+
+            let gh_urls = comp.candidate_urls(Some("github"));
+            assert_eq!(gh_urls.len(), 1);
+            assert!(gh_urls[0].starts_with("https://github.com/"));
+            assert_eq!(comp.sha256().len(), 64);
+        }
+
+        assert_eq!(
+            resolve_sherpa_components(Some("tts")),
+            vec![SherpaPackComponent::Runtime, SherpaPackComponent::TtsKokoro]
+        );
+        assert_eq!(
+            resolve_sherpa_components(Some("stt")),
+            vec![
+                SherpaPackComponent::Runtime,
+                SherpaPackComponent::SttSenseVoice
+            ]
+        );
+        assert_eq!(
+            resolve_sherpa_components(None),
+            vec![
+                SherpaPackComponent::Runtime,
+                SherpaPackComponent::TtsKokoro,
+                SherpaPackComponent::SttSenseVoice
+            ]
+        );
+    }
+
+    #[test]
+    fn tar_entry_path_validation_blocks_traversal_and_absolute_paths() {
+        assert!(validate_tar_entry_path("kokoro-int8-multi-lang-v1_1/model.int8.onnx").is_ok());
+        assert!(validate_tar_entry_path("runtime/bin/sherpa-onnx-offline-tts.exe").is_ok());
+        for bad in [
+            "",
+            "../escape.dll",
+            "a/../../escape.dll",
+            "/etc/passwd",
+            "\\Windows\\System32\\cmd.exe",
+            "C:\\Windows\\evil.dll",
+            "a/b\0c",
+        ] {
+            assert!(validate_tar_entry_path(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn sherpa_sensevoice_output_parser_extracts_text_and_strips_special_tokens() {
+        let stderr = r#"
+Creating recognizer ...
+Started
+Done!
+test.wav
+{"lang": "<|zh|>", "emotion": "<|NEUTRAL|>", "event": "<|Speech|>", "text": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>帮我查一下 Wisp Prime 价格", "timestamps": [0.1, 0.2]}
+----
+"#;
+        assert_eq!(
+            parse_sherpa_sensevoice_output("", stderr),
+            "帮我查一下 Wisp Prime 价格"
+        );
+        assert_eq!(
+            strip_sensevoice_special_tokens("<|en|><|HAPPY|>Check Void Fissures"),
+            "Check Void Fissures"
+        );
+        assert_eq!(map_lang_to_sensevoice(Some("zh-CN")), "zh");
+        assert_eq!(map_lang_to_sensevoice(Some("en-US")), "en");
+        assert_eq!(map_lang_to_sensevoice(Some("auto")), "auto");
+        assert_eq!(map_lang_to_sensevoice(None), "auto");
+    }
+
+    #[test]
+    fn kokoro_speaker_and_rate_mapping_selects_chinese_and_english_voices() {
+        assert_eq!(resolve_kokoro_speaker_id(None, "指挥官，你好", None), 58);
+        assert_eq!(resolve_kokoro_speaker_id(None, "Hello Operator", Some("en")), 0);
+        assert_eq!(resolve_kokoro_speaker_id(Some("3"), "指挥官", None), 3);
+        assert_eq!(resolve_kokoro_speaker_id(Some("999"), "Hello", None), 102);
+        assert!((map_rate_to_kokoro_length_scale(1.0) - 1.0).abs() < 1e-4);
+        assert!(map_rate_to_kokoro_length_scale(1.5) < 0.75);
+        assert!(map_rate_to_kokoro_length_scale(f32::NAN) == 1.0);
+    }
+
+    #[test]
+    fn inspect_voice_pack_status_detects_sherpa_runtime_tts_and_stt_components() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tl-sherpa-status-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _guard = TempPathGuard(temp_dir.clone());
+        let sherpa_dir = voice_packs_root(&temp_dir).join("sherpa-onnx");
+        let bin_dir = sherpa_runtime_bin_dir(&sherpa_dir);
+        let tts_dir = sherpa_dir.join(SHERPA_TTS_SUBDIR);
+        let stt_dir = sherpa_dir.join(SHERPA_STT_SUBDIR);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&tts_dir).unwrap();
+        std::fs::create_dir_all(&stt_dir).unwrap();
+
+        std::fs::write(sherpa_tts_exe_path(&sherpa_dir), b"exe").unwrap();
+        std::fs::write(sherpa_stt_exe_path(&sherpa_dir), b"exe").unwrap();
+        std::fs::write(tts_dir.join("model.int8.onnx"), vec![1u8; 1024 * 1024 + 16]).unwrap();
+        std::fs::write(tts_dir.join("voices.bin"), b"voices").unwrap();
+        std::fs::write(tts_dir.join("tokens.txt"), b"a 0\n").unwrap();
+        std::fs::write(stt_dir.join("model.int8.onnx"), vec![2u8; 1024 * 1024 + 16]).unwrap();
+        std::fs::write(stt_dir.join("tokens.txt"), b"b 1\n").unwrap();
+
+        let status = inspect_voice_pack_status_in_dir(&temp_dir, None, None);
+        assert!(status.installed);
+        assert_eq!(status.engine_kind, "sherpa_onnx");
+        assert!(status.runtime_installed);
+        assert!(status.tts_installed);
+        assert!(status.stt_installed);
+        assert!(status.total_bytes >= 2 * 1024 * 1024);
     }
 }

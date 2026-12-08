@@ -77,6 +77,7 @@ export default defineConfig(({ command }) => ({
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (norm.includes('node_modules/echarts') || norm.includes('node_modules/zrender')) return 'charts';
+          if (norm.includes('node_modules/three/')) return 'three';
           if (norm.includes('node_modules/react/') || norm.includes('node_modules/react-dom/') || norm.includes('node_modules/scheduler/')) return 'react';
           if (norm.includes('node_modules/i18next') || norm.includes('node_modules/react-i18next')) return 'i18n';
           if (norm.includes('node_modules/framer-motion') || norm.includes('node_modules/motion') || norm.includes('node_modules/@number-flow/') || norm.includes('node_modules/number-flow/')) return 'motion';

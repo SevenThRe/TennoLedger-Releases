@@ -1,4 +1,7 @@
+import NumberFlow from '@number-flow/react';
+import {useMotion} from './MotionProvider';
 import {startMarketPrices,useMarketPrices} from './useMarketPrices';
+import {parseTradeWhisperDetected,resolveTradeWhisperItem} from './tradeWhisperOverlayModel';
 import {rewardPrices} from './rewardPrices';
 import {missionZh} from './worldModel';
 import RelicRecommendationsOverlay from './RelicRecommendationsOverlay';
@@ -20,10 +23,12 @@ export default function GameOverlay(){useEffect(startMarketPrices,[]);const {i18
  useEffect(()=>{if(!native)return;let last=0;const touch=()=>{if(Date.now()-last<5000)return;last=Date.now();void invoke('overlay_touch').catch(()=>{});};window.addEventListener('pointerdown',touch);window.addEventListener('keydown',touch);return()=>{window.removeEventListener('pointerdown',touch);window.removeEventListener('keydown',touch);};},[]);
  const lastCloseRef=useRef(0);
  const close=()=>{if(!native)return;const now=Date.now();if(now-lastCloseRef.current<250)return;lastCloseRef.current=now;void invoke('overlay_close').catch(e=>{setError(String(e));void getCurrentWindow().hide().catch(()=>{});});};useEscapeHandler(true,close);
- if(!kind)return <p>{L('覆盖层类型无效','Invalid overlay')}</p>;const titles:Record<OverlayKind,[string,string]>={'relic-rewards':['遗物奖励','Relic rewards'],'relic-recommendations':['遗物推荐','Relic recommendations'],'trade-finished':['交易完成','Trade completed'],'riven-chat':['聊天紫卡','Chat Riven'],'riven-reroll':['洗练对比','Reroll comparison'],'game-notification':['游戏通知','In-game notification']};
+ if(!kind)return <p>{L('覆盖层类型无效','Invalid overlay')}</p>;const titles:Record<OverlayKind,[string,string]>={'relic-rewards':['遗物奖励','Relic rewards'],'relic-recommendations':['遗物推荐','Relic recommendations'],'trade-finished':['交易完成','Trade completed'],'trade-whisper':['WM 交易来客','WFM Trade Whisper'],'riven-chat':['聊天紫卡','Chat Riven'],'riven-reroll':['洗练对比','Reroll comparison'],'game-notification':['游戏通知','In-game notification']};
  if(kind==='game-notification'&&noticeExpired)return null;
  if(kind==='game-notification')return <section className="gameOverlay compactGameNotice"><ThemeRuntime overlay/><div className="noticeContentWindow"><div className="noticeContentHolder"><div className="noticeSource"><img src="/tenno-ledger.svg" alt=""/><span>{data?.payload?.title||L('游戏通知','Game notification')}</span></div><p>{error||(data?.payload?.body?String(data.payload.body).split(' · ').map(part=>en?part:missionZh[part]??part).join(' · '):L('读取中…','Loading…'))}</p></div></div></section>;
- return <section className={'gameOverlay '+kind}><ThemeRuntime overlay/><header><div className="overlayDragHandle" data-tauri-drag-region><img src="/tenno-ledger.svg" alt="" data-tauri-drag-region/><h1 data-tauri-drag-region>{L(...titles[kind])}</h1>{data?.preview&&<small data-tauri-drag-region>{L('布局预览 · 非真实数据','Layout preview · Sample data')}</small>}</div><button type="button" className="overlayCloseBtn" aria-label={L('关闭覆盖层','Close overlay')} onPointerDown={e=>{e.stopPropagation();if(e.button===0)close();}} onClick={close}>×</button></header>{error&&<p role="alert">{error}</p>}{!data?<p>{L('读取中…','Loading…')}</p>:kind==='relic-rewards'?<Rewards data={data} en={en} onClose={close}/>:kind==='relic-recommendations'?<RelicRecommendationsOverlay data={data} en={en}/>:kind==='trade-finished'?<Trade data={data} en={en}/>:<Riven data={data} en={en}/>}</section>;
+ if(kind==='trade-whisper')return <section className={'gameOverlay '+kind}><ThemeRuntime overlay/>{error&&<p role="alert">{error}</p>}{!data?<p>{L('读取中…','Loading…')}</p>:<TradeWhisper data={data} en={en} onClose={close}/>}</section>;
+ if(kind==='trade-finished')return <section className={'gameOverlay '+kind}><ThemeRuntime overlay/>{error&&<p role="alert">{error}</p>}{!data?<p>{L('读取中…','Loading…')}</p>:<Trade data={data} en={en} onClose={close}/>}</section>;
+ return <section className={'gameOverlay '+kind}><ThemeRuntime overlay/><header><div className="overlayDragHandle" data-tauri-drag-region><img src="/tenno-ledger.svg" alt="" data-tauri-drag-region/><h1 data-tauri-drag-region>{L(...titles[kind])}</h1>{data?.preview&&<small data-tauri-drag-region>{L('布局预览 · 非真实数据','Layout preview · Sample data')}</small>}</div><button type="button" className="overlayCloseBtn" aria-label={L('关闭覆盖层','Close overlay')} onPointerDown={e=>{e.stopPropagation();if(e.button===0)close();}} onClick={close}>×</button></header>{error&&<p role="alert">{error}</p>}{!data?<p>{L('读取中…','Loading…')}</p>:kind==='relic-rewards'?<Rewards data={data} en={en} onClose={close}/>:kind==='relic-recommendations'?<RelicRecommendationsOverlay data={data} en={en}/>:<Riven data={data} en={en}/>}</section>;
 }
 function useCatalog(){const [items,setItems]=useState<Map<string,OverlayCatalogItem>>(new Map());useEffect(()=>{let live=true;void fetch('/catalog.json').then(r=>r.json()).then(d=>{if(live)setItems(new Map(d.items.map((i:OverlayCatalogItem)=>[i.id,i])));}).catch(()=>{});return()=>{live=false;};},[]);return items;}
 export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>void}){
@@ -130,7 +135,267 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
  const ordisAdviceLine=en?advice.ordisLineEn:advice.ordisLineZh;
  return <><div className="overlayRewards">{cards.map((c,n)=>{const item=c.itemId?items.get(c.itemId):undefined,price=c.itemId?prices[c.itemId]:null,set=matchedSets[n],parent=set?.parentId?items.get(set.parentId):undefined,known=!!snapshot?.complete||!!parent&&snapshot?.counts[parent.id]!==undefined,crafted=parent&&known?(snapshot?.counts[parent.id]??0)>0:null,amount=c.itemId?(data.preview?data.payload?.sampleCounts?.[c.itemId]??null:snapshot?.counts[c.itemId]??(snapshot?.complete?0:null)):null,need=set?.parts?.find(part=>part.itemId===c.itemId)?.quantity??1,qtyPrefix=typeof c.quantity==='number'&&c.quantity>1?`${c.quantity}× `:'',rewardLabel=qtyPrefix+(item?displayName(item.id):c.text||L('未识别','Unresolved')),vaulted=isOverlayRewardVaulted(item,parent),cardFavorite=isOverlayItemFavorited(favorites,c.itemId,set?.parentId??parent?.id),setPrice=resolveOverlaySetPrice(set?.slug,setReference.prices,liveSetPrices,data.payload?.sampleSetPrices??data.payload?.samplePrices,data.preview),isRecommended=advice.bestIndex!==null?advice.bestIndex===n:(price!==null&&price!==undefined&&price===best);return <article key={`${data.payload?.rewardSession??''}:${n}`} className={isRecommended?'recommended':''}>{isRecommended&&advice.bestIndex===n&&<span className="overlayOrdisPickBadge">{L('Ordis 推荐','Ordis Pick')}</span>}<strong className="overlayRewardName" title={rewardLabel}>{rewardLabel}</strong><div className="overlayRewardPrices"><span title={c.itemId?reference.titles[c.itemId]:undefined}>{price??(c.itemId==='/Lotus/Types/Recipes/Components/FormaBlueprint'?L('不可交易','Untradeable'):'—')}<img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/></span>{vaulted&&<span className="overlayRewardVaulted" title={L('已入库','Vaulted')} aria-label={L('已入库','Vaulted')}><img src="/reference/ui/vaulted.png" alt={L('已入库','Vaulted')}/></span>}{cardFavorite&&<span className="overlayRewardFav" title={L('已收藏','Favorite')} aria-label={L('已收藏','Favorite')}><img src="/reference/ui/star2.png" alt={L('已收藏','Favorite')}/></span>}<span>{c.itemId?ducats[c.itemId]??'—':'—'}<img src="/reference/ui/ducats.png" alt={L('杜卡德','Ducats')}/></span></div><div className="overlayRewardOwnership"><span className={crafted===true?'crafted':crafted===false?'notCrafted':''}>{crafted===true?L('已制造','Crafted'):crafted===false?L('未制造','Not crafted'):'—'}</span><span>{amount??'—'}/{need}</span></div><div className="overlayRewardFoundry"><div className="overlayRewardComponents">{set?.parts?.map(part=>{const partOwned=data.preview?(data.payload?.sampleCounts?.[part.itemId]??null):(snapshot?.counts[part.itemId]??(snapshot?.complete?0:null));const sufficient=isOverlayComponentSufficient(partOwned,part.quantity);const partFav=isOverlayItemFavorited(favorites,part.itemId,set.parentId??parent?.id);const tileClass=[part.itemId===c.itemId?'highlighted':'',sufficient?'sufficient gotNeccessaryComponents':''].filter(Boolean).join(' ');return <div className={tileClass} key={part.itemId} title={`${displayName(part.itemId)} (${partOwned??'—'}/${part.quantity})`}><Artwork item={items.get(part.itemId)}/><span className="overlayComponentCount">{partOwned??'—'}</span>{partFav&&<span className="overlayComponentFav" title={L('已收藏','Favorite')} aria-label={L('已收藏','Favorite')}><img src="/reference/ui/star2.png" alt=""/></span>}</div>;})}</div>{set?.parts?.length?<div className="overlayRewardSetPrice" title={set.slug?setReference.titles[set.slug]:undefined}><span>{L('整套','Set')}</span><strong>{setPrice??'—'}</strong><img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/></div>:null}</div></article>;})}</div>{!cards.length&&<p>{L('奖励名称尚未识别','Reward names are unresolved')}</p>}{advice.best&&ordisCompanionHidden&&<div className="overlayOrdisStrip" role="status" data-tauri-drag-region><OrdisAvatar size={22} mood="ready" appearance={ordisAppearance} reduced={true}/><span className="overlayOrdisStripText" title={ordisAdviceLine}>{ordisAdviceLine}</span></div>}<footer className="overlayRewardFooter" data-tauri-drag-region><strong data-tauri-drag-region><img src="/tenno-ledger.svg" alt="" data-tauri-drag-region/>TennoLedger</strong><button disabled={!copyText} onClick={()=>copy()}>{copied||L('复制奖励','Copy rewards')}</button>{data.preferences.showBalances&&<span data-tauri-drag-region><img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/>{snapshot?.playerProfile?.platinum??'—'}<img src="/reference/ui/ducats.png" alt={L('杜卡德','Ducats')}/>{snapshot?.playerProfile?.ducats??'—'}</span>}{onClose&&<button type="button" className="overlayRewardCloseBtn" aria-label={L('关闭覆盖层','Close overlay')} onPointerDown={e=>{e.stopPropagation();if(e.button===0)onClose();}} onClick={onClose}>×</button>}</footer></>;
 }
-function Trade({data,en}:{data:Data;en:boolean}){const L=(a:string,b:string)=>en?b:a,p=data.payload??{},items=useCatalog(),displayName=useMemo(()=>craftingNames(items,en),[items,en]),[error,setError]=useState('');return <><h2>{p.partner||L('交易对象未读取','Partner unavailable')}</h2><p>{p.complete?L('游戏日志已确认成交','Trade confirmed by game log'):L('成交明细待核对','Trade details need review')}</p><div className="overlayTradeSides">{(['sent','received'] as const).map(side=><section key={side}><h3>{side==='sent'?L('付出','Sent'):L('获得','Received')}</h3>{(p[side]??[]).map((row:any,i:number)=><p key={i}>{row.itemId==='/AF_Special/Platinum'?L('白金','Platinum'):(items.has(row.itemId)?displayName(row.itemId):null)||row.rawDisplayName||L('未知物品','Unknown item')} × {row.quantity}{row.rank!==null&&row.rank!==undefined?' · '+L('等级 ','Rank ')+row.rank:''}</p>)}</section>)}</div><strong>{L('实际总白金','Total platinum')} {p.platinum??'—'}</strong><TradeOverlayActions event={p} preview={data.preview}/>{error&&<p role="alert">{error}</p>}<footer><button disabled={!native||data.preview||!p.id} onClick={()=>void invoke('overlay_open_market',{eventId:p.id}).catch(e=>setError(String(e)))}>{L('核对市场订单','Review market orders')}</button><small>{L('未知物品或等级不会自动成交','Unknown items or ranks are not auto-completed')}</small></footer></>;}
+async function copyOverlayClipboard(text:string):Promise<boolean>{
+ if(!text)return false;
+ try{
+  await navigator.clipboard.writeText(text);
+  return true;
+ }catch{
+  try{
+   const area=document.createElement('textarea');
+   area.value=text;
+   area.style.position='fixed';
+   area.style.opacity='0';
+   document.body.appendChild(area);
+   area.select();
+   const ok=document.execCommand('copy');
+   document.body.removeChild(area);
+   return ok;
+  }catch{
+   return false;
+  }
+ }
+}
+
+function TradeWhisper({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
+ const L=(a:string,b:string)=>en?b:a;
+ const items=useCatalog();
+ const snapshot=useCollectionSnapshot();
+ const priceState=useMarketPrices();
+ const [ordisAppearance]=useOrdisAppearance();
+ const {reduced}=useMotion();
+ const [sets,setSets]=useState<InventorySet[]>([]);
+ const [copiedItem,setCopiedItem]=useState(false);
+ const [copiedInvite,setCopiedInvite]=useState(false);
+
+ useEffect(()=>{
+  let live=true;
+  void fetch('/inventory-sets.json').then(r=>r.json()).then(d=>{if(live&&Array.isArray(d?.sets))setSets(d.sets);}).catch(()=>{});
+  return()=>{live=false;};
+ },[]);
+
+ const parsed=useMemo(()=>parseTradeWhisperDetected(data.payload),[data.payload]);
+ const resolved=useMemo(()=>{
+  if(!parsed)return null;
+  return resolveTradeWhisperItem({
+   whisper:parsed,
+   wmRows:priceState.snapshot?.rows??null,
+   catalogById:items,
+   sets,
+   counts:snapshot?.counts??null,
+   en,
+  });
+ },[parsed,priceState.snapshot?.rows,items,sets,snapshot?.counts,en]);
+
+ useEffect(()=>{
+  setCopiedItem(false);
+  setCopiedInvite(false);
+ },[resolved?.id]);
+
+ if(!resolved)return <p>{L('等待交易私聊数据…','Waiting for trade whisper…')}</p>;
+
+ const isBuyer=resolved.intent==='buy';
+ const copyItem=()=>{
+  void copyOverlayClipboard(resolved.copySearchName).then(ok=>{
+   if(!ok)return;
+   setCopiedItem(true);
+   window.setTimeout(()=>setCopiedItem(false),2400);
+  });
+ };
+ const copyInvite=()=>{
+  if(!resolved.inviteCommand)return;
+  void copyOverlayClipboard(resolved.inviteCommand).then(ok=>{
+   if(!ok)return;
+   setCopiedInvite(true);
+   window.setTimeout(()=>setCopiedInvite(false),2400);
+  });
+ };
+
+ return (
+  <div className={'whisperOverlayShell '+(isBuyer?'is-buy':'is-sell')}>
+   <div className="whisperOverlayHead" data-tauri-drag-region>
+    <div className="whisperOverlayBrand" data-tauri-drag-region>
+     <OrdisAvatar size={20} mood="ready" appearance={ordisAppearance} reduced={reduced}/>
+     <span className={'whisperIntentPill '+(isBuyer?'is-buy':'is-sell')}>
+      {isBuyer?L('有人想买','WTB'):L('有人想卖','WTS')}
+     </span>
+     <strong className="whisperPartner" data-tauri-drag-region>{resolved.partner||L('Warframe 玩家','Tenno')}</strong>
+     {data.preview&&<small className="whisperPreviewTag">{L('预览','Preview')}</small>}
+    </div>
+    <button type="button" className="overlayCloseBtn" aria-label={L('关闭覆盖层','Close overlay')} onPointerDown={e=>{e.stopPropagation();if(e.button===0)onClose();}} onClick={onClose}>×</button>
+   </div>
+   <div className="whisperOverlayBody">
+    <div className="whisperArtFrame">
+     <Artwork item={resolved.artworkItem}/>
+    </div>
+    <div className="whisperItemCopy">
+     <strong className="whisperItemTitle" title={resolved.localizedName}>
+      {resolved.localizedName}
+      {resolved.quantity>1&&<span className="whisperQty">×{resolved.quantity}</span>}
+     </strong>
+     <div className="whisperItemSub">
+      {resolved.secondaryName&&<span className="whisperSubOrig" title={resolved.secondaryName}>{resolved.secondaryName}</span>}
+      {resolved.ownedCount!==null&&(
+       <span className={'whisperStockBadge'+(resolved.ownedCount>0?' has-stock':'')}>
+        {L(`库存 ×${resolved.ownedCount}`,`Stock ×${resolved.ownedCount}`)}
+       </span>
+      )}
+     </div>
+    </div>
+    <div className="whisperPriceBox">
+     <strong className="whisperPriceValue">
+      {resolved.platinum}
+      <img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/>
+     </strong>
+     {resolved.marketMinSell!==null&&(
+      <small>{L(`市价 ${resolved.marketMinSell}p`,`Min ${resolved.marketMinSell}p`)}</small>
+     )}
+    </div>
+   </div>
+   <div className="whisperOverlayActions">
+    <button type="button" className={'whisperCopyBtn primary'+(copiedItem?' is-copied':'')} onClick={copyItem} title={L(`复制「${resolved.copySearchName}」以在交易栏粘贴搜索`,`Copy "${resolved.copySearchName}" to paste in trade search`)}>
+     {copiedItem
+      ?L(`✓ 已复制「${resolved.copySearchName}」`,`✓ Copied "${resolved.copySearchName}"`)
+      :L(`复制物品名：${resolved.copySearchName}`,`Copy: ${resolved.copySearchName}`)}
+    </button>
+    {resolved.inviteCommand&&(
+     <button type="button" className={'whisperCopyBtn secondary'+(copiedInvite?' is-copied':'')} onClick={copyInvite} title={resolved.inviteCommand}>
+      {copiedInvite?L('✓ 已复制邀请','✓ Invite copied'):L('复制 /invite','Copy /invite')}
+     </button>
+    )}
+   </div>
+  </div>
+ );
+}
+
+function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
+ const L=(a:string,b:string)=>en?b:a;
+ const p=data.payload??{};
+ const items=useCatalog();
+ const displayName=useMemo(()=>craftingNames(items,en),[items,en]);
+ const {reduced}=useMotion();
+ const [sets,setSets]=useState<InventorySet[]>([]);
+ const [error,setError]=useState('');
+ const [displayPlat,setDisplayPlat]=useState(0);
+
+ useEffect(()=>{
+  let live=true;
+  void fetch('/inventory-sets.json').then(r=>r.json()).then(d=>{if(live&&Array.isArray(d?.sets))setSets(d.sets);}).catch(()=>{});
+  return()=>{live=false;};
+ },[]);
+
+ const kind:( 'sale'|'purchase'|'exchange' )=p.kind==='purchase'?'purchase':p.kind==='exchange'?'exchange':'sale';
+ const platinum=typeof p.platinum==='number'&&Number.isFinite(p.platinum)?Math.max(0,Math.round(p.platinum)):0;
+ const tradeKey=String(p.id??p.capturedAt??'trade');
+
+ useEffect(()=>{
+  if(reduced){setDisplayPlat(platinum);return;}
+  setDisplayPlat(0);
+  const timer=window.setTimeout(()=>setDisplayPlat(platinum),110);
+  return()=>window.clearTimeout(timer);
+ },[tradeKey,platinum,reduced]);
+
+ const sentItems:any[]=(p.sent??[]).filter((row:any)=>row?.itemId!=='/AF_Special/Platinum');
+ const receivedItems:any[]=(p.received??[]).filter((row:any)=>row?.itemId!=='/AF_Special/Platinum');
+
+ const resolveRowMeta=(row:any)=>{
+  const id=typeof row?.itemId==='string'?row.itemId:'';
+  const direct=id?items.get(id):undefined;
+  const parentSet=id&&sets.length?sets.find(s=>s.parentId===id||s.parts?.some(part=>part.itemId===id)):undefined;
+  const parent=parentSet?.parentId?items.get(parentSet.parentId):undefined;
+  const art=direct&&direct.category!=='component'&&direct.image&&direct.image!=='/reference/artwork/7103cbbb3146baadbd3ca506.png'
+   ?direct
+   :(parent??direct);
+  const label=(id&&items.has(id)?displayName(id):null)||row?.rawDisplayName||L('未知物品','Unknown item');
+  const qty=typeof row?.quantity==='number'&&row.quantity>0?row.quantity:1;
+  const rank=row?.rank!==null&&row?.rank!==undefined?row.rank:null;
+  return {id,art,label,qty,rank};
+ };
+
+ const renderItemNode=(rows:any[],roleClass:string)=>{
+  const primary=rows[0]?resolveRowMeta(rows[0]):null;
+  const extraCount=Math.max(0,rows.length-1);
+  const fullTooltip=rows.map(r=>{const m=resolveRowMeta(r);return `${m.label} ×${m.qty}${m.rank!==null?` (R${m.rank})`:''}`;}).join('\n');
+  return (
+   <div className={'tradeFlowNode is-item '+roleClass} title={fullTooltip}>
+    <div className="tradeFlowArt">
+     <Artwork item={primary?.art}/>
+     {primary&&primary.qty>1&&<span className="tradeFlowQty">×{primary.qty}</span>}
+     {extraCount>0&&<span className="tradeFlowExtra">+{extraCount}</span>}
+    </div>
+    <strong className="tradeFlowName">{primary?.label??L('交易物品','Traded item')}</strong>
+    {primary?.rank!==null&&primary?.rank!==undefined&&(
+     <small className="tradeFlowSub">{L(`等级 ${primary.rank}`,`Rank ${primary.rank}`)}</small>
+    )}
+   </div>
+  );
+ };
+
+ const renderPlatNode=(sign:'+'|'-',roleClass:string)=>(
+  <div className={'tradeFlowNode is-plat '+roleClass}>
+   <div className={'tradeFlowPlatEmblem '+(sign==='+'?'is-gain':'is-spend')}>
+    <img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/>
+   </div>
+   <strong className={'tradeFlowPlatAmount '+(sign==='+'?'is-gain':'is-spend')}>
+    {sign}
+    <NumberFlow value={displayPlat} animated={!reduced}/>
+   </strong>
+   <small className="tradeFlowSub">{L('白金','Platinum')}</small>
+  </div>
+ );
+
+ const badgeText=kind==='sale'
+  ?L('卖出成交','Sold')
+  :kind==='purchase'
+   ?L('买入成交','Bought')
+   :L('物品交换','Exchanged');
+
+ return (
+  <div key={tradeKey} className={'tradeCompactShell is-'+kind}>
+   <div className="tradeCompactHead" data-tauri-drag-region>
+    <div className="tradeCompactHeadLeft" data-tauri-drag-region>
+     <img src="/tenno-ledger.svg" alt="" data-tauri-drag-region/>
+     <span className={'tradeKindPill is-'+kind}>{badgeText}</span>
+     <strong className="tradePartnerName" data-tauri-drag-region>{p.partner||L('交易对象','Partner')}</strong>
+     {data.preview&&<small className="whisperPreviewTag">{L('预览','Preview')}</small>}
+    </div>
+    <button type="button" className="overlayCloseBtn" aria-label={L('关闭覆盖层','Close overlay')} onPointerDown={e=>{e.stopPropagation();if(e.button===0)onClose();}} onClick={onClose}>×</button>
+   </div>
+
+   <div className={'tradeFlowStage is-'+kind}>
+    {kind==='sale'
+     ?renderItemNode(sentItems,'is-from')
+     :kind==='purchase'
+      ?renderPlatNode('-','is-from')
+      :renderItemNode(sentItems,'is-from')}
+
+    <div className="tradeFlowBridge" aria-hidden="true">
+     <div className="tradeFlowTrack">
+      <span className="tradeFlowBeam"/>
+      <span className="tradeFlowOrb"/>
+     </div>
+     <span className="tradeFlowArrow">➔</span>
+    </div>
+
+    {kind==='sale'
+     ?renderPlatNode('+','is-to')
+     :kind==='purchase'
+      ?renderItemNode(receivedItems,'is-to')
+      :renderItemNode(receivedItems,'is-to')}
+   </div>
+
+   <TradeOverlayActions event={p} preview={data.preview}/>
+   {error&&<p className="tradeCompactHint" role="alert">{error}</p>}
+
+   <footer className="tradeCompactFoot">
+    <button type="button" className="tradeCompactLinkBtn" disabled={!native||data.preview||!p.id} onClick={()=>void invoke('overlay_open_market',{eventId:p.id}).catch(e=>setError(String(e)))}>
+     {L('核对市场订单','Review orders')}
+    </button>
+    <small>{p.complete?L('游戏日志已确认','Log verified'):L('明细待核对','Needs review')}</small>
+   </footer>
+  </div>
+ );
+}
 type RivenMarketSnapshot={time:number;minPrice:number|null;listings:MergedRiven[]};
 const rivenOverlayMarketCache=new Map<string,RivenMarketSnapshot>();
 function Riven({data,en}:{data:Data;en:boolean}){

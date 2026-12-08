@@ -35,3 +35,493 @@ html[data-overlay=true],html[data-overlay=true] body,html[data-overlay=true] #ro
 .gameOverlay.relic-rewards .overlayOrdisStrip{flex:none;display:flex;align-items:center;gap:7px;padding:3px 10px;border-top:1px solid var(--ui-line,rgba(255,255,255,.12));background:color-mix(in srgb,var(--color-bg-2,#171e30) 90%,var(--color-tab-active,#432289) 10%);color:var(--color-text,#f0f3fc);font-size:12px;line-height:17px;min-height:26px}
 .gameOverlay.relic-rewards .overlayOrdisStrip svg{flex:none}
 .gameOverlay.relic-rewards .overlayOrdisStripText{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+
+/* WM Trade Whisper Compact Overlay (416x188, zero idle loops, GPU-only entry) */
+html[data-overlay-kind=trade-whisper] .gameOverlay.trade-whisper,
+html[data-overlay-kind=trade-finished] .gameOverlay.trade-finished{
+ box-sizing:border-box;
+ display:flex;
+ flex-direction:column;
+ padding:10px 12px;
+ overflow:hidden;
+ border-radius:12px;
+ border:1px solid var(--ui-line-strong,rgba(255,255,255,.18));
+ background:linear-gradient(165deg,color-mix(in srgb,var(--color-bg-2,#171e30) 94%,var(--color-tab-active,#432289) 6%),color-mix(in srgb,var(--color-bg-1,#111725) 97%,transparent));
+ box-shadow:0 12px 28px rgba(0,0,0,.55);
+}
+.whisperOverlayShell{
+ display:flex;
+ flex-direction:column;
+ gap:9px;
+ height:100%;
+ animation:tradeShellEnter 180ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) both;
+}
+.whisperOverlayHead,.tradeCompactHead{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:8px;
+ min-height:24px;
+}
+.whisperOverlayBrand,.tradeCompactHeadLeft{
+ display:flex;
+ align-items:center;
+ gap:7px;
+ flex:1;
+ min-width:0;
+}
+.tradeCompactHeadLeft>img{width:18px;height:18px;object-fit:contain;flex:none}
+.whisperIntentPill,.tradeKindPill{
+ flex:none;
+ padding:2px 7px;
+ border-radius:999px;
+ font-size:11px;
+ font-weight:600;
+ line-height:15px;
+ letter-spacing:.02em;
+}
+.whisperIntentPill.is-buy,.tradeKindPill.is-sale{
+ background:color-mix(in srgb,var(--color-buy,#38c686) 20%,transparent);
+ border:1px solid color-mix(in srgb,var(--color-buy,#38c686) 55%,transparent);
+ color:#98f2c7;
+}
+.whisperIntentPill.is-sell,.tradeKindPill.is-purchase{
+ background:color-mix(in srgb,var(--color-tab-lighter,#88b8ff) 20%,transparent);
+ border:1px solid color-mix(in srgb,var(--color-tab-lighter,#88b8ff) 55%,transparent);
+ color:#bfe0ff;
+}
+.tradeKindPill.is-exchange{
+ background:color-mix(in srgb,var(--color-tab-active,#8e74bd) 24%,transparent);
+ border:1px solid color-mix(in srgb,var(--color-tab-lighter,#b69cff) 50%,transparent);
+ color:#dfceff;
+}
+.whisperPartner,.tradePartnerName{
+ font-size:13px;
+ font-weight:600;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ color:var(--color-text,#f0f3fc);
+}
+.whisperPreviewTag{
+ flex:none;
+ padding:1px 5px;
+ border-radius:4px;
+ background:rgba(255,255,255,.08);
+ color:var(--color-navigation-hover,#aebbd2);
+ font-size:10px;
+}
+.whisperOverlayHead>.overlayCloseBtn,.tradeCompactHead>.overlayCloseBtn{
+ width:24px;
+ height:24px;
+ padding:0;
+ line-height:1;
+ font-size:16px;
+ border-radius:6px;
+ background:rgba(255,255,255,.06);
+ border:1px solid var(--ui-line,rgba(255,255,255,.12));
+ cursor:pointer;
+}
+.whisperOverlayHead>.overlayCloseBtn:hover,.tradeCompactHead>.overlayCloseBtn:hover{
+ background:rgba(255,255,255,.14);
+}
+.whisperOverlayBody{
+ display:flex;
+ align-items:center;
+ gap:10px;
+ padding:8px 10px;
+ border-radius:10px;
+ border:1px solid var(--ui-line,rgba(255,255,255,.1));
+ background:color-mix(in srgb,var(--color-bg-1,#0f1522) 82%,transparent);
+}
+.whisperArtFrame{
+ flex:none;
+ width:50px;
+ height:50px;
+ border-radius:8px;
+ padding:4px;
+ display:grid;
+ place-items:center;
+ background:var(--color-card,#1b2336);
+ border:1px solid var(--ui-line,rgba(255,255,255,.12));
+}
+.whisperArtFrame>img{width:100%;height:100%;object-fit:contain}
+.whisperItemCopy{
+ flex:1;
+ min-width:0;
+ display:flex;
+ flex-direction:column;
+ gap:3px;
+}
+.whisperItemTitle{
+ display:flex;
+ align-items:center;
+ gap:5px;
+ font-size:14px;
+ font-weight:600;
+ line-height:18px;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ color:var(--color-text,#f5f7ff);
+}
+.whisperQty{
+ flex:none;
+ font-size:11px;
+ font-weight:600;
+ padding:0 5px;
+ border-radius:4px;
+ background:rgba(255,255,255,.1);
+ font-variant-numeric:tabular-nums;
+}
+.whisperItemSub{
+ display:flex;
+ align-items:center;
+ gap:6px;
+ min-width:0;
+ font-size:11px;
+ color:var(--color-navigation-hover,#9eb0cc);
+}
+.whisperSubOrig{
+ min-width:0;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+.whisperStockBadge{
+ flex:none;
+ padding:1px 5px;
+ border-radius:4px;
+ background:rgba(255,255,255,.07);
+ font-size:10px;
+ font-variant-numeric:tabular-nums;
+}
+.whisperStockBadge.has-stock{
+ background:rgba(56,198,134,.18);
+ color:#98f2c7;
+}
+.whisperPriceBox{
+ flex:none;
+ display:flex;
+ flex-direction:column;
+ align-items:flex-end;
+ gap:2px;
+ font-variant-numeric:tabular-nums;
+}
+.whisperPriceValue{
+ display:inline-flex;
+ align-items:center;
+ gap:4px;
+ font-size:18px;
+ font-weight:700;
+ color:#f4e3a4;
+}
+.whisperPriceValue>img{width:18px;height:18px;object-fit:contain}
+.whisperPriceBox>small{font-size:10px;color:var(--color-navigation-hover,#97a7c4)}
+.whisperOverlayActions{
+ display:flex;
+ align-items:center;
+ gap:8px;
+ margin-top:auto;
+}
+.whisperCopyBtn{
+ display:inline-flex;
+ align-items:center;
+ justify-content:center;
+ gap:5px;
+ height:32px;
+ padding:0 12px;
+ border-radius:8px;
+ font-size:12px;
+ font-weight:600;
+ cursor:pointer;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ transition:background 120ms ease,border-color 120ms ease,transform 100ms ease;
+}
+.whisperCopyBtn.primary{
+ flex:1;
+ min-width:0;
+ background:color-mix(in srgb,var(--color-tab-active,#5b3bb8) 84%,#1f2942);
+ border:1px solid color-mix(in srgb,var(--color-tab-lighter,#b69cff) 65%,transparent);
+ color:#fff;
+}
+.whisperCopyBtn.primary:hover{
+ background:color-mix(in srgb,var(--color-tab-lighter,#7c5ce0) 78%,#243050);
+}
+.whisperCopyBtn.secondary{
+ flex:none;
+ background:rgba(255,255,255,.07);
+ border:1px solid var(--ui-line-strong,rgba(255,255,255,.18));
+ color:var(--color-text,#e8eefc);
+}
+.whisperCopyBtn.secondary:hover{background:rgba(255,255,255,.14)}
+.whisperCopyBtn.is-copied{
+ background:rgba(42,168,108,.28);
+ border-color:rgba(98,232,168,.8);
+ color:#c2ffe1;
+}
+
+/* Redesigned Compact Animated Trade Finished Overlay (444x296, Item <-> Platinum) */
+.tradeCompactShell{
+ display:flex;
+ flex-direction:column;
+ gap:9px;
+ height:100%;
+ animation:tradeShellEnter 200ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) both;
+}
+.tradeFlowStage{
+ display:grid;
+ grid-template-columns:minmax(0,1fr) 68px minmax(0,1fr);
+ align-items:center;
+ gap:8px;
+ padding:12px 10px;
+ border-radius:11px;
+ border:1px solid var(--ui-line,rgba(255,255,255,.11));
+ background:radial-gradient(circle at 50% 50%,color-mix(in srgb,var(--color-tab-active,#5c3bb8) 14%,transparent),color-mix(in srgb,var(--color-bg-1,#0f1522) 90%,transparent));
+}
+.tradeFlowStage.is-sale{
+ border-color:rgba(78,214,152,.34);
+ background:radial-gradient(circle at 78% 50%,rgba(56,198,134,.16),transparent 62%),color-mix(in srgb,var(--color-bg-1,#0f1522) 88%,transparent);
+}
+.tradeFlowStage.is-purchase{
+ border-color:rgba(126,184,255,.34);
+ background:radial-gradient(circle at 78% 50%,rgba(104,174,255,.16),transparent 62%),color-mix(in srgb,var(--color-bg-1,#0f1522) 88%,transparent);
+}
+.tradeFlowNode{
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ text-align:center;
+ gap:5px;
+ min-width:0;
+}
+.tradeFlowNode.is-from{
+ animation:tradeNodeFrom 260ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) both;
+}
+.tradeFlowNode.is-to{
+ animation:tradeNodeTo 340ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) 140ms both;
+}
+.tradeFlowArt{
+ position:relative;
+ width:56px;
+ height:56px;
+ border-radius:10px;
+ padding:5px;
+ display:grid;
+ place-items:center;
+ background:var(--color-card,#1b2438);
+ border:1px solid var(--ui-line-strong,rgba(255,255,255,.16));
+}
+.tradeFlowArt>img{width:100%;height:100%;object-fit:contain}
+.tradeFlowQty,.tradeFlowExtra{
+ position:absolute;
+ padding:0 5px;
+ border-radius:999px;
+ font-size:10px;
+ font-weight:700;
+ line-height:16px;
+ font-variant-numeric:tabular-nums;
+ background:#101624e8;
+ border:1px solid rgba(255,255,255,.2);
+ color:#f2f6ff;
+}
+.tradeFlowQty{right:-5px;bottom:-4px}
+.tradeFlowExtra{left:-5px;top:-4px;background:var(--color-tab-active,#5b3bb8)}
+.tradeFlowPlatEmblem{
+ position:relative;
+ width:56px;
+ height:56px;
+ border-radius:50%;
+ display:grid;
+ place-items:center;
+ background:rgba(244,216,132,.12);
+ border:1px solid rgba(244,216,132,.42);
+}
+.tradeFlowPlatEmblem.is-gain{
+ background:radial-gradient(circle,rgba(98,232,168,.26),rgba(244,216,132,.12));
+ border-color:rgba(116,236,178,.68);
+}
+.tradeFlowPlatEmblem.is-gain::after{
+ content:'';
+ position:absolute;
+ inset:-3px;
+ border-radius:50%;
+ border:2px solid rgba(116,236,178,.72);
+ pointer-events:none;
+ animation:tradeGainRing 560ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) 200ms 1 forwards;
+}
+.tradeFlowPlatEmblem>img{width:34px;height:34px;object-fit:contain}
+.tradeFlowName{
+ max-width:100%;
+ font-size:12.5px;
+ font-weight:600;
+ line-height:17px;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ color:var(--color-text,#f2f5ff);
+}
+.tradeFlowPlatAmount{
+ font-size:20px;
+ font-weight:700;
+ line-height:22px;
+ font-variant-numeric:tabular-nums;
+}
+.tradeFlowPlatAmount.is-gain{color:#7ff0bc}
+.tradeFlowPlatAmount.is-spend{color:#9ecaff}
+.tradeFlowSub{
+ font-size:10.5px;
+ color:var(--color-navigation-hover,#97a7c4);
+}
+.tradeFlowBridge{
+ position:relative;
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ justify-content:center;
+ gap:2px;
+ height:44px;
+}
+.tradeFlowTrack{
+ position:relative;
+ width:58px;
+ height:4px;
+ border-radius:999px;
+ overflow:hidden;
+ background:rgba(255,255,255,.12);
+}
+.tradeFlowBeam{
+ position:absolute;
+ inset:0;
+ border-radius:999px;
+ transform-origin:left center;
+ background:linear-gradient(90deg,transparent,rgba(126,236,184,.95));
+ animation:tradeBeamSweep 420ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) 60ms both;
+}
+.tradeFlowStage.is-purchase .tradeFlowBeam{
+ background:linear-gradient(90deg,transparent,rgba(130,192,255,.95));
+}
+.tradeFlowOrb{
+ position:absolute;
+ top:-2px;
+ left:0;
+ width:14px;
+ height:8px;
+ border-radius:999px;
+ background:#fff;
+ opacity:0;
+ animation:tradeOrbTravel 520ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) 80ms 1 forwards;
+}
+.tradeFlowArrow{
+ font-size:14px;
+ line-height:14px;
+ color:var(--color-tab-lighter,#9be6c3);
+ animation:tradeArrowNudge 380ms var(--ease-out-expo,cubic-bezier(0.16,1,0.3,1)) 140ms both;
+}
+.tradeFlowStage.is-purchase .tradeFlowArrow{color:#9ecaff}
+
+/* Compact Actions inside Trade Finished Overlay */
+.tradeOverlayCompactActions{padding-top:0;display:flex;flex-direction:column;gap:6px}
+.tradeOverlayCompactActions .tradeFinishPanel{margin:0}
+.tradeOverlayCompactActions .tradeReputation{margin-top:0;padding-top:0;border-top:0}
+.tradeOverlayCompactActions .tradeReputation>button{
+ padding:4px 9px;
+ font-size:11.5px;
+ background:rgba(255,255,255,.06);
+ border:1px solid var(--ui-line,rgba(255,255,255,.14));
+}
+.tradeCompactStatusBar{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:8px;
+ padding:6px 9px;
+ border-radius:7px;
+ border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7fd9) 48%,transparent);
+ background:color-mix(in srgb,var(--color-tab-active,#4b2e8c) 18%,var(--color-bg-2,#171e30));
+ font-size:11.5px;
+ font-variant-numeric:tabular-nums;
+}
+.tradeCompactStatusBar.is-done{
+ border-color:rgba(78,214,152,.55);
+ background:rgba(46,168,112,.16);
+ color:#a8f5d0;
+}
+.tradeCompactStatusBar.is-muted{
+ border-color:rgba(255,255,255,.12);
+ background:rgba(255,255,255,.04);
+ color:#98a7c0;
+}
+.tradeCompactStatusBar>strong{
+ flex:1;
+ min-width:0;
+ font-weight:600;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+.tradeCompactStatusBar>button{
+ flex:none;
+ padding:3px 9px;
+ font-size:11px;
+ border-radius:5px;
+}
+.tradeCompactHint{
+ margin:0;
+ font-size:11px;
+ color:var(--color-navigation-hover,#9fb0cc);
+}
+.tradeCompactFoot{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:8px;
+ margin-top:auto !important;
+ padding-top:6px;
+ border-top:1px solid var(--ui-line,rgba(255,255,255,.09));
+}
+.tradeCompactLinkBtn{
+ padding:4px 9px !important;
+ font-size:11.5px !important;
+ background:rgba(255,255,255,.06) !important;
+ border:1px solid var(--ui-line,rgba(255,255,255,.14)) !important;
+ cursor:pointer;
+}
+.tradeCompactLinkBtn:hover:not(:disabled){background:rgba(255,255,255,.13) !important}
+
+@keyframes tradeShellEnter{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes tradeNodeFrom{from{opacity:0;transform:translateX(-8px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes tradeNodeTo{from{opacity:0;transform:translateX(8px) scale(.92)}to{opacity:1;transform:none}}
+@keyframes tradeBeamSweep{from{transform:scaleX(0);opacity:.4}to{transform:scaleX(1);opacity:1}}
+@keyframes tradeOrbTravel{0%{transform:translateX(-10px);opacity:0}25%{opacity:1}80%{opacity:.95}100%{transform:translateX(56px);opacity:0}}
+@keyframes tradeArrowNudge{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+@keyframes tradeGainRing{0%{opacity:.85;transform:scale(.92)}100%{opacity:0;transform:scale(1.22)}}
+
+@media(prefers-reduced-motion:reduce){
+ :root:not([data-motion-tier='full']) .whisperOverlayShell,
+ :root:not([data-motion-tier='full']) .tradeCompactShell,
+ :root:not([data-motion-tier='full']) .tradeFlowNode.is-from,
+ :root:not([data-motion-tier='full']) .tradeFlowNode.is-to,
+ :root:not([data-motion-tier='full']) .tradeFlowArrow{animation:overlayCardFade 90ms ease-out both}
+ :root:not([data-motion-tier='full']) .tradeFlowBeam,
+ :root:not([data-motion-tier='full']) .tradeFlowOrb,
+ :root:not([data-motion-tier='full']) .tradeFlowPlatEmblem.is-gain::after{animation:none;opacity:0}
+}
+:root[data-motion-tier='reduced'] .whisperOverlayShell,
+:root[data-reduced-motion='true'] .whisperOverlayShell,
+:root[data-motion-tier='reduced'] .tradeCompactShell,
+:root[data-reduced-motion='true'] .tradeCompactShell,
+:root[data-motion-tier='reduced'] .tradeFlowNode.is-from,
+:root[data-reduced-motion='true'] .tradeFlowNode.is-from,
+:root[data-motion-tier='reduced'] .tradeFlowNode.is-to,
+:root[data-reduced-motion='true'] .tradeFlowNode.is-to,
+:root[data-motion-tier='reduced'] .tradeFlowArrow,
+:root[data-reduced-motion='true'] .tradeFlowArrow{animation:overlayCardFade 90ms ease-out both}
+:root[data-motion-tier='reduced'] .tradeFlowBeam,
+:root[data-reduced-motion='true'] .tradeFlowBeam,
+:root[data-motion-tier='reduced'] .tradeFlowOrb,
+:root[data-reduced-motion='true'] .tradeFlowOrb,
+:root[data-motion-tier='reduced'] .tradeFlowPlatEmblem.is-gain::after,
+:root[data-reduced-motion='true'] .tradeFlowPlatEmblem.is-gain::after{animation:none;opacity:0}

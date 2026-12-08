@@ -8,6 +8,9 @@
  *   - Channel-specific outbound dispatch request builders
  */
 import { timingSafeEqual } from 'node:crypto';
+import { isPrivateOrReservedIp, isPublicHttpsUrl } from '../_shared/net-guard.mjs';
+
+export { isPrivateOrReservedIp, isPublicHttpsUrl };
 
 export const ALLOWED_CHANNELS = new Set(['discord', 'telegram', 'bark', 'webpush']);
 
@@ -91,75 +94,6 @@ export class SlidingWindowRateLimiter {
     list.push(now);
     this.buckets.set(key, list);
     return { allowed: true, remaining: this.maxRequests - list.length, retryAfterSec: 0 };
-  }
-}
-
-export function isPrivateOrReservedIp(rawIp) {
-  const ip = String(rawIp ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!ip) return true;
-  if (ip === '::' || ip === '::1') return true;
-
-  if (ip.startsWith('::ffff:')) {
-    const tail = ip.slice(7);
-    if (tail.includes('.')) return isPrivateOrReservedIp(tail);
-    const hexParts = tail.split(':');
-    if (hexParts.length === 2) {
-      const hi = parseInt(hexParts[0], 16);
-      const lo = parseInt(hexParts[1], 16);
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        const mapped = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-        return isPrivateOrReservedIp(mapped);
-      }
-    }
-    return true;
-  }
-
-  if (ip.includes(':')) {
-    if (
-      /^f[cd][0-9a-f]{2}:/.test(ip) ||
-      /^fe[89ab][0-9a-f]:/.test(ip) ||
-      /^fe[cdef][0-9a-f]:/.test(ip) ||
-      /^ff[0-9a-f]{2}:/.test(ip) ||
-      ip.startsWith('64:ff9b:') ||
-      ip.startsWith('::')
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
-  if (!ipv4Match) return false;
-  const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-export function isPublicHttpsUrl(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    if (u.protocol !== 'https:') return false;
-    if (u.username || u.password) return false;
-    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      !host ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      /^\d+$/.test(host) ||
-      isPrivateOrReservedIp(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
   }
 }
 

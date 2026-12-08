@@ -144,7 +144,7 @@ const CYCLE_STATE_EN: Record<string, string> = {
 
 const BOUNTY_SYNDICATES = [
   { id: 'all', zh: '全部平原/势力', en: 'Any Syndicate' },
-  { id: 'OstronSyndicate', zh: '希图斯 · 欧斯托隆', en: 'Cetus · Ostron' },
+  { id: 'CetusSyndicate', zh: '希图斯 · 欧斯托隆', en: 'Cetus · Ostron' },
   { id: 'SolarisSyndicate', zh: '福尔图娜 · 索拉里斯', en: 'Fortuna · Solaris' },
   { id: 'EntratiSyndicate', zh: '殁世幽都 · 英择谛', en: 'Necralisk · Entrati' },
   { id: 'ZarimanSyndicate', zh: '扎里曼 · 坚守者', en: 'Zariman · Holdfasts' },

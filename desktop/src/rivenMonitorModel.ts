@@ -70,27 +70,27 @@ export function rivenSearchBody(wanted?:Wanted):Record<string,unknown>{
  return body;
 }
 export class RivenMonitorEngine{
- private scope:string|null=null;private data:MonitorData=empty();private generation=0;private running=false;private pendingTick=false;private loadError='';
+ private scope:string|null=null;private data:MonitorData=empty();private generation=0;private running=false;private pendingTick=false;private pendingForce=false;private loadError='';
  private storage:Storage;private fetch:(weapon:string,platform:string,wanted?:Wanted)=>Promise<Auction[]>;private changed:()=>void;private now:()=>number;
  private delivery:((receipt:MonitorReceipt)=>Promise<{deliveryError?:string|null}>)|null=null;private deliveryGeneration=0;
  constructor(storage:Storage,fetch:(weapon:string,platform:string,wanted?:Wanted)=>Promise<Auction[]>,changed:()=>void,now=Date.now){this.storage=storage;this.fetch=fetch;this.changed=changed;this.now=now;}
  getSnapshot(){return {scope:this.scope,data:this.data,running:this.running,error:this.loadError};}
  setDelivery(delivery:((receipt:MonitorReceipt)=>Promise<{deliveryError?:string|null}>)|null){this.delivery=delivery;this.deliveryGeneration++;}
- setScope(scope:string|null){if(scope===this.scope)return;this.scope=scope;this.generation++;this.pendingTick=false;this.data=empty();this.loadError='';try{if(scope)this.data=parseMonitorData(this.storage.getItem('myframe.riven.monitor.v1:'+scope));}catch(e){this.loadError=String(e);}this.changed();}
+ setScope(scope:string|null){if(scope===this.scope)return;this.scope=scope;this.generation++;this.pendingTick=false;this.pendingForce=false;this.data=empty();this.loadError='';try{if(scope)this.data=parseMonitorData(this.storage.getItem('myframe.riven.monitor.v1:'+scope));}catch(e){this.loadError=String(e);}this.changed();}
  private persist(){if(!this.scope)throw Error('请先登录市场账号');if(this.loadError)throw Error(this.loadError);this.storage.setItem('myframe.riven.monitor.v1:'+this.scope,JSON.stringify(this.data));this.changed();}
  save(config:MonitorConfig){if(!validConfig(config))throw Error('名称、筛选或轮询间隔无效');if(!this.data.configs.some(c=>c.id===config.id)&&this.data.configs.length>=20)throw Error('最多保存20个查询');const old=this.data;const exists=this.data.configs.find(c=>c.id===config.id);this.data={...this.data,configs:[...this.data.configs.filter(c=>c.id!==config.id),structuredClone(config)],states:{...this.data.states}};if(exists&&JSON.stringify(exists.wanted)!==JSON.stringify(config.wanted))delete this.data.states[config.id];try{this.persist();}catch(e){this.data=old;throw e;}}
  toggle(id:string){const c=this.data.configs.find(c=>c.id===id);if(!c)return;this.save({...c,enabled:!c.enabled});}
  remove(id:string){const old=this.data;const states={...this.data.states};delete states[id];this.data={...this.data,configs:this.data.configs.filter(c=>c.id!==id),states};try{this.persist();}catch(e){this.data=old;throw e;}}
  markRead(id:string){const old=this.data;this.data={...this.data,receipts:this.data.receipts.map(r=>r.id===id?{...r,read:true}:r)};try{this.persist();}catch(e){this.data=old;throw e;}}
- async tick(){
-  if(this.running){if(this.scope&&!this.loadError)this.pendingTick=true;return;}
+ async tick(force=false){
+  if(this.running){if(this.scope&&!this.loadError){this.pendingTick=true;if(force)this.pendingForce=true;}return;}
   if(!this.scope||this.loadError)return;const scope=this.scope,generation=this.generation,deliveryGeneration=this.deliveryGeneration;const platform=JSON.parse(scope)[0] as string;
   this.running=true;this.changed();const books=new Map<string,Auction[]>();let uncachedWeapons=0;
   try{
    const ordered=[...this.data.configs].sort((a,b)=>(this.data.states[a.id]?.nextCheck??0)-(this.data.states[b.id]?.nextCheck??0));
    for(const config of ordered){
     if(generation!==this.generation)break;const current=this.data.configs.find(c=>c.id===config.id);const state=this.data.states[config.id]??initial();
-    if(!current?.enabled||state.nextCheck>this.now())continue;
+    if(!current?.enabled||(!force&&state.nextCheck>this.now()))continue;
     try{
      const bookKey=config.wanted.weaponSlug+':'+JSON.stringify(rivenSearchBody(config.wanted));
      let rows=books.get(bookKey);
@@ -143,9 +143,11 @@ export class RivenMonitorEngine{
   }finally{
    this.running=false;
    const rerun=this.pendingTick&&!!this.scope&&!this.loadError;
+   const rerunForce=this.pendingForce;
    this.pendingTick=false;
+   this.pendingForce=false;
    this.changed();
-   if(rerun)void this.tick();
+   if(rerun)void this.tick(rerunForce);
   }
  }
 }

@@ -1,7 +1,59 @@
-export type MarketPreferences={bulkOrderPriceSource:'live'|'local-cache'|'aleca-public';marketInGameOnly:boolean;autoKeepEnabled:boolean;skipWarningAutoKeep:boolean;autoCompleteTrades:boolean};
+import {
+ DEFAULT_MARKET_REPRICE_STRATEGY,
+ parseMarketRepriceStrategy,
+ type MarketRepriceStrategy,
+} from './marketPricingStrategyModel.ts';
+
+export type MarketPreferences={
+ bulkOrderPriceSource:'live'|'local-cache'|'aleca-public';
+ marketInGameOnly:boolean;
+ autoKeepEnabled:boolean;
+ skipWarningAutoKeep:boolean;
+ autoCompleteTrades:boolean;
+ autoPositiveReviewOnPurchase:boolean;
+ autoTradeDelaySeconds:number;
+ reprice:MarketRepriceStrategy;
+};
+
+export const AUTO_TRADE_DELAY_OPTIONS=[2,3,5,8,10] as const;
+export const DEFAULT_AUTO_TRADE_DELAY_SECONDS=3;
+
+export function clampAutoTradeDelaySeconds(value:unknown,fallback=DEFAULT_AUTO_TRADE_DELAY_SECONDS):number{
+ const parsed=typeof value==='number'?value:typeof value==='string'?Number(value):NaN;
+ if(!Number.isFinite(parsed))return fallback;
+ return Math.min(10,Math.max(1,Math.round(parsed)));
+}
+
 export const marketPreferenceKey='myframe.market.preferences.v1',marketPreferenceEvent='myframe-market-preferences-changed';
-export const marketPreferenceDefaults:MarketPreferences={bulkOrderPriceSource:'aleca-public',marketInGameOnly:true,autoKeepEnabled:false,skipWarningAutoKeep:false,autoCompleteTrades:true};
-export function parseMarketPreferences(raw:string|null):MarketPreferences{try{const v=JSON.parse(raw??'{}');return {bulkOrderPriceSource:v?.bulkOrderPriceSource==='live'?'live':v?.bulkOrderPriceSource==='local-cache'?'local-cache':'aleca-public',marketInGameOnly:typeof v?.marketInGameOnly==='boolean'?v.marketInGameOnly:true,autoKeepEnabled:v?.autoKeepEnabled===true,skipWarningAutoKeep:v?.skipWarningAutoKeep===true,autoCompleteTrades:v?.autoCompleteTrades!==false};}catch{return {...marketPreferenceDefaults};}}
+export const marketPreferenceDefaults:MarketPreferences={
+ bulkOrderPriceSource:'aleca-public',
+ marketInGameOnly:true,
+ autoKeepEnabled:false,
+ skipWarningAutoKeep:false,
+ autoCompleteTrades:true,
+ autoPositiveReviewOnPurchase:true,
+ autoTradeDelaySeconds:DEFAULT_AUTO_TRADE_DELAY_SECONDS,
+ reprice:{...DEFAULT_MARKET_REPRICE_STRATEGY},
+};
+
+export function parseMarketPreferences(raw:string|null):MarketPreferences{
+ try{
+  const v=JSON.parse(raw??'{}');
+  return {
+   bulkOrderPriceSource:v?.bulkOrderPriceSource==='live'?'live':v?.bulkOrderPriceSource==='local-cache'?'local-cache':'aleca-public',
+   marketInGameOnly:typeof v?.marketInGameOnly==='boolean'?v.marketInGameOnly:true,
+   autoKeepEnabled:v?.autoKeepEnabled===true,
+   skipWarningAutoKeep:v?.skipWarningAutoKeep===true,
+   autoCompleteTrades:v?.autoCompleteTrades!==false,
+   autoPositiveReviewOnPurchase:v?.autoPositiveReviewOnPurchase!==false,
+   autoTradeDelaySeconds:clampAutoTradeDelaySeconds(v?.autoTradeDelaySeconds,DEFAULT_AUTO_TRADE_DELAY_SECONDS),
+   reprice:parseMarketRepriceStrategy(v?.reprice),
+  };
+ }catch{
+  return {...marketPreferenceDefaults,reprice:{...DEFAULT_MARKET_REPRICE_STRATEGY}};
+ }
+}
+
 export const marketAutoKey=(accountId:string,platform:string)=>'myframe.marketAuto.v1:'+JSON.stringify([accountId,platform]);
 export const restoreMarketAuto=(prefs:MarketPreferences,raw:string|null)=>prefs.autoKeepEnabled&&raw==='true';
 type Store={getItem:(key:string)=>string|null;setItem:(key:string,value:string)=>void};

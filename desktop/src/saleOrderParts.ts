@@ -32,6 +32,12 @@ export function saleOrderParts(parts:readonly SalePartIdentity[],market:readonly
   if(sets===null)return null;
   const matches=sets.filter(s=>!!item.slug&&s.slug===item.slug);
   const options=matches.length?matches:sets.filter(s=>!!item.gameRef&&s.id===item.gameRef);
+  if(options.length===0){
+   const baseSlug=item.slug?.endsWith('_set')?item.slug.slice(0,-4):'';
+   const mayAffectTracked=!!baseSlug&&parts.some(p=>p.slug&&(p.slug===baseSlug||p.slug.startsWith(`${baseSlug}_`)));
+   if(!mayAffectTracked&&!item.tags?.includes('prime')&&!baseSlug.includes('_prime'))return result;
+   return null;
+  }
   if(options.length!==1||options[0].parts===null||!options[0].parts.length)return null;
   for(const part of options[0].parts){
    if(!part.itemId||!Number.isSafeInteger(part.quantity)||part.quantity<=0||part.quantity>2147483647)return null;

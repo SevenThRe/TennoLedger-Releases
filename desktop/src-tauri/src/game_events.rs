@@ -15,7 +15,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -621,15 +621,50 @@ fn is_orbiter_return_line(line: &str) -> bool {
 }
 fn is_trade_confirm_start(line: &str) -> bool {
     line.contains("Are you sure you want to accept this trade? You are offering")
+        || line.contains("确定接受这项交易")
+        || line.contains("確定接受這項交易")
         || line.contains("你确定要接受这次交易")
         || line.contains("你确定要接受该交易")
         || line.contains("你确定要接受此交易")
+        || line.contains("你确定要接受这项交易")
         || line.contains("您确定要接受这次交易")
+        || line.contains("您确定要接受这项交易")
         || line.contains("你確定要接受這次交易")
         || line.contains("你確定要接受該交易")
         || line.contains("你確定要接受此交易")
+        || line.contains("你確定要接受這項交易")
         || line.contains("您確定要接受這次交易")
+        || line.contains("您確定要接受這項交易")
         || line.contains("是否接受此次交易")
+        || line.contains("是否接受这项交易")
+        || line.contains("是否接受這項交易")
+}
+fn is_trade_dialog_cancelled(line: &str) -> bool {
+    if line.contains("Dialog.lua: SendResult_MENU_CANCEL") {
+        return true;
+    }
+    if let Some((_, rest)) = line.split_once("Dialog.lua: Dialog::SendResult(") {
+        if let Some((code, _)) = rest.split_once(')') {
+            if code.trim() != "4" {
+                return true;
+            }
+        }
+    }
+    if line.contains("Trade.lua: DBG: HudVis 0") {
+        return true;
+    }
+    let ok_dialog = line.contains("Dialog::CreateOk(description=")
+        || line.contains("Dialog::CreateOkCancel(description=");
+    ok_dialog
+        && (line.contains("The trade failed")
+            || line.contains("trade was cancelled")
+            || line.contains("trade was canceled")
+            || line.contains("交易失败")
+            || line.contains("交易失敗")
+            || line.contains("交易已取消")
+            || line.contains("交易被取消")
+            || line.contains("/Lotus/Language/Menu/TradeFailed")
+            || line.contains("/Lotus/Language/Menu/TradeCancelled"))
 }
 fn is_riven_cycle_dialog(line: &str) -> bool {
     line.contains("Dialog::CreateOkCancel(description=")
@@ -1003,8 +1038,12 @@ impl Parser {
                     lines: trade.lines,
                 });
             }
-        } else if line.contains("Dialog.lua: Dialog::SendResult(4)") {
+        } else if is_trade_dialog_cancelled(line) {
             self.trade = None;
+        } else if line.contains("Dialog.lua: Dialog::SendResult(4)") {
+            if let Some(trade) = &mut self.trade {
+                trade.dialog_closed = true;
+            }
         } else if let Some(trade) = &mut self.trade {
             if !trade.dialog_closed {
                 if trade.lines.len() < 100
@@ -1075,16 +1114,66 @@ fn lookup(catalog: &collection::Catalog) -> BTreeMap<String, BTreeSet<String>> {
         serde_json::from_str(include_str!("../../public/inventory-tradables.json"))
             .unwrap_or_default();
     let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut insert_name = |raw: &str, id: &str| {
+        if raw.is_empty() || raw.contains('\u{fffd}') {
+            return;
+        }
+        let cleaned = clean(raw).to_lowercase();
+        if !cleaned.is_empty() {
+            names.entry(cleaned).or_default().insert(id.to_owned());
+        }
+    };
+    let mut parents_by_part: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for item in &catalog.items {
+        if let Some(recipe) = &item.recipe {
+            for part in &recipe.parts {
+                parents_by_part
+                    .entry(part.item_id.as_str())
+                    .or_default()
+                    .push((item.name.as_str(), item.zh.as_str()));
+            }
+        }
+    }
     for i in &catalog.items {
         if !tradables.contains_key(&i.id) {
             continue;
         }
-        for name in [&i.name, &i.zh] {
-            if !name.is_empty() && !name.contains('\u{fffd}') {
-                names
-                    .entry(clean(name).to_lowercase())
-                    .or_default()
-                    .insert(i.id.clone());
+        insert_name(&i.name, &i.id);
+        insert_name(&i.zh, &i.id);
+        if let Some(parents) = parents_by_part.get(i.id.as_str()) {
+            if parents.len() == 1 {
+                let (parent_en, parent_zh) = parents[0];
+                let part_en = i.name.trim();
+                let part_zh = if !i.zh.trim().is_empty() {
+                    i.zh.trim()
+                } else if part_en.eq_ignore_ascii_case("blueprint") {
+                    "蓝图"
+                } else {
+                    ""
+                };
+                if !parent_en.is_empty()
+                    && !part_en.is_empty()
+                    && !part_en.to_lowercase().contains(&parent_en.to_lowercase())
+                {
+                    insert_name(&format!("{parent_en} {part_en}"), &i.id);
+                }
+                let zh_parent = if !parent_zh.trim().is_empty() {
+                    parent_zh.trim()
+                } else {
+                    parent_en.trim()
+                };
+                if !zh_parent.is_empty()
+                    && !part_zh.is_empty()
+                    && !part_zh.to_lowercase().contains(&zh_parent.to_lowercase())
+                {
+                    insert_name(&format!("{zh_parent} {part_zh}"), &i.id);
+                }
+                if !parent_en.is_empty()
+                    && !part_zh.is_empty()
+                    && !part_zh.to_lowercase().contains(&parent_en.to_lowercase())
+                {
+                    insert_name(&format!("{parent_en} {part_zh}"), &i.id);
+                }
             }
         }
     }
@@ -1117,14 +1206,22 @@ fn strip_trade_offer_header(line: &str) -> Option<&str> {
         return Some(trim_header_sep(rest));
     }
     const ZH_STARTS: &[&str] = &[
+        "确定接受这项交易",
+        "確定接受這項交易",
         "你确定要接受",
         "你確定要接受",
         "您确定要接受",
         "您確定要接受",
         "是否接受此次交易",
+        "是否接受这项交易",
+        "是否接受這項交易",
     ];
     let marker = ZH_STARTS.iter().copied().find(|m| line.contains(m))?;
     const OFFER_PHRASES: &[&str] = &[
+        "你提供的道具是",
+        "你提供的物品是",
+        "您提供的道具是",
+        "您提供的物品是",
         "你将提供以下物品",
         "你將提供以下物品",
         "你将提供如下物品",
@@ -1135,6 +1232,8 @@ fn strip_trade_offer_header(line: &str) -> Option<&str> {
         "將提供以下物品",
         "将提供",
         "將提供",
+        "你提供的道具",
+        "你提供的物品",
     ];
     for phrase in OFFER_PHRASES {
         if let Some((_, rest)) = line.split_once(phrase) {
@@ -1165,6 +1264,14 @@ fn parse_trade_receive_header(line: &str) -> ReceiveHeader<'_> {
         return ReceiveHeader::Malformed;
     }
     const ZH_PREFIXES: &[&str] = &[
+        "而你将会从",
+        "而你將會從",
+        "而你将从",
+        "而你將從",
+        "你将会从",
+        "你將會從",
+        "你将从",
+        "你將從",
         "并且将从",
         "並且將從",
         "并将从",
@@ -1705,10 +1812,29 @@ fn dispatch_events(
                     Sha256::digest(format!("{scope}:{stamp}:{position}:conversation").as_bytes())
                 );
                 if let Some(safe_player) = sanitize_whisper_player(&player) {
+                    remember_recent_whisper_partner(scope, &safe_player);
                     let _ = app.emit(
                         "game-whisper-received",
                         whisper_payload(&id, scope, &safe_player, raw_text.as_deref(), at),
                     );
+                    if let Some(text) = raw_text.as_deref() {
+                        if let Some((intent, item_name, platinum, quantity)) =
+                            parse_wm_trade_inquiry(text)
+                        {
+                            notify_trade_whisper(
+                                app,
+                                scope,
+                                &id,
+                                Some(&safe_player),
+                                &intent,
+                                &item_name,
+                                platinum,
+                                quantity,
+                                "game-log",
+                                Some(&at.to_rfc3339()),
+                            );
+                        }
+                    }
                 }
                 if notify_world {
                     if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
@@ -2024,6 +2150,180 @@ impl Watcher {
         });
     }
 }
+fn whisper_partner_cache() -> &'static Mutex<BTreeMap<String, (String, Instant)>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, (String, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn trade_whisper_dedupe_cache() -> &'static Mutex<BTreeMap<String, Instant>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn remember_recent_whisper_partner(scope: &str, player: &str) {
+    if scope.is_empty() || player.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = whisper_partner_cache().lock() {
+        cache.insert(scope.to_owned(), (player.to_owned(), Instant::now()));
+        if cache.len() > 16 {
+            cache.retain(|_, (_, ts)| ts.elapsed() <= Duration::from_secs(60));
+        }
+    }
+}
+
+fn recent_whisper_partner(scope: &str) -> Option<String> {
+    let cache = whisper_partner_cache().lock().ok()?;
+    let (player, ts) = cache.get(scope)?;
+    (ts.elapsed() <= Duration::from_secs(45)).then(|| player.clone())
+}
+
+fn extract_delimited_item(text: &str) -> Option<(&str, &str)> {
+    for (open, close) in [('"', '"'), ('“', '”'), ('[', ']'), ('【', '】')] {
+        if let Some(start) = text.find(open) {
+            let rest = &text[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                let item = rest[..end].trim();
+                if !item.is_empty() && item.chars().count() <= 120 {
+                    return Some((item, &rest[end + close.len_utf8()..]));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_first_u64_before_unit(text: &str, units: &[&str]) -> Option<u64> {
+    let lower = text.to_lowercase();
+    for unit in units {
+        if let Some(pos) = lower.find(unit) {
+            let before = lower[..pos].trim_end();
+            let digits: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(val) = digits.parse::<u64>() {
+                if val > 0 && val <= 1_000_000_000 {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_optional_quantity(text: &str) -> u32 {
+    let lower = text.to_lowercase();
+    for marker in ["quantity:", "quantity ", "×", "x"] {
+        if let Some(pos) = lower.find(marker) {
+            let after = lower[pos + marker.len()..].trim_start();
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(qty) = digits.parse::<u32>() {
+                if (1..=999).contains(&qty) {
+                    return qty;
+                }
+            }
+        }
+    }
+    1
+}
+
+pub(crate) fn parse_wm_trade_inquiry(text: &str) -> Option<(String, String, u64, u32)> {
+    let lower = text.to_lowercase();
+    let (intent, after_intent) = if let Some(pos) = lower.find("want to buy") {
+        ("buy", &text[pos + "want to buy".len()..])
+    } else if let Some(pos) = lower.find("would like to buy") {
+        ("buy", &text[pos + "would like to buy".len()..])
+    } else if let Some(pos) = lower.find("want to sell") {
+        ("sell", &text[pos + "want to sell".len()..])
+    } else if let Some(pos) = lower.find("would like to sell") {
+        ("sell", &text[pos + "would like to sell".len()..])
+    } else if let Some(pos) = text.find("购买") {
+        ("buy", &text[pos + "购买".len()..])
+    } else if let Some(pos) = text.find("收购") {
+        ("buy", &text[pos + "收购".len()..])
+    } else if let Some(pos) = text.find("出售") {
+        ("sell", &text[pos + "出售".len()..])
+    } else {
+        return None;
+    };
+    let (item_name, tail) = extract_delimited_item(after_intent)?;
+    let platinum = parse_first_u64_before_unit(tail, &["platinum", "plat", "白金", "p"])?;
+    let quantity = parse_optional_quantity(tail);
+    Some((intent.to_owned(), item_name.to_owned(), platinum, quantity))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn notify_trade_whisper(
+    app: &tauri::AppHandle,
+    scope: &str,
+    raw_id: &str,
+    partner: Option<&str>,
+    intent: &str,
+    item_name: &str,
+    platinum: u64,
+    quantity: u32,
+    source: &str,
+    captured_at: Option<&str>,
+) {
+    let clean_item = item_name.trim();
+    if clean_item.is_empty() || platinum == 0 {
+        return;
+    }
+    let normalized_intent = match intent.to_lowercase().as_str() {
+        "sell" | "出售" => "sell",
+        _ => "buy",
+    };
+    let clean_partner = partner
+        .and_then(sanitize_whisper_player)
+        .or_else(|| recent_whisper_partner(scope));
+    let dedupe_key = format!(
+        "{scope}:{normalized_intent}:{}:{platinum}:{quantity}",
+        clean_item.to_lowercase()
+    );
+    let now = Instant::now();
+    if let Ok(mut cache) = trade_whisper_dedupe_cache().lock() {
+        cache.retain(|_, ts| now.duration_since(*ts) <= Duration::from_secs(45));
+        if cache.contains_key(&dedupe_key) {
+            return;
+        }
+        cache.insert(dedupe_key, now);
+    }
+    let event_id = if raw_id.trim().is_empty() {
+        format!(
+            "whisper-{:x}",
+            Sha256::digest(
+                format!("{scope}:{normalized_intent}:{clean_item}:{platinum}:{quantity}").as_bytes()
+            )
+        )
+    } else {
+        raw_id.trim().to_owned()
+    };
+    let timestamp = captured_at
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let payload = json!({
+        "id": event_id,
+        "accountScope": scope,
+        "partner": clean_partner,
+        "intent": normalized_intent,
+        "itemName": clean_item,
+        "platinum": platinum,
+        "quantity": quantity.max(1),
+        "source": source,
+        "capturedAt": timestamp,
+    });
+    let _ = app.emit("trade-whisper-detected", &payload);
+    if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+        let _ = overlays.show(app, "trade-whisper", payload, false);
+    }
+}
+
 #[tauri::command]
 pub fn game_recent_trade_finishes(
     expected_scope: String,
@@ -2237,7 +2537,7 @@ mod tests {
     }
 
     #[test]
-    fn dialog_send_result_4_clears_stale_pending_trade_and_zh_success_emits_trade() {
+    fn dialog_cancel_clears_stale_pending_trade_while_send_result_4_accepts() {
         let now = chrono::Utc::now();
         let mut p = Parser::default();
         p.line(
@@ -2247,7 +2547,7 @@ mod tests {
         );
         p.line("白金 x 25", 11, now);
         p.line("并从 PartnerA 处收到以下物品：", 12, now);
-        p.line("Dialog.lua: Dialog::SendResult(4)", 13, now);
+        p.line("Dialog.lua: Dialog::SendResult(5)", 13, now);
         assert!(p
             .line("Dialog.lua: Dialog::CreateOk(description=交易成功！, ", 14, now)
             .is_empty());
@@ -2259,7 +2559,8 @@ mod tests {
         );
         p.line("白金 x 30", 21, now);
         p.line("並從 PartnerB 收到以下物品：", 22, now);
-        let events = p.line("Dialog.lua: Dialog::CreateOk(description=交易成功！, ", 23, now);
+        p.line("Dialog.lua: Dialog::SendResult(4)", 23, now);
+        let events = p.line("Dialog.lua: Dialog::CreateOk(description=交易成功！, ", 24, now);
         assert!(matches!(events.as_slice(), [Event::Trade { offset: 20, .. }]));
     }
 
@@ -2851,14 +3152,33 @@ mod tests {
         assert_eq!(parsed.received.len(), 1);
         assert_eq!(parsed.received[0].quantity, 20);
 
-        // Verify SendResult(4) and 15-min timeout still cancel a closed pending trade.
+        // Verify SendResult(4) (OK/Confirm) keeps the pending trade alive for TradeSuccess,
+        // while cancel results (SendResult(5) / SendResult_MENU_CANCEL / HudVis 0) and 15-min timeout clear it.
         p.line(
             "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
             1000,
             now,
         );
-        assert!(p.line("Dialog.lua: Dialog::SendResult(4)", 1001, now).is_empty());
-        assert!(p.line("The trade was successful!, ", 1002, now).is_empty());
+        assert!(p.line("Dialog.lua: SendResult_MENU_SELECT()", 1001, now).is_empty());
+        assert!(p.line("Dialog.lua: Dialog::SendResult(4)", 1002, now).is_empty());
+        let accepted = p.line("The trade was successful!, ", 1003, now);
+        assert!(matches!(accepted.as_slice(), [Event::Trade { offset: 1000, .. }]));
+
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
+            1004,
+            now,
+        );
+        assert!(p.line("Dialog.lua: Dialog::SendResult(5)", 1005, now).is_empty());
+        assert!(p.line("The trade was successful!, ", 1006, now).is_empty());
+
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
+            1007,
+            now,
+        );
+        assert!(p.line("2500.394 Script [Info]: Trade.lua: DBG: HudVis 0", 1008, now).is_empty());
+        assert!(p.line("The trade was successful!, ", 1009, now).is_empty());
 
         p.line(
             "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
@@ -2872,6 +3192,88 @@ mod tests {
                 now + chrono::Duration::minutes(16),
             )
             .is_empty());
+    }
+
+    #[test]
+    fn real_chinese_dojo_trade_survives_send_result_4_and_resolves_item_and_partner() {
+        let catalog = collection::catalog().unwrap();
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+
+        let log_lines = [
+            "2494.021 Script [Info]: Dialog.lua: Dialog::CreateOkCancel(description=确定接受这项交易？你提供的道具是：",
+            "",
+            "Citrine Prime 机体 蓝图",
+            "",
+            "",
+            "",
+            "而你将会从 MengLuoMuXue\u{e000} 处收到：",
+            "",
+            "白金 × 4, title= leftItem=/Menu/Confirm_Item_Ok, rightItem=/Menu/Confirm_Item_Cancel)",
+            "2495.113 Sys [Info]: WM_ACTIVATEAPP 0",
+            "2498.632 Script [Info]: Dialog.lua: SendResult_MENU_SELECT()",
+            "2498.632 Script [Info]: Dialog.lua: Dialog::SendResult(4)",
+        ];
+        for (idx, line) in log_lines.iter().enumerate() {
+            assert!(
+                p.line(line, 34121 + idx as u64, now).is_empty(),
+                "unexpected early event on line {idx}: {line}"
+            );
+        }
+        let emitted = p.line(
+            "2499.769 Script [Info]: Dialog.lua: Dialog::CreateOk(description=交易成功！, title= leftItem=/Menu/Confirm_Item_Ok)",
+            34141,
+            now + chrono::Duration::seconds(5),
+        );
+        let lines = match emitted.as_slice() {
+            [Event::Trade { offset: 34121, lines }] => lines.clone(),
+            other => panic!("expected real Chinese Trade event, got {other:?}"),
+        };
+        let parsed = parse_trade(
+            "real-zh-dojo".into(),
+            "scope".into(),
+            &lines,
+            &catalog,
+            now.to_rfc3339(),
+        );
+        assert!(parsed.complete, "expected complete trade, got {parsed:?}");
+        assert_eq!(parsed.partner, "MengLuoMuXue");
+        assert_eq!(parsed.kind, "sale");
+        assert_eq!(parsed.platinum, Some(4));
+        assert_eq!(parsed.sent.len(), 1);
+        assert_eq!(
+            parsed.sent[0].item_id.as_deref(),
+            Some("/Lotus/Types/Recipes/WarframeRecipes/CitrinePrimeChassisBlueprint")
+        );
+        assert_eq!(parsed.sent[0].quantity, 1);
+        assert_eq!(parsed.received.len(), 1);
+        assert_eq!(parsed.received[0].item_id.as_deref(), Some("/AF_Special/Platinum"));
+        assert_eq!(parsed.received[0].quantity, 4);
+
+        // Also verify bare/empty-zh tradable Prime blueprints resolve via unique parent recipe
+        // (both localized parent name and English parent + Chinese part suffix).
+        for bp_label in ["鹦鹉螺 Prime 蓝图", "Nautilus Prime 蓝图"] {
+            let bare_lines = vec![
+                "Dialog.lua: Dialog::CreateOkCancel(description=确定接受这项交易？你提供的道具是：".into(),
+                bp_label.into(),
+                "而你将会从 TennoBuyer\u{e000} 处收到：".into(),
+                "白金 × 12, title= leftItem=/Menu/Confirm_Item_Ok, rightItem=/Menu/Confirm_Item_Cancel)".into(),
+            ];
+            let parsed_bare = parse_trade(
+                "bare-zh-prime".into(),
+                "scope".into(),
+                &bare_lines,
+                &catalog,
+                now.to_rfc3339(),
+            );
+            assert!(parsed_bare.complete, "expected {bp_label} resolved, got {parsed_bare:?}");
+            assert_eq!(parsed_bare.partner, "TennoBuyer");
+            assert_eq!(parsed_bare.platinum, Some(12));
+            assert_eq!(
+                parsed_bare.sent[0].item_id.as_deref(),
+                Some("/Lotus/Types/Recipes/SentinelRecipes/NautilusPrimeSentinelBlueprint")
+            );
+        }
     }
 
     #[test]
@@ -3212,5 +3614,25 @@ mod tests {
         assert!(confirmed
             .iter()
             .any(|e| matches!(e, Event::RecommendationClosed)));
+    }
+
+    #[test]
+    fn parses_en_and_zh_warframe_market_trade_inquiries() {
+        let got = parse_wm_trade_inquiry(
+            r#"Hi! I want to buy: "Sarofang Prime Handle" for 2 platinum. (warframe.market)"#,
+        );
+        assert_eq!(
+            got,
+            Some(("buy".into(), "Sarofang Prime Handle".into(), 2, 1))
+        );
+
+        let zh = parse_wm_trade_inquiry(r#"你好，我想购买："沙罗之牙 Prime 握柄" 2 白金 x2"#);
+        assert_eq!(
+            zh,
+            Some(("buy".into(), "沙罗之牙 Prime 握柄".into(), 2, 2))
+        );
+
+        let sell = parse_wm_trade_inquiry("I would like to sell [Serration] for 15p");
+        assert_eq!(sell, Some(("sell".into(), "Serration".into(), 15, 1)));
     }
 }

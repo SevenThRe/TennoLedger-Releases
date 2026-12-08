@@ -111,3 +111,15 @@ test('itemName strips raw Warframe markup tags and collapses duplicated prefixes
   assert.doesNotMatch(zhLabel,dupPrefix,`Duplicate prefix in resolved ZH name for ${item.id}: ${zhLabel}`);
  }
 });
+
+test('Requiem relic rewards resolve full blueprint, Ayatan Star, and Riven Sliver names',()=>{
+ const catalog=JSON.parse(readFileSync(new URL('../public/catalog.json',import.meta.url),'utf8')) as {items:{id:string;name:string;zh?:string;recipe?:{parts:{itemId:string}[]};displayParts?:{itemId:string}[]}[]};
+ const byId=new Map(catalog.items.map(i=>[i.id,i]));
+ const zh=craftingNames(byId,false),en=craftingNames(byId,true);
+ assert.equal(zh('/Lotus/Types/Recipes/Components/WeaponUtilityUnlockerBlueprint'),'武器特殊功能槽连接器 蓝图');
+ assert.equal(en('/Lotus/Types/Recipes/Components/WeaponUtilityUnlockerBlueprint'),'Exilus Weapon Adapter Blueprint');
+ assert.equal(zh('/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB'),'阿耶檀识琥珀星');
+ assert.equal(en('/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB'),'Ayatan Amber Star');
+ assert.equal(zh('/Lotus/Types/Items/MiscItems/RivenFragment'),'裂罅碎块');
+ assert.equal(en('/Lotus/Types/Items/MiscItems/RivenFragment'),'Riven Sliver');
+});

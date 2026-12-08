@@ -44,7 +44,7 @@ function ownedForOrder(m:Row,local:Row|undefined,snapshot:Row|null,sources:Row|n
   return amounts.includes(null)?null:Math.min(...amounts);
  }
  const id=m.gameRef||local?.id;
- if(id&&m.maxRank!=null&&(['mod','arcane'].includes(local?.category)||m.tags?.some((tag:string)=>['mod','arcane'].includes(tag)))){
+ if(id&&m.maxRank!=null&&(['mod','arcane'].includes(local?.category)||m.tags?.some((tag:string)=>tag==='mod'||tag==='arcane'||tag==='arcane_enhancement'))){
   if(!takeRankIntoAccount)return count(id);
   const all=snapshot.upgradeCountsByRank,rank=order?.rank??0;
   if(!all||!Number.isInteger(rank)||rank<0||rank>m.maxRank)return null;
@@ -54,7 +54,7 @@ function ownedForOrder(m:Row,local:Row|undefined,snapshot:Row|null,sources:Row|n
  return id?count(id):null;
 }
 const variant=(r:Row)=>[r.rank??0,r.subtype??null,r.charges??null,r.amberStars??null,r.cyanStars??null];
-export const orderQuoteKey=(r:Row)=>JSON.stringify([r.itemId,...variant(r)]);
+export const orderQuoteKey=(r:Row)=>JSON.stringify([r.itemId,r.type==='buy'?'buy':'sell',...variant(r)]);
 export function marketOrderQuotes(rows:Row[],target:Row,includeOffline=false):Row[]{
  const expected=JSON.stringify(variant(target));
  return rows.filter(r=>r&&['sell','buy'].includes(r.type)&&r.visible!==false&&Number.isInteger(r.quantity)&&r.quantity>0&&Number.isInteger(r.perTrade??1)&&(r.perTrade??1)>0&&(r.perTrade??1)<=r.quantity&&(includeOffline?['online','ingame','offline']:['online','ingame']).includes(r.user?.status)&&JSON.stringify(variant(r))===expected&&Number.isFinite(r.platinum)&&r.platinum>0).sort((a,b)=>a.type!==b.type?(a.type==='sell'?-1:1):(a.type==='sell'?1:-1)*(a.platinum/(a.perTrade??1)-b.platinum/(b.perTrade??1)));

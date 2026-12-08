@@ -289,3 +289,55 @@ test('unexpected internal errors map to 500 without leaking raw exception detail
     await ctx.close();
   }
 });
+
+test('check-update controlSignature verifies full update.manifest including signature and notes', async () => {
+  const kp = generateControlKeypair();
+  const ctx = await start({
+    adminToken: 'release-control-admin-secret',
+    signingPrivateKeyPem: kp.privateKeyPem,
+    signingPublicKeyPem: kp.publicKeyPem,
+  });
+  try {
+    const pub = await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer release-control-admin-secret',
+      },
+      body: JSON.stringify({
+        channel: 'stable',
+        version: '0.2.5',
+        rolloutPercent: 100,
+        downloadUrl: 'https://releases.tennoledger.example/0.2.5.zip',
+        sha256: 'a'.repeat(64),
+        signature: 'RWQ-minisign-sig-authentic',
+        notes: 'Security update',
+      }),
+    });
+    assert.equal(pub.status, 201);
+
+    const chk = await (
+      await fetch(`${ctx.baseUrl}/api/v1/check-update?channel=stable&currentVersion=0.2.0&deviceId=dev-sig`)
+    ).json();
+    assert.equal(chk.updateAvailable, true);
+    assert.equal(verifyControlPayload(chk.update.manifest, chk.update.controlSignature, kp.publicKeyPem), true);
+    assert.equal(
+      verifyControlPayload(
+        { ...chk.update.manifest, signature: 'RWQ-tampered' },
+        chk.update.controlSignature,
+        kp.publicKeyPem,
+      ),
+      false,
+    );
+    assert.equal(
+      verifyControlPayload(
+        { ...chk.update.manifest, notes: 'tampered' },
+        chk.update.controlSignature,
+        kp.publicKeyPem,
+      ),
+      false,
+    );
+  } finally {
+    await ctx.close();
+  }
+});

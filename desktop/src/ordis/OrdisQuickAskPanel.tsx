@@ -880,14 +880,13 @@ export function OrdisQuickAskPanel(props: OrdisQuickAskPanelProps) {
             ref={quickAskInputRef}
             rows={1}
             className="ordisChatInput"
-            disabled={aiDisabledNoKey}
             placeholder={
-              aiDisabledBanner
-                ? aiDisabledBanner.placeholder
-                : voiceCaptureState === 'listening'
-                  ? L('正在聆听，请说话…（再次点击麦克风结束）', 'Listening… click mic to finish')
-                  : voiceCaptureState === 'transcribing'
-                    ? L('正在转写语音…', 'Transcribing voice…')
+              voiceCaptureState === 'listening'
+                ? L('正在聆听，请说话…（再次点击麦克风结束）', 'Listening… click mic to finish')
+                : voiceCaptureState === 'transcribing'
+                  ? L('正在转写语音…', 'Transcribing voice…')
+                  : aiDisabledBanner
+                    ? aiDisabledBanner.placeholder
                     : hasChatHistory
                       ? L('继续回复 Ordis…（支持 Ctrl+V 贴图）', 'Reply to Ordis… (Ctrl+V image)')
                       : L('问 Ordis 配卡、行情、日常规划，或 Ctrl+V 贴图…', 'Ask Ordis or Ctrl+V paste screenshot…')
@@ -920,7 +919,6 @@ export function OrdisQuickAskPanel(props: OrdisQuickAskPanelProps) {
           {voicePrefs.sttEnabled && (
             <button
               type="button"
-              disabled={aiDisabledNoKey}
               className={
                 'ordisQuickAskMicBtn' +
                 (voiceCaptureState === 'listening'
@@ -985,9 +983,7 @@ export function OrdisQuickAskPanel(props: OrdisQuickAskPanelProps) {
             <button
               type="button"
               className="ordisQuickAskSendBtn"
-              disabled={
-                aiDisabledNoKey || (!quickAskText.trim() && pendingImages.length === 0)
-              }
+              disabled={!quickAskText.trim() && pendingImages.length === 0}
               aria-label={L('发送给 Ordis', 'Send to Ordis')}
               title={L('发送 (Enter)', 'Send (Enter)')}
               onClick={onSubmitQuickAsk}

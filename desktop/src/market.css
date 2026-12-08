@@ -190,6 +190,7 @@
 .marketWorkspace .marketHeaderActions { position: relative; }
 .marketWorkspace .marketBulk { position: static; }
 .marketWorkspace .marketBulkMenu { position: absolute; top: calc(100% + 7px); right: 0; width: 310px; max-width: 100cqw; padding: 10px; border: 1px solid var(--ui-line-strong); border-radius: 10px; background: var(--color-bg-2); box-shadow: 0 14px 32px #0008; z-index: 6; }
+.marketWorkspace .marketBulkMenu.is-reprice { width: 396px; max-width: min(396px, 92vw); }
 .marketWorkspace .marketBulkHeading { display: flex; align-items: center; justify-content: space-between; padding-left: 7px; }
 .marketWorkspace .marketBulkHeading strong { font-size: 15px; font-weight: 500; }
 .marketWorkspace .marketBulkScope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 8px 0 4px; }
@@ -202,7 +203,7 @@
 .marketWorkspace .marketBulkMenu .marketBulkOption.danger { color: #f1a9b2; }
 .marketWorkspace .marketBulkConfirmation { padding: 10px 12px; border: 1px solid var(--ui-line); border-radius: 7px; background: var(--color-bg-1); font-size: 13px; }
 .marketWorkspace .marketBulkConfirmation > p { margin: 8px 0 12px; color: var(--color-navigation-hover); font-size: var(--ui-font-small, 12px); line-height: 19px; }
-.marketWorkspace .marketBulkConfirmation > div { display: flex; justify-content: flex-end; gap: 7px; }
+.marketWorkspace .marketBulkConfirmation:not(.marketBulkRepriceForm) > div { display: flex; justify-content: flex-end; gap: 7px; }
 .marketWorkspace .marketContractGrid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,330px),1fr)); gap: 10px; }
 .marketWorkspace .marketContract { display: flex; flex-direction: column; min-width: 0; border: 1px solid #baa0df38; border-radius: 10px; background: linear-gradient(145deg,#9871c514,transparent 65%),var(--color-bg-1); overflow: hidden; }
 .marketWorkspace .marketContractHeader { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px; }

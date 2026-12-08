@@ -7,6 +7,7 @@ import CraftingSelection from './CraftingSelection';
 import './craftingParity.css';
 import {initialTreeCamera,zoomTree,treePointer,treeMovement,fitTreeCamera,focusTreeCamera} from './treeViewport';
 import {craftingNames} from './itemNames';
+import {artworkSources} from './artworkModel';
 import {useEffect,useLayoutEffect,useState,useMemo,useRef,type ReactNode} from 'react';
 import {craftingDisplayTree,type TreeNode} from './craftingDisplay';
 import {craftingState,craftingQuantity,craftingDuration,type CraftingItem} from './craftingNodeModel';
@@ -18,7 +19,7 @@ export function TreeIcon({name}:{name:'craft'|'owned'|'missing'|'fit'|'minus'|'p
  const paths={craft:'m14 4 6 6-3 3-2-2L6 20l-3-3 9-9-2-2 4-2Z',owned:'m5 12 4 4L19 6',missing:'M12 3 2 21h20L12 3Zm0 6v5m0 3v1',fit:'M9 3H3v6M15 3h6v6M3 15v6h6M21 15v6h-6 M8 8h8v8H8Z',minus:'M5 12h14',plus:'M12 5v14M5 12h14',clock:'M12 7v5l3 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',back:'m10 5-7 7 7 7M3 12h18',external:'M14 3h7v7m0-7L10 14M10 3H3v18h18v-7',tree:'M12 8v4M5 16v-4h14v4 M8 2h8v6H8Z M2 16h6v6H2Z M16 16h6v6h-6Z',up:'M12 19V5m-6 6 6-6 6 6'};
  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]}/></svg>;
 }
-export function TreeImage({item}:{item?:CraftingItem}){const [fallback,setFallback]=useState(false);useEffect(()=>setFallback(false),[item?.id]);return <img draggable={false} src={fallback?(item?.imageUrl||'/reference/ui/question.png'):(item?.image||'/reference/ui/question.png')} alt="" onError={e=>{if(!fallback)setFallback(true);else e.currentTarget.src='/reference/ui/question.png';}}/>;}
+export function TreeImage({item}:{item?:CraftingItem}){const sources=artworkSources(item),fallback=sources.at(-1)!;const [failed,setFailed]=useState<string[]>([]);useEffect(()=>{setFailed([]);},[item?.id]);const src=sources.find(s=>!failed.includes(s))??fallback;return <img draggable={false} src={src} alt="" onError={()=>setFailed(old=>old.includes(src)?old:[...old,src])}/>;}
 type Selection={node:TreeNode;path:string};
 export default function CraftingModal({plan,items,en,busy,error,onClose,onRetry,counts={},complete=false,snapshot,onOpenRelated,onBack,backName}:{snapshot?:Inventory|null;counts?:Record<string,number>;complete?:boolean;plan:TreePlan|null;items:Map<string,CraftingItem>;en:boolean;busy:boolean;error:string;onClose:()=>void;onRetry?:()=>void;quantity:number;onQuantity:(n:number)=>void;onOpenRelated?:(id:string)=>void;onBack?:()=>void;backName?:string}){
  const L=(a:string,b:string)=>en?b:a;

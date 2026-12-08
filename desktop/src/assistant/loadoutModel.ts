@@ -15,6 +15,7 @@ import type { PlannerMod } from '../modPlannerModel.ts';
 import { modRankOwnership, modUpgradeCost } from '../modUpgradePlan.ts';
 import type { Riven } from '../rivenModel.ts';
 import { searchText } from '../searchText.ts';
+import { findShardFrame } from '../shardFocus.ts';
 import {
   computeConditionOverloadDamageMult,
   computeCritTierProfile,
@@ -1127,7 +1128,7 @@ export function resolveBuildLoadout(params: {
     const dropHint = firstSource
       ? `${firstSource.location}${firstSource.rotation ? ` (${firstSource.rotation})` : ''}${firstSource.chance != null ? ` ${firstSource.chance}%` : ''}`
       : detailDrop
-        ? `${detailDrop.location}${detailDrop.chance != null ? ` ${(detailDrop.chance * 100).toFixed(1)}%` : ''}`
+        ? `${detailDrop.location}${detailDrop.chance != null ? ` ${Number(detailDrop.chance).toFixed(1)}%` : ''}`
         : undefined;
 
     return {
@@ -1196,8 +1197,8 @@ export function resolveBuildLoadout(params: {
       : null;
 
   const archonShardFrame =
-    templateId === 'warframe'
-      ? inventory?.archonShardFrames?.find(f => f.itemId === draft.equipmentId)
+    templateId === 'warframe' && inventory?.archonShardFrames
+      ? findShardFrame(inventory.archonShardFrames, { itemId: draft.equipmentId })
       : undefined;
 
   const equipmentBaseStats = itemDetails[eqItem?.id ?? draft.equipmentId]?.stats;
@@ -1291,6 +1292,94 @@ const KNOWN_WARFRAME_MOD_STATS: Readonly<Record<string, WarframeModStatDelta>> =
   'amar\'s hatred': { strength: 15 },
   'nira\'s hatred': { duration: 15 },
 };
+
+const STACKED_WEAPON_MODS = new Set([
+  'galvanized chamber',
+  'galvanized hell',
+  'galvanized diffusion',
+  'blood rush',
+  'weeping wounds',
+  'berserker fury',
+  'primary merciless',
+  'primary deadhead',
+  'secondary merciless',
+  'secondary deadhead',
+]);
+
+const RIVEN_EXACT_SLUG_BUCKET: Readonly<
+  Record<
+    string,
+    | 'crit_chance'
+    | 'crit_damage'
+    | 'multishot'
+    | 'status_chance'
+    | 'fire_rate'
+    | 'magazine'
+    | 'reload'
+    | 'range'
+    | 'toxin'
+    | 'cold'
+    | 'heat'
+    | 'electricity'
+    | 'damage'
+  >
+> = {
+  critical_chance: 'crit_chance',
+  crit_chance: 'crit_chance',
+  critical_damage: 'crit_damage',
+  crit_damage: 'crit_damage',
+  multishot: 'multishot',
+  status_chance: 'status_chance',
+  'fire_rate_/_attack_speed': 'fire_rate',
+  fire_rate_attack_speed: 'fire_rate',
+  fire_rate: 'fire_rate',
+  attack_speed: 'fire_rate',
+  magazine_capacity: 'magazine',
+  reload_speed: 'reload',
+  range: 'range',
+  toxin_damage: 'toxin',
+  toxin: 'toxin',
+  cold_damage: 'cold',
+  cold: 'cold',
+  heat_damage: 'heat',
+  heat: 'heat',
+  electric_damage: 'electricity',
+  electricity: 'electricity',
+  'base_damage_/_melee_damage': 'damage',
+  base_damage_melee_damage: 'damage',
+  base_damage: 'damage',
+  melee_damage: 'damage',
+  damage: 'damage',
+};
+
+function classifyRivenAttrBucket(
+  slug: string | undefined,
+  name: string | undefined,
+): (typeof RIVEN_EXACT_SLUG_BUCKET)[string] | null {
+  const normSlug = (slug ?? '').trim().toLowerCase();
+  if (normSlug) {
+    return RIVEN_EXACT_SLUG_BUCKET[normSlug] ?? null;
+  }
+  const tag = (name ?? '').trim().toLowerCase();
+  if (!tag) return null;
+  if (/slide|weak\s*point|holster|impact|puncture|slash|finisher|channel|slam|heavy\s*attack|status\s*damage|faction|grineer|corpus|infested|orokin|scaldra|techrot|damage\s+(?:to|vs)\b/i.test(tag)) {
+    return null;
+  }
+  if (/crit(?:ical)?\s*chance/i.test(tag)) return 'crit_chance';
+  if (/crit(?:ical)?\s*damage/i.test(tag)) return 'crit_damage';
+  if (/multishot/i.test(tag)) return 'multishot';
+  if (/status\s*chance/i.test(tag)) return 'status_chance';
+  if (/fire\s*rate|attack\s*speed/i.test(tag)) return 'fire_rate';
+  if (/magazine\s*capacity/i.test(tag)) return 'magazine';
+  if (/reload\s*speed/i.test(tag)) return 'reload';
+  if (/^\+?\s*range$|\bmelee\s*range\b/i.test(tag)) return 'range';
+  if (/\btoxin\b/i.test(tag)) return 'toxin';
+  if (/\bcold\b|\bfreeze\b/i.test(tag)) return 'cold';
+  if (/\bheat\b|\bfire\b/i.test(tag)) return 'heat';
+  if (/\belectric/i.test(tag)) return 'electricity';
+  if (/^(?:base\s*)?(?:melee\s*)?damage$/i.test(tag)) return 'damage';
+  return null;
+}
 
 const KNOWN_WEAPON_MOD_STATS: Readonly<Record<string, WeaponModStatDelta>> = {
   serration: { damagePct: 165 },
@@ -1604,22 +1693,31 @@ export function computeLoadoutStatSummary(
         fromText.range !== undefined ||
         fromText.efficiency !== undefined;
 
+      const umbralStrFactor =
+        lowerName === 'umbral intensify'
+          ? umbralEquippedCount >= 3
+            ? 77 / 44
+            : umbralEquippedCount === 2
+              ? 55 / 44
+              : 1
+          : 1;
+      const umbralSetFactor =
+        lowerName === 'umbral vitality' || lowerName === 'umbral fiber'
+          ? umbralEquippedCount >= 3
+            ? 1.8
+            : umbralEquippedCount === 2
+              ? 1.3
+              : 1
+          : 1;
+
       if (hasTextStats) {
-        strength += fromText.strength ?? 0;
+        strength += (fromText.strength ?? 0) * umbralStrFactor;
         duration += fromText.duration ?? 0;
         range += fromText.range ?? 0;
         efficiency += fromText.efficiency ?? 0;
       } else {
         const known = KNOWN_WARFRAME_MOD_STATS[lowerName];
         if (known) {
-          const umbralStrFactor =
-            lowerName === 'umbral intensify'
-              ? umbralEquippedCount >= 3
-                ? 77 / 44
-                : umbralEquippedCount === 2
-                  ? 55 / 44
-                  : 1
-              : 1;
           if (known.strength) strength += known.strength * umbralStrFactor * scale;
           if (known.duration) duration += known.duration * scale;
           if (known.range) range += known.range * scale;
@@ -1644,8 +1742,8 @@ export function computeLoadoutStatSummary(
         ) {
           hasSurvivabilityMod = true;
         }
-        healthPctBonus += survText.healthPct ?? 0;
-        armorPctBonus += survText.armorPct ?? 0;
+        healthPctBonus += (survText.healthPct ?? 0) * umbralSetFactor;
+        armorPctBonus += (survText.armorPct ?? 0) * umbralSetFactor;
         shieldsPctBonus += survText.shieldsPct ?? 0;
         energyPctBonus += survText.energyPct ?? 0;
         sprintPctBonus += survText.sprintPct ?? 0;
@@ -1653,14 +1751,6 @@ export function computeLoadoutStatSummary(
         if (knownSurv.healthPct || knownSurv.armorPct || knownSurv.shieldsPct) {
           hasSurvivabilityMod = true;
         }
-        const umbralSetFactor =
-          lowerName === 'umbral vitality' || lowerName === 'umbral fiber'
-            ? umbralEquippedCount >= 3
-              ? 1.8
-              : umbralEquippedCount === 2
-                ? 1.3
-                : 1
-            : 1;
         if (knownSurv.healthPct) healthPctBonus += knownSurv.healthPct * umbralSetFactor * scale;
         if (knownSurv.armorPct) armorPctBonus += knownSurv.armorPct * umbralSetFactor * scale;
         if (knownSurv.shieldsPct) shieldsPctBonus += knownSurv.shieldsPct * scale;
@@ -1677,32 +1767,69 @@ export function computeLoadoutStatSummary(
       for (const rawShard of archonShardFrame.slots) {
         const desc = describeShard(rawShard);
         if (!desc.installed) continue;
-        const eff = desc.effectId.toLowerCase();
+        const eff = desc.effectId.trim();
+        const rawKey = (eff.split('/').at(-1) ?? eff)
+          .replace(/^ArchonCrystalUpgrade/i, '')
+          .replace(/^Warframe/i, '')
+          .replace(/Mythic$/i, '')
+          .toLowerCase();
         const prefix = desc.tau ? 'Tau ' : '';
-        if (eff.includes('strength') || (desc.color === 'red' && !eff)) {
+        if (
+          rawKey === 'abilitystrength' ||
+          rawKey === 'ability_strength' ||
+          rawKey === 'strength' ||
+          (desc.color === 'red' && !eff)
+        ) {
           const bonus = desc.tau ? 15 : 10;
           strength += bonus;
           archonShardBonuses.push(`${prefix}+${bonus}% Str`);
-        } else if (eff.includes('duration')) {
+        } else if (
+          rawKey === 'abilityduration' ||
+          rawKey === 'ability_duration' ||
+          rawKey === 'duration'
+        ) {
           const bonus = desc.tau ? 15 : 10;
           duration += bonus;
           archonShardBonuses.push(`${prefix}+${bonus}% Dur`);
-        } else if (eff.includes('casting') || eff.includes('cast_speed')) {
+        } else if (
+          rawKey === 'castingspeed' ||
+          rawKey === 'casting_speed' ||
+          rawKey === 'cast_speed'
+        ) {
           const bonus = desc.tau ? 37.5 : 25;
           archonShardBonuses.push(`${prefix}+${bonus}% Cast`);
-        } else if (eff.includes('energy')) {
+        } else if (
+          rawKey === 'energymax' ||
+          rawKey === 'energy_max' ||
+          rawKey === 'max_energy'
+        ) {
           const bonus = desc.tau ? 75 : 50;
           flatEnergyShard += bonus;
           archonShardBonuses.push(`${prefix}+${bonus} Energy`);
-        } else if (eff.includes('health') && !eff.includes('orb')) {
+        } else if (
+          rawKey === 'healthmax' ||
+          rawKey === 'health_max' ||
+          rawKey === 'max_health'
+        ) {
           const bonus = desc.tau ? 225 : 150;
           flatHealthShard += bonus;
           archonShardBonuses.push(`${prefix}+${bonus} HP`);
-        } else if (eff.includes('armor')) {
+        } else if (
+          rawKey === 'armourmax' ||
+          rawKey === 'armormax' ||
+          rawKey === 'armor_max' ||
+          rawKey === 'max_armor' ||
+          rawKey === 'armor' ||
+          rawKey === 'armour'
+        ) {
           const bonus = desc.tau ? 225 : 150;
           flatArmorShard += bonus;
           archonShardBonuses.push(`${prefix}+${bonus} Armor`);
-        } else if (eff.includes('shield')) {
+        } else if (
+          rawKey === 'shieldmax' ||
+          rawKey === 'shield_max' ||
+          rawKey === 'max_shield'
+        ) {
           const bonus = desc.tau ? 225 : 150;
           flatShieldsShard += bonus;
           archonShardBonuses.push(`${prefix}+${bonus} Shield`);
@@ -1805,22 +1932,23 @@ export function computeLoadoutStatSummary(
     for (const slot of equipped) {
       if (slot.riven && Array.isArray(slot.riven.attributes)) {
         for (const attr of slot.riven.attributes) {
-          const tag = `${attr.slug ?? ''} ${attr.name ?? ''}`.toLowerCase();
+          const bucket = classifyRivenAttrBucket(attr.slug, attr.name);
+          if (!bucket) continue;
           const rawVal = typeof attr.value === 'number' && Number.isFinite(attr.value) ? attr.value : 0;
           const val = attr.positive === false ? -Math.abs(rawVal) : rawVal;
-          if (tag.includes('crit_chance') || tag.includes('critical_chance') || tag.includes('criticalchance')) critChancePctBonus += val;
-          else if (tag.includes('crit_damage') || tag.includes('critical_damage') || tag.includes('criticaldamage')) critDamagePctBonus += val;
-          else if (tag.includes('multishot')) multishotPct += val;
-          else if (tag.includes('status_chance') || tag.includes('statuschance')) statusChancePctBonus += val;
-          else if (tag.includes('fire_rate') || tag.includes('attackspeed') || tag.includes('attack_speed')) fireRatePctBonus += val;
-          else if (tag.includes('magazine')) magPctBonus += val;
-          else if (tag.includes('reload')) reloadPctBonus += val;
-          else if (tag.includes('range')) rangeFlatBonus += val;
-          else if (tag.includes('toxin')) pushElement('toxin', val);
-          else if (tag.includes('cold') || tag.includes('freeze')) pushElement('cold', val);
-          else if (tag.includes('heat') || tag.includes('fire')) pushElement('heat', val);
-          else if (tag.includes('electric')) pushElement('electricity', val);
-          else if (tag.includes('damage') && !tag.includes('faction')) damagePct += val;
+          if (bucket === 'crit_chance') critChancePctBonus += val;
+          else if (bucket === 'crit_damage') critDamagePctBonus += val;
+          else if (bucket === 'multishot') multishotPct += val;
+          else if (bucket === 'status_chance') statusChancePctBonus += val;
+          else if (bucket === 'fire_rate') fireRatePctBonus += val;
+          else if (bucket === 'magazine') magPctBonus += val;
+          else if (bucket === 'reload') reloadPctBonus += val;
+          else if (bucket === 'range') rangeFlatBonus += val;
+          else if (bucket === 'toxin') pushElement('toxin', val);
+          else if (bucket === 'cold') pushElement('cold', val);
+          else if (bucket === 'heat') pushElement('heat', val);
+          else if (bucket === 'electricity') pushElement('electricity', val);
+          else if (bucket === 'damage') damagePct += val;
         }
         continue;
       }
@@ -1852,7 +1980,8 @@ export function computeLoadoutStatSummary(
         fromText.fireRatePct !== undefined ||
         fromText.elemental !== undefined;
 
-      if (hasTextStats) {
+      const preferStackedKnown = Boolean(known && STACKED_WEAPON_MODS.has(lowerName));
+      if (hasTextStats && !preferStackedKnown) {
         damagePct += fromText.damagePct ?? 0;
         multishotPct += fromText.multishotPct ?? 0;
         critChancePctBonus += fromText.critChancePct ?? 0;

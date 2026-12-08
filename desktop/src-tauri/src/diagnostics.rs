@@ -142,20 +142,7 @@ fn sanitize_backtrace(raw: &str) -> Option<String> {
     }
 }
 fn redact_user_paths(input: &str) -> String {
-    let mut out = input.to_string();
-    for marker in ["\\Users\\", "/Users/", "/home/"] {
-        while let Some(pos) = out.find(marker) {
-            let after = pos + marker.len();
-            let rest = &out[after..];
-            let sep = if marker.starts_with('\\') { '\\' } else { '/' };
-            let end = rest.find(sep).map(|i| after + i).unwrap_or(out.len());
-            if &out[after..end] == "<user>" {
-                break;
-            }
-            out.replace_range(after..end, "<user>");
-        }
-    }
-    out
+    crate::assistant_proxy::redact::redact_all_user_paths(input)
 }
 fn sanitize_host(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -173,38 +160,15 @@ fn sanitize_host(raw: &str) -> Option<String> {
 }
 fn sanitize_detail(raw: &str) -> Option<String> {
     static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_QUERY_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_AUTH_SCHEME: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_HEADER_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_API_KEY: OnceLock<regex::Regex> = OnceLock::new();
 
     let re_url = RE_URL.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
             .expect("valid url regex")
     });
-    let re_query_secret = RE_QUERY_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|secret|password|sig)=)[^&\s"'<>)\]\[]+"#)
-            .expect("valid query secret regex")
-    });
-    let re_auth_scheme = RE_AUTH_SCHEME.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#)
-            .expect("valid auth scheme regex")
-    });
-    let re_header_secret = RE_HEADER_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(authorization|x-api-key|api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
-            .expect("valid header secret regex")
-    });
-    let re_api_key = RE_API_KEY.get_or_init(|| {
-        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,})\b"#)
-            .expect("valid api key regex")
-    });
 
     let redacted = redact_user_paths(raw);
     let redacted = re_url.replace_all(&redacted, "[REDACTED_URL]");
-    let redacted = re_query_secret.replace_all(&redacted, "${1}[REDACTED]");
-    let redacted = re_auth_scheme.replace_all(&redacted, "${1} [REDACTED]");
-    let redacted = re_header_secret.replace_all(&redacted, "${1}: [REDACTED]");
-    let redacted = re_api_key.replace_all(&redacted, "[REDACTED]");
+    let redacted = crate::assistant_proxy::redact::redact_secrets_in_text(&redacted);
 
     let mut collapsed = String::new();
     let mut prev_space = true;

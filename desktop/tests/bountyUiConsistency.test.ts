@@ -177,10 +177,13 @@ test('Bounties.tsx obeys UI hygiene, Current copy replacement, and renders SSR c
 
  const zhSubs=renderForLang('zh-CN','subscriptions');
  assert.ok(zhSubs.includes('已追踪'));
- assert.ok(zhSubs.includes('夜灵平野 · 阿耶速刷推荐'));
+ assert.ok(zhSubs.includes('阿耶速刷推荐'));
  assert.ok(zhSubs.includes('搜索并救援'));
  assert.ok(zhSubs.includes('找出遗失的器物'));
  assert.ok(zhSubs.includes('寻找隐藏的神器'));
+ assert.ok(zhSubs.includes('网络崩溃'));
+ assert.ok(zhSubs.includes('猎人杀手'));
+ assert.equal(zhSubs.includes('bountyRecDesc'),false);
  assert.ok(zhSubs.includes('导入'));
  assert.ok(zhSubs.includes('分享'));
  assert.ok(zhSubs.includes('添加规则'));
@@ -189,9 +192,12 @@ test('Bounties.tsx obeys UI hygiene, Current copy replacement, and renders SSR c
  assert.equal(zhSubs.includes('<select'),false);
 
  const enSubs=renderForLang('en','subscriptions');
- assert.ok(enSubs.includes('Plains of Eidolon · Aya Farm Picks'));
+ assert.ok(enSubs.includes('Aya Fast Farm Picks'));
  assert.ok(enSubs.includes('Search and Rescue'));
  assert.ok(enSubs.includes('Find the Hidden Artifact'));
+ assert.ok(enSubs.includes('Network Collapse'));
+ assert.ok(enSubs.includes('Hunter-Killer'));
+ assert.equal(enSubs.includes('bountyRecDesc'),false);
  assert.ok(enSubs.includes('Import'));
  assert.ok(enSubs.includes('Share'));
  assert.ok(enSubs.includes('Add rule'));

@@ -407,7 +407,7 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
  }
  p.mirror=active_mirror;
  let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
- let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"files":changes,"remove":remove});
+ let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"portable":crate::portable::is_portable(),"files":changes,"remove":remove});
  fs::write(p.stage.join("plan.json"),serde_json::to_vec(&plan).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
  p.downloaded=true;Ok(())
 }).await.map_err(|e|e.to_string())?}
@@ -545,24 +545,27 @@ pub fn recover_if_needed()->Result<bool,String>{
  }
  #[cfg(not(windows))] {Ok(false)}
 }
-#[tauri::command]pub fn incremental_ready(app:tauri::AppHandle)->Result<(),String>{
+#[tauri::command]pub async fn incremental_ready(app:tauri::AppHandle)->Result<(),String>{
  if std::env::var_os("TENNOLEDGER_UPDATE_ROLLBACK").is_some(){return Err(crate::i18n_error::code("INC_UPDATE_ROLLED_BACK"));}
  let Ok(token)=std::env::var("TENNOLEDGER_UPDATE_ACK")else{return Ok(());};
  if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err(crate::i18n_error::code("INC_UPDATE_TOKEN_INVALID"));}
- let exe=std::env::current_exe().map_err(|e|e.to_string())?;let dir=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.join(".tennoledger-update").join(token);no_links(&dir)?;
- let confirmed={
+ let confirmed=tauri::async_runtime::spawn_blocking(move||->Result<bool,String>{
+  let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+  let dir=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.join(".tennoledger-update").join(token);
+  no_links(&dir)?;
   let _ack=acquire_ack_lock(&dir)?;
   match read_trimmed_state(&dir.join("state"))?.as_deref(){
-   Some("starting")=>{write_atomic(&dir.join("ready"),b"ready")?;true}
-   Some("committed")=>false,
-   Some("rolling-back")|Some("rolled-back")=>return Err(crate::i18n_error::code("INC_UPDATE_STARTUP_TIMEOUT")),
-   _=>false,
+   Some("starting")=>{write_atomic(&dir.join("ready"),b"ready")?;Ok(true)}
+   Some("committed")=>Ok(false),
+   Some("rolling-back")|Some("rolled-back")=>Err(crate::i18n_error::code("INC_UPDATE_STARTUP_TIMEOUT")),
+   _=>Ok(false),
   }
- };
+ }).await.map_err(|e|e.to_string())??;
  if confirmed{
   app.state::<crate::collector::Collector>().watch_account(&app);
-  let _=crate::updates::update_resume(app);
- }Ok(())
+  let _=crate::updates::update_resume(app).await;
+ }
+ Ok(())
 }
 #[cfg(test)]mod tests{
  use super::*;

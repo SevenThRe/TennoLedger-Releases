@@ -75,7 +75,7 @@ fn is_valid_store_scope(scope: &str) -> bool {
 
 #[derive(Clone)]
 struct CaptureBinding { scope:String, epoch:u64, started_at:String }
-struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, child_stdin: Option<ChildStdin>, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, safe_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, worker_started_at: Option<Instant>, consecutive_restarts: u32, stderr_ring: VecDeque<String>, status: Status }
+struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, stdin_tx: Option<std::sync::mpsc::SyncSender<String>>, account_watcher_started: bool, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, safe_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, worker_started_at: Option<Instant>, consecutive_restarts: u32, stderr_ring: VecDeque<String>, status: Status }
 impl Runtime {
  fn effective_scope(&self) -> Option<&str> {
   if let Some(scope) = self.live_scope.as_deref() {
@@ -234,7 +234,7 @@ impl Runtime {
 #[derive(Clone)]
 pub struct Collector(Arc<Mutex<Runtime>>);
 impl Default for Collector {
-    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, child_stdin: None, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,safe_scope:None,captures:BTreeMap::new(),last_live_read:None, worker_started_at: None, consecutive_restarts: 0, stderr_ring: VecDeque::with_capacity(STDERR_RING_CAPACITY), status: Status {enabled:false,running:false,code:"stopped".into(),ocr_gate:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None,restart_count:0,safe_mode:false} }))) }
+    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, stdin_tx: None, account_watcher_started: false, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,safe_scope:None,captures:BTreeMap::new(),last_live_read:None, worker_started_at: None, consecutive_restarts: 0, stderr_ring: VecDeque::with_capacity(STDERR_RING_CAPACITY), status: Status {enabled:false,running:false,code:"stopped".into(),ocr_gate:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None,restart_count:0,safe_mode:false} }))) }
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -404,6 +404,9 @@ impl Collector {
         let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let was_safe = r.status.safe_mode;
         r.status.safe_mode = safety.inventory_safe_mode;
+        if safety.inventory_safe_mode || !safety.allow_memory_scan_fallback {
+            r.account_generation = r.account_generation.wrapping_add(1);
+        }
         if safety.inventory_safe_mode {
             let active = app
                 .try_state::<AppState>()
@@ -435,6 +438,13 @@ impl Collector {
     }
     pub fn restore(&self,snapshot:&collection::Snapshot){let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.status.inventory_source=Some(snapshot.source.clone());r.status.last_inventory_at=Some(snapshot.captured_at.clone());r.status.observed_items=snapshot.counts.len();r.status.account_code=if snapshot.source=="alecaframe-cache"{"cached"}else{"saved"}.into();}
     pub fn watch_account(&self,app:&tauri::AppHandle) {
+        {
+            let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if r.account_watcher_started {
+                return;
+            }
+            r.account_watcher_started = true;
+        }
         let this=self.clone();let app=app.clone();
         std::thread::spawn(move||{
             let Ok(catalog)=collection::catalog_arc() else{return;};
@@ -467,7 +477,15 @@ impl Collector {
                     }
                 }
                 let pid=crate::helper_inventory::game_pid();
-                if pid!=previous_pid {helper.reset();signals=Default::default();due=std::time::Instant::now();previous_pid=pid;}
+                if pid!=previous_pid {
+                    helper.reset();
+                    signals=Default::default();
+                    due=std::time::Instant::now();
+                    if previous_pid.is_some() {
+                        this.0.lock().unwrap_or_else(|e|e.into_inner()).invalidate_account();
+                    }
+                    previous_pid=pid;
+                }
                 let event=signals.poll(&log_path);
                 if event.login {helper.reset();this.0.lock().unwrap_or_else(|e|e.into_inner()).invalidate_account();}
                 let (requested,manual_requested)={let mut r=this.0.lock().unwrap_or_else(|e|e.into_inner());(std::mem::take(&mut r.refresh_requested),std::mem::take(&mut r.manual_refresh_requested))};
@@ -618,7 +636,7 @@ impl Collector {
     }
     pub fn request_refresh(&self) -> bool {
         let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !r.status.enabled {
+        if !r.status.enabled || r.status.safe_mode {
             return false;
         }
         if r.helper_active || r.status.scan_code == "helper-fetching" {
@@ -634,24 +652,31 @@ impl Collector {
             return;
         };
         line.push('\n');
-        let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(stdin) = r.child_stdin.as_mut() {
-            if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
-                r.child_stdin = None;
-            }
+        let tx = {
+            let r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            r.stdin_tx.clone()
+        };
+        if let Some(tx) = tx {
+            let _ = tx.try_send(line);
         }
     }
     pub fn stop(&self) {
-        let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        r.generation+=1;r.game_exiting=false;r.last_live_read=None;r.live_scope=None;r.safe_scope=None;r.captures.clear();r.scope_epoch+=1;
-        r.child_stdin=None;
-        r.worker_started_at=None;
-        r.consecutive_restarts=0;
-        r.status.restart_count=0;
-        if let Some(mut child)=r.child.take() { let _=child.kill(); let _=child.wait(); }
-        r.status.enabled=false;r.status.running=false;r.status.code="stopped".into();r.status.scan_code="stopped".into();
-        r.sync_ocr_gate();
-        drop(r);
+        let child_to_kill = {
+            let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
+            r.generation+=1;r.game_exiting=false;r.last_live_read=None;r.live_scope=None;r.safe_scope=None;r.captures.clear();r.scope_epoch+=1;
+            r.stdin_tx=None;
+            r.worker_started_at=None;
+            r.consecutive_restarts=0;
+            r.status.restart_count=0;
+            let prev = r.child.take();
+            r.status.enabled=false;r.status.running=false;r.status.code="stopped".into();r.status.scan_code="stopped".into();
+            r.sync_ocr_gate();
+            prev
+        };
+        if let Some(mut child) = child_to_kill {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         // Give the cancelled helper thread time to kill/wait and remove raw output.
         let until=std::time::Instant::now()+std::time::Duration::from_secs(2);
         while std::time::Instant::now()<until {
@@ -660,22 +685,27 @@ impl Collector {
         }
     }
     fn begin_start(&self) -> u64 {
-        self.begin_start_with_mode(false)
+        self.begin_start_with_mode(None).expect("manual start always yields generation")
     }
-    fn begin_start_with_mode(&self, is_auto_restart: bool) -> u64 {
+    fn begin_start_with_mode(&self, auto_restart_expected_gen: Option<u64>) -> Option<u64> {
         let (expected_gen, prev_child) = {
             let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(expected) = auto_restart_expected_gen {
+                if !r.status.enabled || r.generation != expected || r.status.running {
+                    return None;
+                }
+            }
             r.generation += 1;
-            r.child_stdin = None;
+            r.stdin_tx = None;
             let prev = r.child.take();
-            if !is_auto_restart {
+            if auto_restart_expected_gen.is_none() {
                 r.consecutive_restarts = 0;
                 r.status.restart_count = 0;
-            }
-            if !r.status.enabled {
-                r.status.enabled = true;
-                r.refresh_requested = true;
-                r.manual_refresh_requested = true;
+                if !r.status.enabled {
+                    r.status.enabled = true;
+                    r.refresh_requested = true;
+                    r.manual_refresh_requested = true;
+                }
             }
             if r.status.scan_code == "stopped" {
                 r.status.scan_code = if r.status.safe_mode {
@@ -694,7 +724,7 @@ impl Collector {
             let _ = child.kill();
             let _ = child.wait();
         }
-        expected_gen
+        Some(expected_gen)
     }
     fn attach_child(
         &self,
@@ -702,11 +732,24 @@ impl Collector {
         mut child: Child,
         child_stdin: Option<ChildStdin>,
     ) -> Option<u64> {
+        let stdin_tx = child_stdin.map(|mut stdin| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<String>(64);
+            let _ = std::thread::Builder::new()
+                .name(format!("collector-stdin-{expected_gen}"))
+                .spawn(move || {
+                    while let Ok(line) = rx.recv() {
+                        if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+            tx
+        });
         let leftover = {
             let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if !r.status.enabled || r.generation != expected_gen {
                 drop(r);
-                drop(child_stdin);
+                drop(stdin_tx);
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -716,7 +759,7 @@ impl Collector {
             r.status.running = true;
             r.status.code = "starting".into();
             r.sync_ocr_gate();
-            r.child_stdin = child_stdin;
+            r.stdin_tx = stdin_tx;
             r.child = Some(child);
             prev
         };
@@ -727,10 +770,12 @@ impl Collector {
         Some(expected_gen)
     }
     pub fn start(&self, app:&tauri::AppHandle)->Result<(),String> {
-        self.start_internal(app, false)
+        self.start_internal(app, None)
     }
-    fn start_internal(&self, app:&tauri::AppHandle, is_auto_restart: bool)->Result<(),String> {
-        let expected_gen=self.begin_start_with_mode(is_auto_restart);
+    fn start_internal(&self, app:&tauri::AppHandle, auto_restart_expected_gen: Option<u64>)->Result<(),String> {
+        let Some(expected_gen) = self.begin_start_with_mode(auto_restart_expected_gen) else {
+            return Ok(());
+        };
         let catalog_path=app.path().app_data_dir().map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?.join("collector-catalog.json");
         write_if_size_differs(&catalog_path,crate::collection::catalog_cache::BUNDLED_CATALOG_JSON.as_bytes()).map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
         let riven_catalog_path=catalog_path.with_file_name("riven-capture-catalog.json");write_if_size_differs(&riven_catalog_path,include_bytes!("../../public/riven-capture-catalog.json")).map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
@@ -768,18 +813,25 @@ impl Collector {
                     let mut reader = BufReader::new(stderr);
                     let mut logged_stderr_error = false;
                     loop {
-                        let mut buf = Vec::new();
-                        let read = std::io::Read::take(&mut reader, (STDERR_LINE_MAX_BYTES + 1) as u64)
-                            .read_until(b'\n', &mut buf);
-                        match read {
+                        let mut raw_line = Vec::new();
+                        match reader.read_until(b'\n', &mut raw_line) {
                             Ok(0) | Err(_) => break,
                             Ok(_) => {
-                                let line = String::from_utf8_lossy(&buf);
+                                let line_full = String::from_utf8_lossy(&raw_line);
+                                let line = if line_full.len() > STDERR_LINE_MAX_BYTES {
+                                    let mut end = STDERR_LINE_MAX_BYTES;
+                                    while end > 0 && !line_full.is_char_boundary(end) {
+                                        end -= 1;
+                                    }
+                                    &line_full[..end]
+                                } else {
+                                    line_full.as_ref()
+                                };
                                 let mut r = stderr_collector.0.lock().unwrap_or_else(|e| e.into_inner());
                                 if r.generation != generation {
                                     break;
                                 }
-                                push_stderr_line(&mut r.stderr_ring, &line);
+                                push_stderr_line(&mut r.stderr_ring, line);
                                 if !logged_stderr_error && !line.trim().is_empty() {
                                     logged_stderr_error = true;
                                     crate::diagnostics::collector_worker_event("worker-stderr", None);
@@ -794,12 +846,13 @@ impl Collector {
         std::thread::spawn(move||{
             let catalog=match collection::catalog_arc(){Ok(c)=>c,Err(_)=>{this.fail(generation,"catalog-error");return;}};
             let mut reader=BufReader::new(stdout);
+            let mut protocol_error = false;
             loop {
                 let mut bytes=Vec::new();
                 // Bound each worker record before allocating a full line.
                 let read=std::io::Read::take(&mut reader,262145).read_until(b'\n',&mut bytes);
                 match read {Ok(0)|Err(_)=>break,_=>{}}
-                if bytes.len()>262144 || bytes.last()!=Some(&b'\n'){this.fail(generation,"worker-protocol-error");break;}
+                if bytes.len()>262144 || bytes.last()!=Some(&b'\n'){protocol_error = true; this.fail(generation,"worker-protocol-error");break;}
                 let input=match std::str::from_utf8(&bytes){Ok(v)=>v,Err(_)=>continue};
                 let v:serde_json::Value=match serde_json::from_str(input){Ok(v)=>v,Err(_)=>continue};
                 let mut r=this.0.lock().unwrap_or_else(|e|e.into_inner());
@@ -823,7 +876,27 @@ impl Collector {
                     }
                     Some("trade-candidate")=> {
                         let Some(binding)=v["captureId"].as_str().and_then(|id|active.as_deref().and_then(|scope|r.capture_result(id,scope))) else{continue;};
-                        if v["candidate"].is_object(){let mut event=v.clone();event["accountScope"]=binding.scope.into();event["captureStartedAt"]=binding.started_at.into();let _=handle.emit("trade-candidate",&event);}
+                        if v["candidate"].is_object(){
+                            let mut event=v.clone();
+                            event["accountScope"]=binding.scope.clone().into();
+                            event["captureStartedAt"]=binding.started_at.into();
+                            let _=handle.emit("trade-candidate",&event);
+                            let cand=&event["candidate"];
+                            if let (Some(name),Some(platinum))=(cand["name"].as_str(),cand["platinum"].as_u64()){
+                                crate::game_events::notify_trade_whisper(
+                                    &handle,
+                                    &binding.scope,
+                                    cand["id"].as_str().unwrap_or(""),
+                                    cand["partner"].as_str(),
+                                    cand["intent"].as_str().unwrap_or("buy"),
+                                    name,
+                                    platinum,
+                                    cand["quantity"].as_u64().unwrap_or(1) as u32,
+                                    "chat-ocr",
+                                    event["capturedAt"].as_str(),
+                                );
+                            }
+                        }
                     }
                     Some("relic-rewards-ended")=>{
                         let Some(_binding)=v["captureId"].as_str().and_then(|id|active.as_deref().and_then(|scope|r.capture_result(id,scope)))else{continue;};
@@ -865,21 +938,18 @@ impl Collector {
                 }
                 let _=handle.emit("collector-updated",&r.status);
             }
-            let schedule_restart = {
+            let (exited_child, schedule_restart) = {
                 let mut r = this.0.lock().unwrap_or_else(|e| e.into_inner());
                 if r.generation == generation {
-                    r.child_stdin = None;
-                    if let Some(mut c) = r.child.take() {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
+                    r.stdin_tx = None;
+                    let taken_child = r.child.take();
                     r.status.running = false;
                     let now = Instant::now();
                     if should_reset_restart_counter(r.worker_started_at, now) {
                         r.consecutive_restarts = 0;
                     }
                     r.worker_started_at = None;
-                    if r.status.enabled {
+                    if r.status.enabled && !protocol_error {
                         let next_attempt = r.consecutive_restarts.saturating_add(1);
                         let jitter_seed = chrono::Utc::now()
                             .timestamp_nanos_opt()
@@ -894,7 +964,7 @@ impl Collector {
                                 Some(next_attempt),
                             );
                             let _ = handle.emit("collector-updated", &r.status);
-                            Some((generation, delay_ms))
+                            (taken_child, Some((generation, delay_ms)))
                         } else {
                             r.status.code = "worker-exited".into();
                             crate::diagnostics::collector_worker_event(
@@ -902,17 +972,23 @@ impl Collector {
                                 Some(r.consecutive_restarts),
                             );
                             let _ = handle.emit("collector-updated", &r.status);
-                            None
+                            (taken_child, None)
                         }
                     } else {
-                        r.status.code = "worker-exited".into();
+                        if !protocol_error {
+                            r.status.code = "worker-exited".into();
+                        }
                         let _ = handle.emit("collector-updated", &r.status);
-                        None
+                        (taken_child, None)
                     }
                 } else {
-                    None
+                    (None, None)
                 }
             };
+            if let Some(mut c) = exited_child {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
             if let Some((expected_gen, delay_ms)) = schedule_restart {
                 let restart_collector = this.clone();
                 let restart_handle = handle.clone();
@@ -930,12 +1006,12 @@ impl Collector {
                                 return;
                             }
                         }
-                        let should_launch = {
-                            let r = restart_collector.0.lock().unwrap_or_else(|e| e.into_inner());
-                            r.status.enabled && r.generation == expected_gen && !r.status.running
-                        };
-                        if should_launch {
-                            let _ = restart_collector.start_internal(&restart_handle, true);
+                        if restart_collector
+                            .start_internal(&restart_handle, Some(expected_gen))
+                            .is_err()
+                        {
+                            let status = restart_collector.status();
+                            let _ = restart_handle.emit("collector-updated", &status);
                         }
                     });
             }
@@ -943,12 +1019,20 @@ impl Collector {
         Ok(())
     }
     fn fail(&self,expected_gen:u64,code:&str){
-        let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        if !r.status.enabled || r.generation!=expected_gen {return;}
-        r.child_stdin=None;
-        r.status.running=false;
-        r.status.code=code.into();
-        r.sync_ocr_gate();
+        let child_to_kill = {
+            let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
+            if !r.status.enabled || r.generation!=expected_gen {return;}
+            r.stdin_tx=None;
+            let prev = r.child.take();
+            r.status.running=false;
+            r.status.code=code.into();
+            r.sync_ocr_gate();
+            prev
+        };
+        if let Some(mut child) = child_to_kill {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 fn write_if_size_differs(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1571,4 +1655,41 @@ pub fn collector_stderr_tail(state: tauri::State<Collector>) -> Vec<String> {
         }
     }
 
+    #[test]
+    fn auto_restart_never_resurrects_stopped_collector() {
+        let collector = Collector::default();
+        let gen1 = collector.begin_start();
+        assert!(collector.status().enabled);
+        collector.stop();
+        assert!(!collector.status().enabled);
+        assert!(collector.begin_start_with_mode(Some(gen1)).is_none());
+        assert!(!collector.status().enabled);
+        assert_eq!(collector.status().code, "stopped");
+    }
+
+    #[test]
+    fn send_control_does_not_block_when_stdin_channel_is_full() {
+        let collector = Collector::default();
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<String>(1);
+        tx.send("prefill\n".into()).unwrap();
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.stdin_tx = Some(tx);
+        }
+        let started = Instant::now();
+        collector.send_control(serde_json::json!({"type": "ping"}));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        collector.stop();
+    }
+
+    #[test]
+    fn request_refresh_returns_false_in_safe_mode() {
+        let collector = Collector::default();
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.status.enabled = true;
+            r.status.safe_mode = true;
+        }
+        assert!(!collector.request_refresh());
+    }
 }

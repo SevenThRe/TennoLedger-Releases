@@ -1,0 +1,270 @@
+import {useEffect,useRef} from 'react';
+import {useTranslation} from 'react-i18next';
+import {invoke} from '@tauri-apps/api/core';
+import {isMarketSessionResetError,native} from './api';
+import {useMarketSession} from './MarketAccount';
+import {useMarketPreferences} from './MarketPreferences';
+import {marketPreferenceKey,parseMarketPreferences,saveMarketBook} from './marketPreferencesModel';
+import {marketDisplayName} from './marketModel';
+import {notifyMarketOrdersChanged} from './marketEvents';
+import {showInfoToast,showSuccessToast} from './appToast';
+import {
+ MarketBulkRunner,
+ buildBulkPlan,
+ sameBulkContext,
+ type BulkContext,
+ type BulkOrder,
+ type BulkQuote,
+} from './marketBulkModel';
+import {
+ evaluateBulkReprice,
+ formatRepriceStrategySummary,
+ type RepriceGuardrail,
+} from './marketPricingStrategyModel';
+
+type Row=Record<string,any>;
+
+const STARTUP_SETTLE_DELAY_MS=2500;
+const WRITE_SPACING_MS=350;
+const BOOK_CONCURRENCY=2;
+
+const PROTECTED_GUARDRAILS=new Set<RepriceGuardrail>([
+ 'max-drop-exceeded',
+ 'buy-spike-exceeded',
+ 'cross-side-inversion',
+ 'thin-market',
+]);
+
+// Run at most once per (accountId, platform) per app launch.
+const startupRepriceAttempted=new Set<string>();
+
+function decodeOrders(value:unknown):BulkOrder[]{
+ if(Array.isArray(value))return value;
+ if(value&&typeof value==='object'&&Array.isArray((value as Row).sell)&&Array.isArray((value as Row).buy)){
+  return [...(value as Row).sell,...(value as Row).buy];
+ }
+ throw Error('Order response format changed');
+}
+
+export function MarketAutoRepriceRuntime(){
+ const {i18n}=useTranslation();
+ const en=i18n.language.startsWith('en');
+ const session=useMarketSession();
+ const {preferences}=useMarketPreferences();
+
+ const platform=session.platform??'pc';
+ const ctx:BulkContext={accountId:session.connected?session.accountId??'':'',platform};
+ const ctxRef=useRef(ctx);
+ ctxRef.current=ctx;
+ const enRef=useRef(en);
+ enRef.current=en;
+
+ const runnerRef=useRef<MarketBulkRunner|null>(null);
+
+ useEffect(()=>{
+  if(!native||!preferences.reprice.autoRepriceOnStartup)return;
+  if(!session.connected||session.verified!==true||!ctx.accountId)return;
+
+  const sessionKey=`${ctx.accountId}:${ctx.platform}`;
+  if(startupRepriceAttempted.has(sessionKey))return;
+  startupRepriceAttempted.add(sessionKey);
+
+  let cancelled=false;
+  const activeCtx={...ctx};
+  const activeGeneration=session.sessionGeneration;
+
+  const cancel=()=>{
+   cancelled=true;
+   runnerRef.current?.cancel();
+  };
+  window.addEventListener('market-session-changed',cancel);
+  window.addEventListener('myframe-account-changed',cancel);
+
+  const isCurrent=()=>!cancelled&&sameBulkContext(activeCtx,ctxRef.current);
+
+  const request=(action:string,key='',body:Row={},forceRefresh=false)=>
+   invoke<{data:unknown;fetchedAt?:string}>('market_request_scoped',{
+    action,
+    key,
+    platform:activeCtx.platform,
+    body,
+    expectedAccount:activeCtx.accountId,
+    expectedPlatform:activeCtx.platform,
+    expectedGeneration:activeGeneration??null,
+    forceRefresh,
+   }).catch(err=>{
+    if(isMarketSessionResetError(err))window.dispatchEvent(new Event('market-session-changed'));
+    throw err;
+   });
+
+  const timer=window.setTimeout(()=>{
+   void (async()=>{
+    try{
+     if(!isCurrent())return;
+     const livePrefs=parseMarketPreferences(localStorage.getItem(marketPreferenceKey));
+     const strategy=livePrefs.reprice;
+     if(!strategy.autoRepriceOnStartup)return;
+
+     const [itemsRes,mineRes]=await Promise.all([
+      invoke<{data:unknown}>('market_request',{action:'items',key:'',platform:activeCtx.platform,token:'',body:{}}),
+      request('mine'),
+     ]);
+     if(!isCurrent())return;
+     if(!Array.isArray(itemsRes.data))return;
+
+     const itemsById=new Map<string,Row>();
+     for(const item of itemsRes.data as Row[]){
+      if(typeof item?.id==='string')itemsById.set(item.id,item);
+     }
+     const allOrders=decodeOrders(mineRes.data);
+     if(!allOrders.length)return;
+
+     const candidateOrders=allOrders.filter(order=>{
+      if(strategy.sideScope==='sell'&&order.type!=='sell')return false;
+      if(strategy.sideScope==='buy'&&order.type!=='buy')return false;
+      if(strategy.skipHiddenOrders&&order.visible===false)return false;
+      return true;
+     });
+     if(!candidateOrders.length)return;
+
+     const slugs=[...new Set(
+      candidateOrders
+       .map(order=>itemsById.get(order.itemId)?.slug)
+       .filter((s):s is string=>typeof s==='string'&&!!s),
+     )];
+     if(!slugs.length)return;
+
+     const books=new Map<string,BulkQuote[]>();
+     const bookTimes=new Map<string,string>();
+     const bookErrors=new Set<string>();
+     let nextIndex=0;
+     const worker=async()=>{
+      while(isCurrent()){
+       const idx=nextIndex++;
+       if(idx>=slugs.length)return;
+       const slug=slugs[idx];
+       try{
+        const reply=await request('book',slug,{},true);
+        if(!isCurrent())return;
+        const rows=decodeOrders(reply.data) as BulkQuote[];
+        const fetchedAt=reply.fetchedAt||new Date().toISOString();
+        books.set(slug,rows);
+        bookTimes.set(slug,fetchedAt);
+        saveMarketBook(localStorage,slug,activeCtx.platform,rows,fetchedAt);
+       }catch{
+        books.set(slug,[]);
+        bookErrors.add(slug);
+       }
+      }
+     };
+     await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,slugs.length)},worker));
+     if(!isCurrent())return;
+
+     const ownIds=new Set(allOrders.map(o=>o.id));
+     const prices=new Map<string,number|null>();
+     const priceErrors=new Set<string>();
+     const priceReasons=new Map<string,string>();
+     const priceDetails=new Map<string,string>();
+     const protectedPrices=new Map<string,number|null>();
+     let protectedCount=0;
+     let filteredOutliers=0;
+
+     const curEn=enRef.current;
+     for(const order of candidateOrders){
+      const slug=itemsById.get(order.itemId)?.slug as string|undefined;
+      if(!slug||bookErrors.has(slug)){
+       priceErrors.add(order.id);
+       prices.set(order.id,null);
+       continue;
+      }
+      const ev=evaluateBulkReprice(order,books.get(slug)??[],ownIds,activeCtx.accountId,strategy);
+      filteredOutliers+=ev.filteredOutliers;
+      if(ev.guardrail&&PROTECTED_GUARDRAILS.has(ev.guardrail))protectedCount++;
+      prices.set(order.id,ev.targetPrice);
+      priceReasons.set(order.id,curEn?ev.reasonEn:ev.reasonZh);
+      priceDetails.set(order.id,curEn?ev.detailEn:ev.detailZh);
+      if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
+     }
+
+     const plan=buildBulkPlan('prices',candidateOrders,allOrders,activeCtx,{
+      id:crypto.randomUUID(),
+      createdAt:new Date().toISOString(),
+      label:order=>{
+       const item=itemsById.get(order.itemId);
+       return item?marketDisplayName(item,undefined,curEn?'en':'zh-CN'):order.itemId;
+      },
+      prices,
+      priceErrors,
+      priceReasons,
+      priceDetails,
+      protectedPrices,
+      scope:'all',
+     });
+     const strategyTag=formatRepriceStrategySummary(strategy,curEn);
+     for(const item of plan.items){
+      const slug=itemsById.get(item.order.itemId)?.slug as string|undefined;
+      item.source=`${curEn?'Startup auto-reprice':'启动自动调价'} · ${strategyTag} · ${bookTimes.get(slug??'')??''}`;
+     }
+
+     const actionable=plan.items.filter(item=>item.action==='update');
+     if(!actionable.length){
+      if(protectedCount>0){
+       showInfoToast(
+        curEn
+         ?`WFM startup price check: all listings kept (${protectedCount} protected from abnormal swings)`
+         :`WM 启动自动调价：挂单保持不变（${protectedCount} 条触发防异常单保护）`,
+        undefined,
+        undefined,
+        {dedupeKey:`startup-reprice:${sessionKey}`},
+       );
+      }
+      return;
+     }
+
+     const runner=new MarketBulkRunner();
+     runnerRef.current=runner;
+     const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
+     try{
+      const results=await runner.run(plan,{
+       context:()=>isCurrent()?activeCtx:{accountId:'',platform:''},
+       wait:()=>new Promise(resolve=>setTimeout(resolve,WRITE_SPACING_MS)),
+       read:async()=>decodeOrders((await request('mine')).data),
+       write:item=>request(item.action!,item.order.id,item.body),
+       publish:()=>{},
+      });
+      try{localStorage.setItem(historyKey,JSON.stringify({plan,results}));}catch{}
+      const succeeded=results.filter(r=>r.status==='succeeded').length;
+      if(succeeded>0){
+       await notifyMarketOrdersChanged({kind:'mutated',source:'startup-auto-reprice'});
+       const protectSuffix=protectedCount>0
+        ?(curEn?`, ${protectedCount} protected`:`，保护跳过 ${protectedCount} 条`)
+        :'';
+       const baitSuffix=filteredOutliers>0
+        ?(curEn?`, ${filteredOutliers} bait filtered`:`，过滤 ${filteredOutliers} 条异常单`)
+        :'';
+       showSuccessToast(
+        curEn
+         ?`WFM startup auto-reprice: updated ${succeeded} order${succeeded>1?'s':''}${protectSuffix}${baitSuffix}`
+         :`WM 启动自动调价完成：已同步 ${succeeded} 条订单${protectSuffix}${baitSuffix}`,
+        undefined,
+        undefined,
+        {dedupeKey:`startup-reprice:${sessionKey}`},
+       );
+      }
+     }finally{
+      if(runnerRef.current===runner)runnerRef.current=null;
+     }
+    }catch{}
+   })();
+  },STARTUP_SETTLE_DELAY_MS);
+
+  return()=>{
+   window.clearTimeout(timer);
+   cancel();
+   window.removeEventListener('market-session-changed',cancel);
+   window.removeEventListener('myframe-account-changed',cancel);
+  };
+ },[preferences.reprice.autoRepriceOnStartup,session.connected,session.verified,session.sessionGeneration,ctx.accountId,ctx.platform]);
+
+ return null;
+}

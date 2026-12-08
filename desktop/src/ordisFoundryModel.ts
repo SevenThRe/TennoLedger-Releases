@@ -188,6 +188,7 @@ export function classifyFoundryCategory(input: {
     cat === 'primary' ||
     cat === 'secondary' ||
     cat === 'melee' ||
+    cat === 'amp' ||
     cat === 'archgun' ||
     cat === 'archmelee' ||
     cat === 'sentinelweapon'

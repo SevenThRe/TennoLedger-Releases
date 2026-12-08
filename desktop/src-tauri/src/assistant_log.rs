@@ -120,32 +120,7 @@ impl AgentLogStore {
 }
 
 fn redact_secrets_in_text(raw: &str) -> String {
-    static RE_QUERY_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_AUTH_SCHEME: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_HEADER_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    static RE_API_KEY: OnceLock<regex::Regex> = OnceLock::new();
-
-    let re_query = RE_QUERY_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|secret|password|sig)=)[^&\s"'<>)\]\[]+"#)
-            .expect("valid query secret regex")
-    });
-    let re_auth = RE_AUTH_SCHEME.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#)
-            .expect("valid auth scheme regex")
-    });
-    let re_header = RE_HEADER_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(authorization|x-api-key|api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
-            .expect("valid header secret regex")
-    });
-    let re_key = RE_API_KEY.get_or_init(|| {
-        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,})\b"#)
-            .expect("valid api key regex")
-    });
-
-    let step1 = re_query.replace_all(raw, "${1}[REDACTED]");
-    let step2 = re_auth.replace_all(&step1, "${1} [REDACTED]");
-    let step3 = re_header.replace_all(&step2, "${1}: [REDACTED]");
-    let step4 = re_key.replace_all(&step3, "[REDACTED]");
+    let step4 = crate::assistant_proxy::redact::redact_secrets_in_text(raw);
 
     let mut out = String::new();
     for (idx, ch) in step4.chars().enumerate() {
@@ -177,13 +152,7 @@ fn sanitize_json_value(val: Value, depth: usize) -> Value {
         Value::Object(map) => {
             let mut next = Map::with_capacity(map.len().min(64));
             for (k, v) in map.into_iter().take(64) {
-                let lower = k.to_ascii_lowercase();
-                if lower.contains("apikey")
-                    || lower.contains("api_key")
-                    || lower == "authorization"
-                    || lower.contains("secret")
-                    || lower.contains("password")
-                {
+                if crate::assistant_proxy::redact::is_sensitive_json_key(&k) {
                     next.insert(k, Value::String("[REDACTED]".to_string()));
                 } else {
                     next.insert(k, sanitize_json_value(v, depth + 1));

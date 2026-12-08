@@ -38,7 +38,7 @@ export function validMonitorWanted(value:unknown):value is Wanted{
  const attr=(v:unknown)=>typeof v==='string'&&v.length<=100&&/^[a-z0-9_ /.-]*$/.test(v);
  if([w.minPrice,w.minRerolls,w.minSimilarity].some(n=>n!=null&&(typeof n!=='number'||!Number.isSafeInteger(n)||n<0||n>10000000))||(w.minSimilarity??0)>100)return false;if([w.negativeRequired,w.negativeOptional].some(v=>v!==undefined&&typeof v!=='boolean'))return false;
  if((w.minPrice??0)>(w.maxPrice??10000000)||(w.minRerolls??0)>(w.maxRerolls??10000000))return false;
- return typeof w.weaponSlug==='string'&&/^[a-z0-9_]{1,100}$/.test(w.weaponSlug)&&Array.isArray(w.required)&&w.required.length<=4&&w.required.every(attr)&&Array.isArray(w.optional)&&w.optional.length<=4&&w.optional.every(attr)&&attr(w.negative)&&[w.maxPrice,w.maxRerolls,w.maxMastery].every(n=>n===null||typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=10000000);
+ return typeof w.weaponSlug==='string'&&/^[a-z0-9_()]{1,100}$/.test(w.weaponSlug)&&Array.isArray(w.required)&&w.required.length<=4&&w.required.every(attr)&&Array.isArray(w.optional)&&w.optional.length<=4&&w.optional.every(attr)&&attr(w.negative)&&[w.maxPrice,w.maxRerolls,w.maxMastery].every(n=>n===null||typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=10000000);
 }
 const empty=():MonitorData=>({configs:[],receipts:[],states:{}});
 const initial=():MonitorState=>({seen:[],initialised:false,lastChecked:null,nextCheck:0,error:''});

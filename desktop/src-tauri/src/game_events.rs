@@ -1620,10 +1620,9 @@ fn record(
                 data.exchanges.push(exchange);
             }
         }
-        // Persist through the same open transaction, without calling a second transaction helper.
+        // Persist through the same open transaction, keeping relational indexes in sync.
         let data = crate::domain::parse(&serde_json::to_string(&data).map_err(|e| e.to_string())?)?;
-        let encoded = serde_json::to_string(&data).map_err(|e| e.to_string())?;
-        if scope==crate::account_scope::LEGACY{tx.execute("INSERT INTO documents(id,payload)VALUES(1,?1)ON CONFLICT(id)DO UPDATE SET payload=excluded.payload",[encoded])}else{tx.execute("INSERT INTO account_documents(scope,payload)VALUES(?1,?2)ON CONFLICT(scope)DO UPDATE SET payload=excluded.payload",rusqlite::params![scope,encoded])}.map_err(|e|e.to_string())?;
+        crate::store::write_data(&tx, scope, &data)?;
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(true)
@@ -3634,5 +3633,53 @@ mod tests {
 
         let sell = parse_wm_trade_inquiry("I would like to sell [Serration] for 15p");
         assert_eq!(sell, Some(("sell".into(), "Serration".into(), 15, 1)));
+    }
+
+    #[test]
+    fn record_syncs_trade_entries_and_asset_points_indexes() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut initial = crate::domain::Dataset::default();
+        initial.trades.push(crate::domain::Trade {
+            id: "manual-chat-1".into(),
+            ts: "2026-11-01T10:00:00.000Z".into(),
+            item_id: "/Lotus/A".into(),
+            name: "Item A".into(),
+            side: "sale".into(),
+            quantity: 1,
+            platinum: 40,
+            partner: "BuyerA".into(),
+            category: "chat-confirmed".into(),
+        });
+        store.save(&initial).unwrap();
+        let payload = serde_json::json!({
+            "id": "game-trade-1",
+            "accountScope": "legacy-unassigned",
+            "capturedAt": "2026-11-01T10:01:00.000Z",
+            "partner": "BuyerA",
+            "kind": "sale",
+            "complete": true,
+            "platinum": 40,
+            "sent": [{"itemId": "/Lotus/A", "quantity": 1, "rawDisplayName": "Item A", "rank": null, "rankKnown": true}],
+            "received": [{"itemId": "/AF_Special/Platinum", "quantity": 40, "rawDisplayName": "Platinum", "rank": null, "rankKnown": true}]
+        });
+        assert!(record(
+            &store,
+            "legacy-unassigned",
+            "game-trade-1",
+            "trade",
+            &payload,
+            "2026-11-01T10:01:00.000Z"
+        )
+        .unwrap());
+        let trade_rows: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM trade_entries", [], |r| r.get(0))
+            .unwrap();
+        let point_rows: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM asset_points", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trade_rows, 0);
+        assert_eq!(point_rows, 1);
     }
 }

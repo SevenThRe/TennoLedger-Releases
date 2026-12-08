@@ -90,7 +90,7 @@ const appPreferencePatchSchema = z.object({
   ordisVoice: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe('Partial Ordis voice/STT/TTS preferences (e.g. ttsEnabled, ttsAutoReadReplies, ttsVolume, sttEnabled).'),
+    .describe('Partial Ordis TTS/voice playback preferences (e.g. ttsEnabled, ttsAutoReadReplies, ttsRate, ttsPitch, ttsVolume, ttsCephalonFilter, duckGameAudio, muteOnVoiceChat, fastReflexEnabled, bargeInEnabled, ttsVoiceName).'),
   ordisReactions: z
     .record(z.string(), z.unknown())
     .optional()

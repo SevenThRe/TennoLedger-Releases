@@ -267,6 +267,30 @@ pub fn selection_title_crop_rect_for_scale(
     (x0, y0, x1, y1)
 }
 
+pub fn reward_ocr_bands(
+    width: u32,
+    height: u32,
+    settings: &MenuScaleSettings,
+) -> Result<Vec<(u32, u32)>, String> {
+    let (top, bottom) = reward_scale_bounds(height, settings)?;
+    let (_, title_y0, _, title_y1) = selection_title_crop_rect_for_scale(width, height, settings);
+    let h = height as f64;
+    let b0 = (
+        title_y0.min(height),
+        title_y1.min(height).max(title_y0.min(height)),
+    );
+    let b1_start = ((top.max(bottom - 0.12) * h) as u32).min(height);
+    let b1_end = (((bottom + 0.04).min(0.6) * h) as u32)
+        .min(height)
+        .max(b1_start);
+    let b1 = (b1_start, b1_end);
+    if b0.1 >= b1.0 {
+        Ok(vec![(b0.0.min(b1.0), b0.1.max(b1.1))])
+    } else {
+        Ok(vec![b0, b1])
+    }
+}
+
 /// Return `(x0, y0, x1, y1)` crop rectangle for the bounded Riven ROI inside the HUD viewport.
 pub fn crop_riven_region_rect(
     width: u32,
@@ -328,10 +352,22 @@ pub fn reward_screen_closed(line: &str) -> bool {
 }
 
 pub fn reward_screen_visible(lines: &[OcrLine], height: u32) -> bool {
+    reward_screen_visible_with_scale(lines, height, None)
+}
+
+pub fn reward_screen_visible_with_scale(
+    lines: &[OcrLine],
+    height: u32,
+    settings: Option<&MenuScaleSettings>,
+) -> bool {
+    let scale = settings
+        .map(|s| effective_menu_scale(height, s))
+        .unwrap_or(1.0);
+    let min_y = (scale_hud_coord(0.0, scale) * height as f64 - 1.0).max(0.0);
+    let max_y = scale_hud_coord(0.22, scale) * height as f64;
     let mut title = String::new();
-    let max_y = 0.18 * height as f64;
     for line in lines {
-        if line.y < max_y && line.confidence >= 0.85 {
+        if line.y >= min_y && line.y <= max_y && line.confidence >= 0.85 {
             title.push_str(&normalize(&line.text));
         }
     }
@@ -1249,5 +1285,48 @@ impl OcrScheduler {
         if self.riven_seen && self.riven_misses >= 3 {
             self.clear_riven();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_line(text: &str, y: f64) -> OcrLine {
+        OcrLine {
+            text: text.to_string(),
+            confidence: 0.99,
+            x: 450.0,
+            y,
+            w: 320.0,
+            h: 24.0,
+        }
+    }
+
+    #[test]
+    fn reward_screen_visible_and_ocr_bands_follow_legacy_and_custom_menu_scale() {
+        let legacy = MenuScaleSettings {
+            mode: "legacy".into(),
+            percent: 100,
+        };
+        assert!(reward_screen_visible_with_scale(
+            &[mk_line("VOID FISSURE REWARDS", 310.0)],
+            1440,
+            Some(&legacy)
+        ));
+        let legacy_bands = reward_ocr_bands(2560, 1440, &legacy).unwrap();
+        assert!(legacy_bands.iter().any(|&(a, b)| a <= 310 && 310 < b));
+
+        let custom50 = MenuScaleSettings {
+            mode: "custom".into(),
+            percent: 50,
+        };
+        assert!(reward_screen_visible_with_scale(
+            &[mk_line("虚空裂缝奖励", 300.0)],
+            1080,
+            Some(&custom50)
+        ));
+        let custom_bands = reward_ocr_bands(1920, 1080, &custom50).unwrap();
+        assert!(custom_bands.iter().any(|&(a, b)| a <= 300 && 300 < b));
     }
 }

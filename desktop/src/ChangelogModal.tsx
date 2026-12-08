@@ -1,7 +1,8 @@
-import {useEffect,useRef} from 'react';
+import {useRef} from 'react';
 import {createPortal} from 'react-dom';
 import {m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import './changelogModal.css';
 
@@ -536,24 +537,7 @@ export default function ChangelogModal({en,version,onClose}:{en:boolean;version?
  const motion = useMotion(); const {reduced} = motion;
  const root=useRef<HTMLElement>(null);
  useEscapeHandler(true,onClose);
- useEffect(()=>{
-  const prev=document.activeElement as HTMLElement|null;
-  const node=root.current;
-  if(!node)return;
-  const selector='a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
-  const focusables=()=>Array.from(node.querySelectorAll<HTMLElement>(selector)).filter(el=>!el.hidden&&el.offsetParent!==null);
-  (focusables()[0]??node).focus();
-  const onKeyDown=(e:KeyboardEvent)=>{
-   if(e.key!=='Tab'||e.defaultPrevented)return;
-   const items=focusables();
-   if(!items.length){e.preventDefault();node.focus();return;}
-   const first=items[0],last=items[items.length-1],active=document.activeElement as HTMLElement|null;
-   if(e.shiftKey){if(!active||active===first||!node.contains(active)){e.preventDefault();last.focus();}}
-   else if(!active||active===last||!node.contains(active)){e.preventDefault();first.focus();}
-  };
-  document.addEventListener('keydown',onKeyDown);
-  return()=>{document.removeEventListener('keydown',onKeyDown);if(prev&&prev.isConnected)prev.focus();};
- },[]);
+ useFocusTrap(true,root);
  const activeVersion=version?.trim()||CHANGELOG_RELEASES[0]?.version||'0.1.15';
  return createPortal(
   <m.div className="changelogModalShade" {...modalBackdropProps(motion)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>

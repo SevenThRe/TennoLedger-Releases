@@ -331,15 +331,26 @@ async fn import_data(input: String, expected_scope:Option<String>, app:tauri::Ap
         let collector=app.state::<collector::Collector>();
         if serde_json::from_str::<serde_json::Value>(&input).ok().is_some_and(|v|v["kind"]=="myframe-backup") {
             let b=backup::decode(&input)?;
+            let app_dir = app.path().app_data_dir().ok();
+            if let Some(dir) = app_dir.as_deref() {
+                backup::preflight_unified_extras(&b, dir)?;
+            }
             collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
-            if let Ok(dir)=app.path().app_data_dir(){
+            let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());
+            if let Some(dir) = app_dir.as_deref() {
                 let assistant_store = app.try_state::<assistant_sessions::AssistantSessionStore>();
-                backup::restore_unified_extras_with_store(&b, &dir, assistant_store.as_deref())?;
+                let restored_todos = backup::restore_unified_extras_with_store(&b, dir, assistant_store.as_deref())?;
+                for (safe_scope, payload) in restored_todos {
+                    let _ = app.emit(
+                        "todo-updated",
+                        serde_json::json!({ "scope": safe_scope, "payload": payload }),
+                    );
+                }
                 if b.assistant_sessions_snapshot_b64.is_some() {
                     let _ = app.emit(assistant_sessions::ASSISTANT_SESSIONS_UPDATED_EVENT, ());
                 }
             }
-            let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());return Ok(b.data);
+            return Ok(b.data);
         }
         let d = domain::parse(&input)?;
         collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save(&d))?;

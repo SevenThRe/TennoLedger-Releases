@@ -8,7 +8,7 @@ use std::sync::{Mutex,OnceLock};
 use std::sync::atomic::{AtomicU64,Ordering};
 use sha2::{Digest,Sha256};
 use tauri::Manager;
-static SHARE_CLIENT:OnceLock<reqwest::blocking::Client>=OnceLock::new();
+static SHARE_CLIENT:OnceLock<Mutex<Option<(String,reqwest::blocking::Client)>>>=OnceLock::new();
 static TOKEN_STORE_LOCK:Mutex<()>=Mutex::new(());
 static TOKEN_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 const TOKEN_MAGIC:&[u8;5]=b"TLSS1";
@@ -213,11 +213,15 @@ pub async fn stats_share_clear_token(
     .await
     .map_err(|_| crate::i18n_error::code("STATS_SHARE_TASK_FAILED"))?
 }
-fn shared_client()->Result<&'static reqwest::blocking::Client,String>{
- if let Some(client)=SHARE_CLIENT.get(){return Ok(client);}
- let built=reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).user_agent("TennoLedger/0.1.0").build().map_err(|_|crate::i18n_error::code("STATS_SHARE_CLIENT_FAILED"))?;
- let _=SHARE_CLIENT.set(built);
- SHARE_CLIENT.get().ok_or_else(||crate::i18n_error::code("STATS_SHARE_CLIENT_FAILED"))
+fn shared_client()->Result<reqwest::blocking::Client,String>{
+ let cache = SHARE_CLIENT.get_or_init(|| std::sync::Mutex::new(None));
+ crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+  builder
+   .timeout(std::time::Duration::from_secs(20))
+   .redirect(reqwest::redirect::Policy::none())
+   .user_agent("TennoLedger/0.1.0")
+ })
+ .map_err(|_| crate::i18n_error::code("STATS_SHARE_CLIENT_FAILED"))
 }
 const FIELDS:&[&str]=&["played","relicOpened","trades","plat","ducats","endo","credits","aya","vitus"];
 fn selected(fields:&[String])->Result<(),String>{let unique:BTreeSet<_>=fields.iter().collect();if fields.is_empty()||fields.len()>FIELDS.len()||unique.len()!=fields.len()||fields.iter().any(|f|!FIELDS.contains(&f.as_str())){return Err(crate::i18n_error::code("STATS_SHARE_FIELDS_INVALID"));}Ok(())}

@@ -33,7 +33,7 @@ body,button,input,select,textarea{font-family:inherit}
 .collectionTradeSidebar .collectionTradeTabs>button:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:-2px}
 .collectionTradeSidebar>div:not(.collectionTradeTabs),.collectionTradeSidebar>.tradeQuotePanel{animation:railPanelReveal 140ms ease-out}
 @keyframes railPanelReveal{from{opacity:0}to{opacity:1}}
-@media(prefers-reduced-motion:reduce){.collectionTradeSidebar>div:not(.collectionTradeTabs),.collectionTradeSidebar>.tradeQuotePanel{animation:none}}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .collectionTradeSidebar>div:not(.collectionTradeTabs),:root:not([data-motion-tier='full']) .collectionTradeSidebar>.tradeQuotePanel{animation:none}}
 .collectionTradeSidebar .worldRailContent{background:var(--color-bg-2);padding:8px;color:var(--color-text)}
 .worldRailContent .railVendors{gap:8px;margin-bottom:8px}
 .railVendors .baroTrigger{min-height:76px;padding:12px;gap:10px;border-radius:10px;border-color:var(--ui-line);background:var(--color-bg-1);color:var(--color-text)}
@@ -116,17 +116,17 @@ body,button,input,select,textarea{font-family:inherit}
 .railRewardPopup .worldRewards{margin-top:0}
 .railRewardPopup .worldRewards>details:first-child>summary{display:none}
 .afResultsMore{grid-column:1/-1;display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;padding:14px;font-size:13px;color:var(--color-navigation-hover)}
-.afResultsMore>button{height:30px;padding:0 12px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-tab);color:var(--color-text)}
+.afResultsMore>button{height:30px;padding:0 12px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-tab);color:var(--color-text-bg)}
 .settingsInlineControls{display:flex;align-items:center;gap:8px;flex:none}
 .settingsInlineControls select{max-width:190px}
-.settingsPage .settingsInlineControls>button{height:32px;padding:0 12px;border:1px solid var(--ui-line-strong);border-radius:6px;background:var(--color-bg-3);font-size:13px}
+.settingsPage .settingsInlineControls>button{height:32px;padding:0 12px;border:1px solid var(--ui-line-strong);border-radius:6px;background:var(--color-bg-3);color:var(--color-text);font-size:13px}
 .marketAuthShade{position:fixed;right:auto;bottom:auto;z-index:var(--z-modal-nested,560);border-radius:10px}
 .statsSharingDialog .statsSharing{margin:0;padding:16px;background:var(--color-bg-2);color:var(--color-text);border:1px solid var(--ui-line);border-radius:10px}
 .statsSharingDialog .settingRow{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:8px 0;border-bottom:1px solid var(--ui-line);font-size:13px}
 .statsSharingDialog .settingRow>label,.statsSharingDialog .settingRow>span{flex:1;min-width:0}
 .statsSharingDialog :is(input:not([type=checkbox]),select){height:34px;max-width:65%;min-width:0;padding:6px 9px;background:var(--color-bg-1);color:var(--color-text);border:1px solid var(--ui-line-strong);border-radius:6px;font:inherit}
 .statsSharingDialog .settingsActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
-.statsSharingDialog .settingsActions button{padding:6px 12px;background:var(--color-bg-3);border-color:var(--ui-line-strong);font-size:13px}
+.statsSharingDialog .settingsActions button{padding:6px 12px;background:var(--color-bg-3);color:var(--color-text);border-color:var(--ui-line-strong);font-size:13px}
 /* The original main column and activity pane start together and scroll independently. */
 .windowContent .app main:is(.collectionPage,.relicPage,.routinePageMain){padding:10px 12px 12px}
 .windowContent .collectionWorldLayout{position:relative;height:var(--world-panel-height);min-height:0;overflow:hidden}
@@ -169,3 +169,14 @@ body,button,input,select,textarea{font-family:inherit}
  .windowContent .collectionWorldLayout>.unifiedWorldRail.is-narrow-open .collectionTradeTabs{padding-right:8px}
  .windowContent .app .unifiedWorldRail.is-narrow-open .collectionTradeSidebar>div:not(.collectionTradeTabs):not(.tradeSidebarBackBar){flex:1 1 0;min-height:0;max-height:none;overflow:auto}
 }
+html[data-theme-scheme=light] .sharedCycle>span:is(.day,.warm,.fass){color:#8c5400}
+html[data-theme-scheme=light] .sharedCycle>span:is(.night,.cold,.vome){color:#1b5299}
+html[data-theme-scheme=light] .sharedCycle>button.selected{color:#8c5400}
+html[data-theme-scheme=light] .sharedDuviri [data-spiral=joy]{color:#8c5400}
+html[data-theme-scheme=light] .sharedDuviri [data-spiral=anger]{color:#a92820}
+html[data-theme-scheme=light] .sharedDuviri [data-spiral=sorrow]{color:#1b5299}
+html[data-theme-scheme=light] .sharedDuviri [data-spiral=fear]{color:#5c2d91}
+html[data-theme-scheme=light] .sharedDuviri [data-spiral=envy]{color:#116b4d}
+html[data-theme-scheme=light] .railFissure time.soon{color:#7a4b00;background:#d9a44129;box-shadow:inset 0 0 0 1px #b87e1488}
+html[data-theme-scheme=light] .referenceResurgenceRewards>button>small{color:#136648}
+html[data-theme-scheme=light] .windowContent .railForecastSlot:first-child>span{color:var(--color-tab-active,#5923cb)}

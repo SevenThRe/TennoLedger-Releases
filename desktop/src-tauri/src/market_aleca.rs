@@ -45,21 +45,18 @@ impl Cache {
     }
 }
 
-static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+static CLIENT: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> = OnceLock::new();
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
-fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
-    CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("TennoLedger/0.1 public-price-reader")
-                .build()
-                .map_err(|_| crate::i18n_error::code("ALECA_TLS_INIT_FAILED"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn http_client() -> Result<reqwest::blocking::Client, String> {
+    let cache = CLIENT.get_or_init(|| Mutex::new(None));
+    crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+        builder
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("TennoLedger/0.1 public-price-reader")
+    })
+    .map_err(|_| crate::i18n_error::code("ALECA_TLS_INIT_FAILED"))
 }
 
 fn cache_lock() -> &'static Mutex<Cache> {

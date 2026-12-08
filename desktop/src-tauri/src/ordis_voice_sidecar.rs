@@ -1045,7 +1045,11 @@ pub fn ordis_voice_sidecar_auth_header() -> Option<String> {
         .map(|tok| format!("Bearer {tok}"))
 }
 
+static SIDECAR_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+static SIDECAR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn shutdown() {
+    SIDECAR_GENERATION.fetch_add(1, Ordering::SeqCst);
     let child = {
         let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
         rt.token = None;
@@ -1074,6 +1078,10 @@ pub async fn ordis_voice_sidecar_start(
         return Err(crate::i18n_error::code("ORDIS_VOICE_PORT_INVALID"));
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let _lifecycle = SIDECAR_LIFECYCLE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let my_gen = SIDECAR_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         // Return immediately if already running and healthy on the requested port.
         let same_port = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner()).port == bind_port;
         if same_port {
@@ -1089,6 +1097,9 @@ pub async fn ordis_voice_sidecar_start(
         if let Some(mut prev) = prev {
             let _ = prev.kill();
             let _ = prev.wait();
+        }
+        if SIDECAR_GENERATION.load(Ordering::SeqCst) != my_gen {
+            return Ok(current_status());
         }
 
         // If an external instance is already healthy on this loopback port, attach without spawning a duplicate.
@@ -1188,33 +1199,49 @@ pub async fn ordis_voice_sidecar_start(
                 });
         }
 
-        {
+        let replaced_or_aborted = {
             let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-            rt.child = Some(child);
-            rt.token = Some(token);
-            rt.port = bind_port;
+            if SIDECAR_GENERATION.load(Ordering::SeqCst) != my_gen {
+                Some(child)
+            } else {
+                let prev = rt.child.replace(child);
+                rt.token = Some(token);
+                rt.port = bind_port;
+                prev
+            }
+        };
+        if let Some(mut extra) = replaced_or_aborted {
+            let _ = extra.kill();
+            let _ = extra.wait();
+            if SIDECAR_GENERATION.load(Ordering::SeqCst) != my_gen {
+                return Ok(current_status());
+            }
         }
 
         // Wait up to 8 seconds for /health to become responsive or process to exit.
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
+            if SIDECAR_GENERATION.load(Ordering::SeqCst) != my_gen {
+                break;
+            }
             if probe_health(bind_port) {
                 break;
             }
             {
                 let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(child) = rt.child.as_mut() {
-                    if let Ok(Some(exit)) = child.try_wait() {
-                        let tail = rt.stderr_tail.back().cloned().unwrap_or_default();
-                        rt.last_error = Some(if tail.is_empty() {
-                            format!("sidecar exited early ({exit})")
-                        } else {
-                            format!("sidecar exited early ({exit}): {tail}")
-                        });
-                        rt.child = None;
-                        rt.token = None;
-                        break;
-                    }
+                let Some(child) = rt.child.as_mut() else {
+                    break;
+                };
+                if let Ok(Some(exit)) = child.try_wait() {
+                    let tail = rt.stderr_tail.back().cloned().unwrap_or_default();
+                    rt.last_error = Some(if tail.is_empty() {
+                        format!("sidecar exited early ({exit})")
+                    } else {
+                        format!("sidecar exited early ({exit}): {tail}")
+                    });
+                    rt.child = None;
+                    rt.token = None;
+                    break;
                 }
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -2132,7 +2159,7 @@ fn sapi_worker_slot() -> &'static Mutex<Option<PersistentSapiWorker>> {
 
 #[cfg(windows)]
 impl PersistentSapiWorker {
-    fn spawn() -> Result<Self, String> {
+    fn spawn(expected_epoch: u64) -> Result<Self, String> {
         use std::os::windows::process::CommandExt;
 
         const WORKER_SCRIPT: &str = r#"
@@ -2226,7 +2253,18 @@ try {
         };
 
         let child = std::sync::Arc::new(Mutex::new(child));
-        *SAPI_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&child));
+        {
+            let mut slot = SAPI_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+            if SAPI_EPOCH.load(Ordering::SeqCst) != expected_epoch {
+                drop(slot);
+                kill_shared_child(&child);
+                return Err("worker shut down".into());
+            }
+            if let Some(prev) = slot.replace(std::sync::Arc::clone(&child)) {
+                drop(slot);
+                kill_shared_child(&prev);
+            }
+        }
         Ok(Self {
             child,
             stdin: Some(stdin),
@@ -2320,16 +2358,24 @@ fn synthesize_sapi_wav_bytes(text: &str, sapi_rate: i32) -> Result<Vec<u8>, Stri
         };
         if needs_spawn {
             *slot = None;
-            match PersistentSapiWorker::spawn() {
+            match PersistentSapiWorker::spawn(epoch) {
                 Ok(worker) => *slot = Some(worker),
                 Err(err) => {
                     last_err = err;
+                    if SAPI_EPOCH.load(Ordering::SeqCst) != epoch {
+                        break;
+                    }
                     if attempt == 0 {
                         continue;
                     }
                     break;
                 }
             }
+        }
+        if SAPI_EPOCH.load(Ordering::SeqCst) != epoch {
+            *slot = None;
+            last_err = "worker shut down".into();
+            break;
         }
 
         let Some(worker) = slot.as_mut() else {
@@ -2339,6 +2385,11 @@ fn synthesize_sapi_wav_bytes(text: &str, sapi_rate: i32) -> Result<Vec<u8>, Stri
 
         match worker.synthesize(text, sapi_rate, prefer_zh) {
             Ok(wav) => {
+                if SAPI_EPOCH.load(Ordering::SeqCst) != epoch {
+                    *slot = None;
+                    last_err = "worker shut down".into();
+                    break;
+                }
                 if parse_wav_sample_rate(&wav).is_none() || wav.len() < 44 {
                     return Err(crate::i18n_error::code("ORDIS_SAPI_INVALID_WAV"));
                 }

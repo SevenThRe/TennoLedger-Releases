@@ -184,7 +184,7 @@ export function planLocalDirectIntent(
     /^(?:完成|勾选|划掉|标记完成)\s*(?:待办|任务)?\s*[:：]?\s*(.+)$/i.exec(prompt) ||
     /^(?:complete|finish|done|check\s+off)\s+(?:todo|task)\s*[:：]?\s*(.+)$/i.exec(prompt);
   if (completeTodoMatch && /(?:待办|任务|todo|task)/i.test(prompt)) {
-    const title = completeTodoMatch[1].trim();
+    const title = completeTodoMatch[1].trim().replace(/^[「【"']|[」】"']$/g, '').trim();
     if (title) {
       return {
         kind: 'todo_complete',
@@ -245,7 +245,7 @@ export function planLocalDirectIntent(
       calls: [
         {
           tool: 'market_read',
-          args: { kind: 'my_orders', lang },
+          args: { kind: 'my_orders', checkUndercuts: true, lang },
           labelZh: '检查 WM 挂单与压价',
           labelEn: 'Checking WFM orders',
         },
@@ -385,13 +385,13 @@ export function planLocalDirectIntent(
         ? [
             {
               tool: 'query_data',
-              args: { dataset: 'inventory', queries: [subject], detail: true, limit: 3, lang },
+              args: { dataset: 'catalog', queries: [subject], detail: true, limit: 3, lang },
               labelZh: '匹配目标物品',
               labelEn: 'Matching target item',
             },
             {
               tool: 'run_planner',
-              args: { domain: 'farming', targetQuery: subject, useFavoritesIfEmpty: true, lang },
+              args: { domain: 'farming', useFavoritesIfEmpty: false, lang },
               labelZh: '规划刷图路线',
               labelEn: 'Planning farming routes',
             },
@@ -494,7 +494,7 @@ export function planLocalDirectIntent(
           },
           {
             tool: 'query_data',
-            args: { dataset: 'inventory', queries: [subject], detail: true, limit: 2, lang },
+            args: { dataset: 'catalog', queries: [subject], detail: true, limit: 2, lang },
             labelZh: `核对 ${subject} 库存`,
             labelEn: `Checking inventory for ${subject}`,
           },
@@ -522,7 +522,7 @@ export function planLocalDirectIntent(
         calls: [
           {
             tool: 'query_data',
-            args: { dataset: 'inventory', queries: [subject], detail: true, limit: 3, lang },
+            args: { dataset: 'catalog', queries: [subject], detail: true, limit: 3, lang },
             labelZh: `检索本地图鉴与库存：${subject}`,
             labelEn: `Inspecting catalog & inventory: ${subject}`,
           },
@@ -650,9 +650,62 @@ function defaultLocalFollowUps(lang: WikiLanguage): FollowUpChip[] {
   ];
 }
 
+function displayBilingualName(
+  item: { name?: unknown; zh?: unknown } | null | undefined,
+  lang: WikiLanguage,
+): string {
+  if (!item) return '';
+  const name = typeof item.name === 'string' ? item.name.trim() : '';
+  const zh = typeof item.zh === 'string' ? item.zh.trim() : '';
+  return lang === 'en' ? name || zh : zh || name;
+}
+
+function resolveIncompleteTodoByTitle(
+  todos: AssistantContext['todos'],
+  rawTitle: string,
+): { id: string; title: string } | null {
+  const clean = rawTitle.trim().replace(/^[「【"']|[」】"']$/g, '').trim();
+  if (!clean || !Array.isArray(todos) || todos.length === 0) return null;
+  const lower = clean.toLowerCase();
+  const incomplete = todos.filter(t => t && !t.completed);
+  const exact = incomplete.find(
+    t => t.id === clean || t.title.trim().toLowerCase() === lower,
+  );
+  if (exact) return { id: exact.id, title: exact.title };
+  const partial = incomplete
+    .filter(t => {
+      const titleLower = t.title.trim().toLowerCase();
+      return titleLower.length > 0 && (titleLower.includes(lower) || lower.includes(titleLower));
+    })
+    .sort((a, b) => Math.abs(a.title.length - clean.length) - Math.abs(b.title.length - clean.length));
+  return partial[0] ? { id: partial[0].id, title: partial[0].title } : null;
+}
+
+function extractCatalogItemIdsFromToolRun(run: AssistantToolRunRecord | undefined): string[] {
+  if (!run || !run.result.ok || run.result.tool !== 'query_data') return [];
+  const data = run.result.data;
+  if (data.dataset !== 'catalog') return [];
+  if (data.mode === 'detail') {
+    if (data.detail.found && data.detail.item?.id) {
+      return [data.detail.item.id];
+    }
+    if (Array.isArray(data.detail.suggestions) && data.detail.suggestions[0]?.id) {
+      return [data.detail.suggestions[0].id];
+    }
+    return [];
+  }
+  return data.items.slice(0, 3).map(item => item.id).filter(Boolean);
+}
+
 function summarizeWorldData(data: unknown, lang: WikiLanguage): string {
   const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
-  const world = (rec.world && typeof rec.world === 'object' ? rec.world : rec) as Record<string, unknown>;
+  const world = (
+    rec.snapshot && typeof rec.snapshot === 'object'
+      ? rec.snapshot
+      : rec.world && typeof rec.world === 'object'
+        ? rec.world
+        : rec
+  ) as Record<string, unknown>;
   const cycles = Array.isArray(world.cycles)
     ? (world.cycles as Array<Record<string, unknown>>)
     : [];
@@ -664,15 +717,19 @@ function summarizeWorldData(data: unknown, lang: WikiLanguage): string {
       const state = String(c.stateLabel ?? c.state ?? '').trim();
       const left = String(c.timeLeft ?? c.remaining ?? '').trim();
       if (name) {
-        lines.push(`- ${name}：${state || '—'}${left ? `（${left}）` : ''}`);
+        lines.push(
+          lang === 'en'
+            ? `- ${name}: ${state || '—'}${left ? ` (${left})` : ''}`
+            : `- ${name}：${state || '—'}${left ? `（${left}）` : ''}`,
+        );
       }
     }
   }
   const baro = world.voidTrader as Record<string, unknown> | undefined;
   if (baro && typeof baro === 'object') {
-    const active = Boolean(baro.active);
-    const loc = String(baro.location ?? '').trim();
-    const eta = String(baro.timeLeft ?? baro.startsIn ?? baro.endsIn ?? '').trim();
+    const active = Boolean(baro.present ?? baro.active);
+    const loc = String(baro.node ?? baro.location ?? '').trim();
+    const eta = String(baro.remaining ?? baro.timeLeft ?? baro.startsIn ?? baro.endsIn ?? '').trim();
     lines.push(
       lang === 'en'
         ? `- Baro Ki'Teer: ${active ? `Active${loc ? ` @ ${loc}` : ''}` : 'Away'}${eta ? ` (${eta})` : ''}`
@@ -683,6 +740,410 @@ function summarizeWorldData(data: unknown, lang: WikiLanguage): string {
     return lang === 'en'
       ? 'Live world status has not finished syncing yet. Open the World page to refresh telemetry.'
       : '实时世界状态尚未同步完成，可以切换到「世界」页刷新最新周期与活动数据。';
+  }
+  return lines.join('\n');
+}
+
+function summarizeBaroData(
+  toolRuns: readonly AssistantToolRunRecord[],
+  lang: WikiLanguage,
+): string {
+  const en = lang === 'en';
+  const plannerRun = toolRuns.find(
+    r => r.result.ok && r.result.tool === 'run_planner' && r.result.data.domain === 'baro_value',
+  );
+  const queryRun = toolRuns.find(
+    r => r.result.ok && r.result.tool === 'query_data' && r.result.data.dataset === 'baro',
+  );
+  const planData =
+    plannerRun?.result.ok &&
+    plannerRun.result.tool === 'run_planner' &&
+    plannerRun.result.data.domain === 'baro_value'
+      ? plannerRun.result.data.result
+      : null;
+  const queryData =
+    queryRun?.result.ok &&
+    queryRun.result.tool === 'query_data' &&
+    queryRun.result.data.dataset === 'baro'
+      ? queryRun.result.data
+      : null;
+
+  const available = Boolean(planData?.available ?? queryData?.available);
+  if (!available) {
+    return en
+      ? '**Baro Ki\'Teer**: Schedule is not synced yet. Open the World page to refresh telemetry.'
+      : '**虚空商人巴罗**：当前尚未同步到访排期，请打开「世界」页刷新实时状态。';
+  }
+  const present = Boolean(planData?.present ?? queryData?.present);
+  const node = String(planData?.node ?? queryData?.node ?? '').trim();
+  const cd = String(planData?.countdown ?? queryData?.countdown ?? '').trim();
+  const ducats = planData?.ducatsBalance ?? queryData?.playerBudget?.ducats ?? null;
+  const totalOffers = planData?.totalOffers ?? queryData?.totalOffers ?? 0;
+  const items = planData?.bestValueItems?.length ? planData.bestValueItems : (queryData?.items ?? []);
+
+  const lines: string[] = [
+    en
+      ? `**Baro Ki'Teer** — ${present ? `Active${node ? ` @ ${node}` : ''}` : 'Away'}${cd && cd !== '—' ? ` (${cd})` : ''}`
+      : `**虚空商人巴罗** — ${present ? `已抵达${node ? ` ${node}` : ''}` : '尚未抵达'}${cd && cd !== '—' ? `（${cd}）` : ''}`,
+  ];
+  const metaParts: string[] = [];
+  if (typeof ducats === 'number') {
+    metaParts.push(en ? `Ducats: ${ducats.toLocaleString()}` : `杜卡德余额：${ducats.toLocaleString()}`);
+  }
+  if (totalOffers > 0) {
+    metaParts.push(en ? `${totalOffers} offers` : `共 ${totalOffers} 件商品`);
+  }
+  if (planData && planData.unownedCount > 0) {
+    metaParts.push(en ? `${planData.unownedCount} unowned` : `${planData.unownedCount} 件未拥有`);
+  }
+  if (metaParts.length > 0) {
+    lines.push(metaParts.join(' · '));
+  }
+  for (const item of items.slice(0, 5)) {
+    const label = displayBilingualName(item, lang) || item.itemId;
+    const pricePart =
+      typeof item.marketPrice === 'number'
+        ? ` · ${item.marketPrice}p${typeof item.platPer100Ducats === 'number' ? ` (${item.platPer100Ducats}p/100D)` : ''}`
+        : '';
+    lines.push(
+      en
+        ? `- ${label}: ${item.ducats} Ducats${pricePart}`
+        : `- ${label}：${item.ducats} 杜卡德${pricePart}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function summarizeFoundryData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const totalJobs = typeof rec.totalJobs === 'number' ? rec.totalJobs : 0;
+  const claimableCount = typeof rec.claimableCount === 'number' ? rec.claimableCount : 0;
+  const craftingCount = typeof rec.craftingCount === 'number' ? rec.craftingCount : 0;
+  const nextRemainingText = typeof rec.nextRemainingText === 'string' ? rec.nextRemainingText.trim() : '';
+  const jobs = Array.isArray(rec.jobs) ? (rec.jobs as Array<Record<string, unknown>>) : [];
+
+  if (totalJobs === 0 && jobs.length === 0) {
+    return en
+      ? '**Foundry Queue**: No active or claimable builds right now.'
+      : '**铸造厂队列**：当前没有正在锻造或待领取的物品。';
+  }
+  const lines: string[] = [
+    en
+      ? `**Foundry Queue** — ${totalJobs} job(s) (${claimableCount} ready, ${craftingCount} crafting)${nextRemainingText ? ` · next ready in ${nextRemainingText}` : ''}`
+      : `**铸造厂队列** — 共 ${totalJobs} 项（可领取 ${claimableCount}，锻造中 ${craftingCount}）${nextRemainingText ? ` · 最快完成 ${nextRemainingText}` : ''}`,
+  ];
+  for (const job of jobs.slice(0, 8)) {
+    const label = displayBilingualName(job, lang) || String(job.itemId ?? '');
+    const qty = typeof job.quantity === 'number' && job.quantity > 1 ? ` ×${job.quantity}` : '';
+    const phase = String(job.phase ?? '');
+    const rem = typeof job.remainingText === 'string' ? job.remainingText.trim() : '';
+    const status =
+      phase === 'claimable'
+        ? en
+          ? 'Ready to claim'
+          : '可领取'
+        : phase === 'crafting'
+          ? rem || (en ? 'Crafting' : '锻造中')
+          : en
+            ? 'Pending'
+            : '待确认';
+    lines.push(en ? `- ${label}${qty}: ${status}` : `- ${label}${qty}：${status}`);
+  }
+  return lines.join('\n');
+}
+
+function summarizeRivensData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  if (rec.available === false) {
+    return en
+      ? '**Riven Stash**: Riven inventory has not synced yet.'
+      : '**紫卡库存**：尚未同步到裂罅 MOD 库存数据。';
+  }
+  const totalCount = typeof rec.totalCount === 'number' ? rec.totalCount : 0;
+  const unveiledCount = typeof rec.unveiledCount === 'number' ? rec.unveiledCount : 0;
+  const veiledCount = typeof rec.veiledCount === 'number' ? rec.veiledCount : 0;
+  const rivens = Array.isArray(rec.rivens) ? (rec.rivens as Array<Record<string, unknown>>) : [];
+
+  if (totalCount === 0 && rivens.length === 0) {
+    return en
+      ? '**Riven Stash**: 0 Rivens in inventory.'
+      : '**紫卡库存**：当前仓库共有 0 张裂罅 MOD。';
+  }
+  const lines: string[] = [
+    en
+      ? `**Riven Stash** — ${totalCount} total (${unveiledCount} unveiled, ${veiledCount} veiled)`
+      : `**紫卡库存** — 共 ${totalCount} 张（已解开 ${unveiledCount}，未开 ${veiledCount}）`,
+  ];
+  for (const r of rivens.slice(0, 8)) {
+    const weapon =
+      !en && typeof r.weaponZh === 'string' && r.weaponZh.trim()
+        ? r.weaponZh.trim()
+        : typeof r.weaponName === 'string' && r.weaponName.trim()
+          ? r.weaponName.trim()
+          : '';
+    const rivenTitle = String(r.name ?? '').trim();
+    const label = weapon && rivenTitle && !rivenTitle.toLowerCase().includes(weapon.toLowerCase())
+      ? `${weapon} (${rivenTitle})`
+      : rivenTitle || weapon || String(r.id ?? '');
+    const rolls = typeof r.rerolls === 'number' ? r.rerolls : 0;
+    const grade = en
+      ? typeof r.grade === 'string' && r.grade !== 'Unknown'
+        ? r.grade
+        : ''
+      : typeof r.gradeZh === 'string' && r.gradeZh && r.grade !== 'Unknown'
+        ? r.gradeZh
+        : '';
+    const attrs = Array.isArray(r.attributes)
+      ? (r.attributes as Array<Record<string, unknown>>)
+          .map(a => String(a.formatted ?? a.name ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 4)
+          .join(', ')
+      : '';
+    const meta = [
+      en ? `${rolls} rolls` : `${rolls} 洗`,
+      grade,
+    ].filter(Boolean).join(' · ');
+    lines.push(`- ${label} — ${meta}${attrs ? ` (${attrs})` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+function summarizeShardsData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const stela = typeof rec.stela === 'number' ? rec.stela : null;
+  const colors = Array.isArray(rec.colors) ? (rec.colors as Array<Record<string, unknown>>) : [];
+  const frames = Array.isArray(rec.frames) ? (rec.frames as Array<Record<string, unknown>>) : [];
+
+  const nonZeroColors = colors.filter(
+    c =>
+      Number(c.available ?? 0) > 0 ||
+      Number(c.availableTau ?? 0) > 0 ||
+      Number(c.equipped ?? 0) > 0 ||
+      Number(c.equippedTau ?? 0) > 0,
+  );
+  const lines: string[] = [
+    en
+      ? `**Archon Shards**${stela !== null ? ` — Stela: ${stela.toLocaleString()}` : ''}`
+      : `**执刑官源力石**${stela !== null ? ` — 石碑余额：${stela.toLocaleString()}` : ''}`,
+  ];
+  if (nonZeroColors.length === 0) {
+    lines.push(
+      en
+        ? 'No Archon Shards recorded in current inventory.'
+        : '当前库存中尚未检测到执刑官源力石。',
+    );
+  } else {
+    for (const c of nonZeroColors) {
+      const label = displayBilingualName(c, lang) || String(c.key ?? '');
+      const avail = Number(c.available ?? 0);
+      const availTau = Number(c.availableTau ?? 0);
+      const eq = Number(c.equipped ?? 0);
+      const eqTau = Number(c.equippedTau ?? 0);
+      lines.push(
+        en
+          ? `- ${label}: ${avail} avail (${availTau} Tau) · ${eq} equipped (${eqTau} Tau)`
+          : `- ${label}：库存 ${avail}（陶融 ${availTau}）· 已镶嵌 ${eq}（陶融 ${eqTau}）`,
+      );
+    }
+  }
+  const equippedFrames = frames.filter(f => Number(f.equipped ?? 0) > 0);
+  if (equippedFrames.length > 0) {
+    const summary = equippedFrames
+      .slice(0, 4)
+      .map(f => `${displayBilingualName(f, lang)} (${Number(f.equipped ?? 0)})`)
+      .join(', ');
+    lines.push(en ? `Equipped Warframes: ${summary}` : `已镶嵌战甲：${summary}`);
+  }
+  return lines.join('\n');
+}
+
+function summarizeModsEndoData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const wrapper = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const result = (
+    wrapper.result && typeof wrapper.result === 'object' ? wrapper.result : wrapper
+  ) as Record<string, unknown>;
+  const balances = (result.balances && typeof result.balances === 'object'
+    ? result.balances
+    : {}) as Record<string, unknown>;
+  const endoBal = typeof balances.endo === 'number' ? balances.endo : null;
+
+  if (result.available === false) {
+    return en
+      ? `**Mods & Endo**${endoBal !== null ? ` — Balance: ${endoBal.toLocaleString()} Endo` : ''}\nMod catalog is not loaded yet. Open the Mods page to inspect duplicate Endo.`
+      : `**重复 MOD 与内融核心**${endoBal !== null ? ` — 当前余额：${endoBal.toLocaleString()} 内融核心` : ''}\nMOD 规划目录尚未加载完成，请打开「MOD / 内融」页查看明细。`;
+  }
+  const dissolve = (result.dissolvePlan && typeof result.dissolvePlan === 'object'
+    ? result.dissolvePlan
+    : null) as Record<string, unknown> | null;
+  const upgrade = (result.upgradePlan && typeof result.upgradePlan === 'object'
+    ? result.upgradePlan
+    : null) as Record<string, unknown> | null;
+  const recoverable = typeof dissolve?.totalRecoverableEndo === 'number' ? dissolve.totalRecoverableEndo : 0;
+  const dupCount =
+    typeof dissolve?.totalDissolvableDuplicates === 'number' ? dissolve.totalDissolvableDuplicates : 0;
+  const topCandidates = Array.isArray(dissolve?.topCandidates)
+    ? (dissolve.topCandidates as Array<Record<string, unknown>>)
+    : [];
+
+  const lines: string[] = [
+    en
+      ? `**Mods & Endo**${endoBal !== null ? ` — Balance: ${endoBal.toLocaleString()} Endo` : ''}`
+      : `**重复 MOD 与内融核心**${endoBal !== null ? ` — 当前余额：${endoBal.toLocaleString()} 内融核心` : ''}`,
+    en
+      ? `Dissolvable duplicates: ${dupCount.toLocaleString()} mods → +${recoverable.toLocaleString()} Endo`
+      : `可分解重复 MOD：${dupCount.toLocaleString()} 张 → 预计回收 +${recoverable.toLocaleString()} 内融核心`,
+  ];
+  for (const mod of topCandidates.slice(0, 5)) {
+    const label = displayBilingualName(mod, lang) || String(mod.itemId ?? '');
+    const dups = Number(mod.duplicates ?? 0);
+    const endo = Number(mod.endo ?? 0);
+    lines.push(`- ${label} ×${dups} → +${endo.toLocaleString()} Endo`);
+  }
+  if (upgrade && Number(upgrade.totalGoals ?? 0) > 0) {
+    lines.push(
+      en
+        ? `Tracked upgrade goals: ${Number(upgrade.totalGoals)} (${Number(upgrade.totalEndoNeeded ?? 0).toLocaleString()} Endo needed)`
+        : `追踪升级目标：${Number(upgrade.totalGoals)} 项（共需 ${Number(upgrade.totalEndoNeeded ?? 0).toLocaleString()} 内融核心）`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function summarizeMiningData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const wrapper = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const result = (
+    wrapper.result && typeof wrapper.result === 'object' ? wrapper.result : wrapper
+  ) as Record<string, unknown>;
+
+  if (result.available === false) {
+    return en
+      ? '**Mining Plan**: Resource demand catalog is not loaded yet. Open the Resources page to inspect mining targets.'
+      : '**矿石采集规划**：矿石需求目录尚未加载完成，请打开「资源 / 挖矿」页查看明细。';
+  }
+  const goalsUsingMining = Number(result.goalsUsingMining ?? 0);
+  const totalGoals = Number(result.totalGoals ?? 0);
+  const topMissing = Array.isArray(result.topMissingMinerals)
+    ? (result.topMissingMinerals as Array<Record<string, unknown>>)
+    : [];
+  const missingBps = Array.isArray(result.missingBlueprints)
+    ? (result.missingBlueprints as Array<Record<string, unknown>>)
+    : [];
+
+  const lines: string[] = [
+    en
+      ? `**Mining Plan** — ${goalsUsingMining}/${totalGoals} goal(s) need mined resources`
+      : `**矿石采集规划** — ${goalsUsingMining}/${totalGoals} 个目标涉及平原矿石`,
+  ];
+  if (topMissing.length === 0) {
+    lines.push(
+      en
+        ? 'All minerals needed for your tracked targets are already stocked.'
+        : '当前追踪目标所需矿石均已备齐。',
+    );
+  } else {
+    for (const m of topMissing.slice(0, 6)) {
+      const label = displayBilingualName(m, lang) || String(m.itemId ?? '');
+      const zoneName = String(m.zoneName ?? m.zone ?? '').trim();
+      const missing = Number(m.missing ?? 0);
+      const owned = Number(m.owned ?? 0);
+      const needed = Number(m.needed ?? 0);
+      lines.push(
+        en
+          ? `- ${label}${zoneName ? ` (${zoneName})` : ''}: need ${missing} more (${owned}/${needed})`
+          : `- ${label}${zoneName ? `（${zoneName}）` : ''}：缺 ${missing}（${owned}/${needed}）`,
+      );
+    }
+  }
+  if (missingBps.length > 0) {
+    const bpNames = missingBps
+      .slice(0, 4)
+      .map(bp => String(bp.blueprintName ?? '').trim())
+      .filter(Boolean)
+      .join(', ');
+    if (bpNames) {
+      lines.push(en ? `Missing alloy/gem blueprints: ${bpNames}` : `缺失精炼蓝图：${bpNames}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function summarizeMyOrdersData(data: unknown, lang: WikiLanguage): string {
+  const en = lang === 'en';
+  const wrapper = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const result = (
+    wrapper.result && typeof wrapper.result === 'object' ? wrapper.result : wrapper
+  ) as Record<string, unknown>;
+
+  if (typeof result.error === 'string' && result.error.trim()) {
+    return result.error.trim();
+  }
+  const session = (result.session && typeof result.session === 'object'
+    ? result.session
+    : {}) as Record<string, unknown>;
+  const analysis = (result.analysis && typeof result.analysis === 'object'
+    ? result.analysis
+    : null) as Record<string, unknown> | null;
+  if (!analysis) {
+    return en
+      ? '**Warframe.Market Orders**: Unable to read active order summary.'
+      : '**Warframe.Market 挂单状态**：暂未读取到有效挂单数据。';
+  }
+  const totalOrders = Number(analysis.totalOrders ?? 0);
+  const sellCount = Number(analysis.sellCount ?? 0);
+  const buyCount = Number(analysis.buyCount ?? 0);
+  const visibleCount = Number(analysis.visibleCount ?? 0);
+  const totalSellPlat = Number(analysis.totalSellPlatinum ?? 0);
+  const undercutCount = Number(analysis.undercutCount ?? 0);
+  const undercutsChecked = Number(result.undercutsChecked ?? 0);
+  const ingameName = typeof session.ingameName === 'string' ? session.ingameName.trim() : '';
+  const orders = Array.isArray(analysis.orders)
+    ? (analysis.orders as Array<Record<string, unknown>>)
+    : [];
+
+  const headerTag = ingameName ? ` (${ingameName})` : '';
+  if (totalOrders === 0) {
+    return en
+      ? `**Warframe.Market Orders${headerTag}**: You have no active orders right now.`
+      : `**Warframe.Market 挂单状态${headerTag}**：你当前没有活跃挂单。`;
+  }
+  const lines: string[] = [
+    en
+      ? `**Warframe.Market Orders${headerTag}** — ${totalOrders} total (${sellCount} sell / ${buyCount} buy, ${visibleCount} visible · ${totalSellPlat}p sell value)`
+      : `**Warframe.Market 挂单状态${headerTag}** — 共 ${totalOrders} 单（卖单 ${sellCount} / 买单 ${buyCount}，公开 ${visibleCount} · 卖单总计 ${totalSellPlat}p）`,
+    en
+      ? `Undercut check: ${undercutCount} undercut out of ${undercutsChecked} sell order(s) checked`
+      : `压价核验：已核验 ${undercutsChecked} 笔公开卖单，发现 ${undercutCount} 笔被压价`,
+  ];
+  const undercutOrders = orders.filter(o => o.isUndercut === true);
+  if (undercutOrders.length > 0) {
+    for (const o of undercutOrders.slice(0, 6)) {
+      const label = en
+        ? String(o.itemNameEn || o.itemNameZh || o.slug || '')
+        : String(o.itemNameZh || o.itemNameEn || o.slug || '');
+      const mine = Number(o.platinum ?? 0);
+      const lowest = o.lowestSell !== null && o.lowestSell !== undefined ? Number(o.lowestSell) : null;
+      const suggested =
+        o.suggestedPrice !== null && o.suggestedPrice !== undefined ? Number(o.suggestedPrice) : null;
+      lines.push(
+        en
+          ? `- **Undercut** ${label}: yours ${mine}p vs lowest ${lowest ?? '—'}p${suggested !== null ? ` (suggest ${suggested}p)` : ''}`
+          : `- **被压价** ${label}：当前 ${mine}p，最低 ${lowest ?? '—'}p${suggested !== null ? `（建议 ${suggested}p）` : ''}`,
+      );
+    }
+  } else {
+    for (const o of orders.slice(0, 5)) {
+      const label = en
+        ? String(o.itemNameEn || o.itemNameZh || o.slug || '')
+        : String(o.itemNameZh || o.itemNameEn || o.slug || '');
+      const side = o.type === 'buy' ? (en ? 'Buy' : '买') : en ? 'Sell' : '卖';
+      lines.push(`- [${side}] ${label}: ${Number(o.platinum ?? 0)}p ×${Number(o.quantity ?? 1)}`);
+    }
   }
   return lines.join('\n');
 }
@@ -748,6 +1209,76 @@ function summarizeToolRunsForLocalDirect(params: {
             { id: 'local-fu-relics', label: '推荐开核桃', prompt: '开什么核桃最赚' },
           ],
     };
+  }
+
+  if (plan.kind === 'baro' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeBaroData(toolRuns, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'foundry' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeFoundryData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'rivens' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeRivensData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'shards' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeShardsData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'mods_endo' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeModsEndoData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'mining' && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeMiningData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'market_my_orders' && cards.length === 0 && firstOk && firstOk.result.ok) {
+    return {
+      text: `${prefix}${summarizeMyOrdersData(firstOk.result.data, lang)}`,
+      followUps: defaultLocalFollowUps(lang),
+    };
+  }
+
+  if (plan.kind === 'farming' && plan.query && cards.length === 0) {
+    const plannerRun = toolRuns.find(
+      r => r.result.ok && r.result.tool === 'run_planner' && r.result.data.domain === 'farming',
+    );
+    if (!plannerRun) {
+      return {
+        text: en
+          ? `${prefix}I couldn't find an exact local catalog match for "${plan.query}" to plan farming routes. Try checking the spelling or searching on Warframe Wiki (\`wiki ${plan.query}\`).`
+          : `${prefix}在本地图鉴中未匹配到「${plan.query}」，暂时无法为其规划刷图路线。你可以尝试补全名称或查官方百科（\`百科 ${plan.query}\`）。`,
+        followUps: [
+          {
+            id: 'local-fu-wiki',
+            label: en ? 'Search Wiki' : '查官方百科',
+            prompt: en ? `wiki ${plan.query}` : `百科 ${plan.query}`,
+          },
+          ...defaultLocalFollowUps(lang).slice(0, 2),
+        ],
+      };
+    }
   }
 
   if (plan.kind === 'item_lookup' && cards.length === 0) {
@@ -880,8 +1411,79 @@ export async function runLocalDirectOrdisTurn(params: {
     error?: string;
   }[] = [];
 
+  const en = params.lang === 'en';
+  const prefix = (params.persona ?? 'ordis') === 'ordis' ? (en ? 'Operator! ' : '指挥官！') : '';
+
+  if (plan.kind === 'todo_complete') {
+    const matchedTodo = resolveIncompleteTodoByTitle(params.ctx.todos, plan.query ?? '');
+    if (!matchedTodo) {
+      const targetTitle = plan.query ?? '';
+      const text = en
+        ? `${prefix}Could not find an incomplete todo matching "${targetTitle}". Say "Show my todo list" to inspect your active tasks.`
+        : `${prefix}在未完成待办中未找到与「${targetTitle}」匹配的任务，你可以先说「查看待办」核对当前清单。`;
+      params.onTextDelta?.(text, text);
+      params.onRawTextDelta?.(text, text, 'idle');
+      const totalDurationMs = Math.max(1, Date.now() - startedAt);
+      return {
+        text,
+        reasoning: '',
+        toolRuns,
+        cards: [],
+        followUps: en
+          ? [
+              { id: 'local-fu-todos', label: 'My Todos', prompt: 'Show my todo list' },
+              ...defaultLocalFollowUps(params.lang).slice(0, 2),
+            ]
+          : [
+              { id: 'local-fu-todos', label: '查看待办', prompt: '查看我的待办清单' },
+              ...defaultLocalFollowUps(params.lang).slice(0, 2),
+            ],
+        telemetry: {
+          profileId: 'local-direct',
+          modelId: 'local-direct',
+          finishReason: 'stop',
+          totalDurationMs,
+          firstTokenMs: totalDurationMs,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: 0,
+          steps,
+        },
+        finishReason: 'stop',
+        hitStepLimit: false,
+      };
+    }
+    plan.calls[0] = {
+      ...plan.calls[0],
+      args: {
+        ...plan.calls[0].args,
+        todoId: matchedTodo.id,
+        title: matchedTodo.title,
+        completed: true,
+      },
+    };
+  }
+
   for (let i = 0; i < plan.calls.length; i += 1) {
     const call = plan.calls[i];
+    let effectiveArgs = call.args;
+    if (
+      plan.kind === 'farming' &&
+      plan.query &&
+      call.tool === 'run_planner' &&
+      call.args.domain === 'farming'
+    ) {
+      const resolvedItemIds = extractCatalogItemIdsFromToolRun(toolRuns[0]);
+      if (resolvedItemIds.length === 0) {
+        continue;
+      }
+      effectiveArgs = {
+        ...call.args,
+        itemIds: resolvedItemIds,
+        useFavoritesIfEmpty: false,
+      };
+    }
+
     const callId = `local-direct-${i + 1}`;
     const label = params.lang === 'en' ? call.labelEn : call.labelZh;
     params.onToolActivity?.({
@@ -893,15 +1495,15 @@ export async function runLocalDirectOrdisTurn(params: {
     });
 
     const stepStart = Date.now();
-    const result = await executeAssistantTool(params.ctx, call.tool, call.args, params.hooks);
+    const result = await executeAssistantTool(params.ctx, call.tool, effectiveArgs, params.hooks);
     const durationMs = Math.max(1, Date.now() - stepStart);
-    toolRuns.push({ tool: call.tool, args: call.args, result });
+    toolRuns.push({ tool: call.tool, args: effectiveArgs, result });
     const serializedBytes = JSON.stringify(result).length;
     steps.push({
       stepIndex: i + 1,
       toolName: call.tool,
       summary: label,
-      argsPreview: JSON.stringify(call.args).slice(0, 140),
+      argsPreview: JSON.stringify(effectiveArgs).slice(0, 140),
       originalBytes: serializedBytes,
       compactedBytes: serializedBytes,
       truncatedForModel: false,

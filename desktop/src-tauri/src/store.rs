@@ -172,7 +172,7 @@ fn sync_relational_indexes(db: &Connection, scope: &str, data: &Dataset) -> Resu
     Ok(())
 }
 
-fn write_data(db:&Connection,scope:&str,data:&Dataset)->Result<(),String>{
+pub(crate) fn write_data(db:&Connection,scope:&str,data:&Dataset)->Result<(),String>{
  let json=serde_json::to_string(data).map_err(|e|e.to_string())?;
  if scope==LEGACY{db.execute("INSERT INTO documents(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",[json])}else{db.execute("INSERT INTO account_documents(scope,payload) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",params![scope,json])}.map_err(|e|e.to_string())?;
  sync_relational_indexes(db, scope, data)?;

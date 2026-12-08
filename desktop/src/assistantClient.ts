@@ -64,6 +64,8 @@ import {
   isAbortError,
   redactSecrets,
 } from './assistant/errorModel.ts';
+import { redactErrorObject } from './redactModel.ts';
+import { resolveExtendedRivenWeaponSlug } from './assistant/appCapabilitiesModel.ts';
 import { compactToolResultForModel, resolveModelToolPayloadBudget } from './assistant/payloadBudgetModel.ts';
 import {
   DEFAULT_CAPABILITY_REGISTRY,
@@ -495,36 +497,109 @@ function buildSanitizedResponseHeaders(rawHeaders: Record<string, string> | unde
  *   - Otherwise proxies blocking JSON requests via `assistant_http_request`.
  * - In non-native browser preview, falls back to standard `globalThis.fetch`.
  */
-function redactErrorForThrow(err: unknown, secrets: readonly (string | null | undefined)[]): unknown {
+function extractProxySecrets(proxyUrl?: string | null): string[] {
+  const raw = typeof proxyUrl === 'string' ? proxyUrl.trim() : '';
+  if (!raw) return [];
+  const out: string[] = [];
+  try {
+    const parsed = new URL(raw);
+    if (parsed.password) {
+      out.push(parsed.password);
+      try {
+        const decoded = decodeURIComponent(parsed.password);
+        if (decoded && decoded !== parsed.password) out.push(decoded);
+      } catch {
+        // Ignore malformed percent-encoding
+      }
+    }
+  } catch {
+    // Ignore unparseable proxy URLs
+  }
+  return out;
+}
+
+function redactErrorDataValue(
+  value: unknown,
+  secrets: readonly (string | null | undefined)[],
+  depth = 0,
+  seen = new WeakSet<object>(),
+): unknown {
+  if (typeof value === 'string') {
+    return redactSecrets(value, secrets);
+  }
+  if (!value || typeof value !== 'object' || depth >= 6) {
+    return value;
+  }
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map(item => {
+      const cleaned = redactErrorDataValue(item, secrets, depth + 1, seen);
+      if (cleaned !== item) changed = true;
+      return cleaned;
+    });
+    return changed ? next : value;
+  }
+  const rec = value as Record<string, unknown>;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rec)) {
+    const cleaned = redactErrorDataValue(val, secrets, depth + 1, seen);
+    if (cleaned !== val) changed = true;
+    next[key] = cleaned;
+  }
+  return changed ? next : value;
+}
+
+function redactErrorForThrow(
+  err: unknown,
+  secrets: readonly (string | null | undefined)[],
+  seen = new WeakSet<object>(),
+): unknown {
   if (typeof err === 'string') {
     return redactSecrets(err, secrets);
   }
   if (err instanceof Error) {
+    if (seen.has(err)) return err;
+    seen.add(err);
     const cleanMsg = redactSecrets(err.message, secrets);
     const rec = err as Error & {
       statusCode?: unknown;
       status?: unknown;
+      url?: unknown;
+      data?: unknown;
       responseBody?: unknown;
       cause?: unknown;
       lastError?: unknown;
       errors?: unknown;
     };
+    const cleanUrl =
+      typeof rec.url === 'string' ? redactSecrets(rec.url, secrets) : rec.url;
     const cleanBody =
       typeof rec.responseBody === 'string'
         ? redactSecrets(rec.responseBody, secrets)
         : rec.responseBody;
-    const cleanCause = rec.cause !== undefined ? redactErrorForThrow(rec.cause, secrets) : undefined;
+    const cleanStack =
+      typeof rec.stack === 'string' ? redactSecrets(rec.stack, secrets) : rec.stack;
+    const cleanData =
+      rec.data !== undefined ? redactErrorDataValue(rec.data, secrets) : undefined;
+    const cleanCause =
+      rec.cause !== undefined ? redactErrorForThrow(rec.cause, secrets, seen) : undefined;
     const cleanLastError =
-      rec.lastError !== undefined ? redactErrorForThrow(rec.lastError, secrets) : undefined;
+      rec.lastError !== undefined ? redactErrorForThrow(rec.lastError, secrets, seen) : undefined;
     const cleanErrors = Array.isArray(rec.errors)
-      ? rec.errors.map(item => redactErrorForThrow(item, secrets))
+      ? rec.errors.map(item => redactErrorForThrow(item, secrets, seen))
       : rec.errors;
     const errorsUnchanged =
       !Array.isArray(rec.errors) ||
       (Array.isArray(cleanErrors) && cleanErrors.every((item, i) => item === (rec.errors as unknown[])[i]));
     if (
       cleanMsg === err.message &&
+      cleanUrl === rec.url &&
       cleanBody === rec.responseBody &&
+      cleanStack === rec.stack &&
+      cleanData === rec.data &&
       cleanCause === rec.cause &&
       cleanLastError === rec.lastError &&
       errorsUnchanged
@@ -534,6 +609,8 @@ function redactErrorForThrow(err: unknown, secrets: readonly (string | null | un
     const sanitized = new Error(cleanMsg) as Error & {
       statusCode?: unknown;
       status?: unknown;
+      url?: unknown;
+      data?: unknown;
       responseBody?: unknown;
       cause?: unknown;
       lastError?: unknown;
@@ -542,11 +619,19 @@ function redactErrorForThrow(err: unknown, secrets: readonly (string | null | un
     sanitized.name = err.name;
     if (rec.statusCode !== undefined) sanitized.statusCode = rec.statusCode;
     if (rec.status !== undefined) sanitized.status = rec.status;
+    if (cleanUrl !== undefined) sanitized.url = cleanUrl;
     if (cleanBody !== undefined) sanitized.responseBody = cleanBody;
+    if (cleanData !== undefined) sanitized.data = cleanData;
+    if (cleanStack !== undefined) sanitized.stack = cleanStack;
     if (cleanCause !== undefined) sanitized.cause = cleanCause;
     if (cleanLastError !== undefined) sanitized.lastError = cleanLastError;
     if (cleanErrors !== undefined) sanitized.errors = cleanErrors;
-    return sanitized;
+    return redactErrorObject(sanitized, secrets);
+  }
+  if (err && typeof err === 'object') {
+    if (seen.has(err)) return err;
+    seen.add(err);
+    return redactErrorDataValue(err, secrets);
   }
   return err;
 }
@@ -1842,6 +1927,16 @@ export function buildCohesiveSdkTools(params: {
               },
             }
           : {}),
+        ...(hooks.capabilities
+          ? {
+              capabilities: {
+                ...hooks.capabilities,
+                resolveRivenWeaponSlug:
+                  hooks.capabilities.resolveRivenWeaponSlug ??
+                  (weaponQuery => resolveExtendedRivenWeaponSlug(weaponQuery, liveCtx)),
+              },
+            }
+          : {}),
       }
     : undefined;
 
@@ -2965,10 +3060,15 @@ export async function runAssistantTurnStream(
               },
             }
           : {}),
-        secrets: [inlineApiKey],
+        secrets: [inlineApiKey, ...extractProxySecrets(config.proxyUrl)],
       }),
     );
   };
+
+  const turnSecrets: readonly (string | null | undefined)[] = [
+    inlineApiKey,
+    ...extractProxySecrets(config.proxyUrl),
+  ];
 
   const runToolDigestSynthesisPass = async (
     targetModel: LanguageModel,
@@ -2977,13 +3077,29 @@ export async function runAssistantTurnStream(
     onTextEmitted?: () => void,
   ): Promise<boolean> => {
     const digest = buildStepCeilingToolDigest(toolRuns);
-    const synthMessages = [
-      ...formattedMessages,
-      {
-        role: 'user' as const,
-        content: `${lang === 'en' ? instructionEn : instructionZh}\n${digest}`,
-      },
-    ];
+    const directiveText = `${lang === 'en' ? instructionEn : instructionZh}\n${digest}`;
+    const lastFormatted = formattedMessages[formattedMessages.length - 1];
+    const synthMessages =
+      lastFormatted && lastFormatted.role === 'user'
+        ? [
+            ...formattedMessages.slice(0, -1),
+            {
+              ...lastFormatted,
+              role: 'user' as const,
+              content: Array.isArray(lastFormatted.content)
+                ? [...lastFormatted.content, { type: 'text' as const, text: directiveText }]
+                : lastFormatted.content.trim()
+                  ? `${lastFormatted.content}\n\n${directiveText}`
+                  : directiveText,
+            },
+          ]
+        : [
+            ...formattedMessages,
+            {
+              role: 'user' as const,
+              content: directiveText,
+            },
+          ];
     let synthErr: unknown = null;
     const synthStream = streamText({
       model: targetModel,
@@ -3334,15 +3450,13 @@ export async function runAssistantTurnStream(
         shouldFallbackToSecondaryModel(err) &&
         (hadWriteToolInAttempt || completedToolsInAttempt >= 3);
 
+      let fallbackSynthesisFailed = false;
       if (canSynthesizeCompletedToolsOnFallback) {
         const nextFallbackId = configuredFallbackId || 'fallback-model';
         const fallbackModel =
           fallbackModelOverride ??
           (await createLanguageModel({ ...config, model: nextFallbackId }, resolvedApiKey, streamFetch));
         try {
-          fallbackModelUsed = nextFallbackId;
-          activeModelId = nextFallbackId;
-          model = fallbackModel;
           const synthesized = await runToolDigestSynthesisPass(
             fallbackModel,
             'The upstream model hit a temporary overload after tools already finished executing. Do NOT repeat or request any tools. Based ONLY on the completed tool results below, provide a clear, accurate final answer for the Operator:',
@@ -3352,24 +3466,32 @@ export async function runAssistantTurnStream(
             },
           );
           if (synthesized) {
+            fallbackModelUsed = nextFallbackId;
+            activeModelId = nextFallbackId;
+            model = fallbackModel;
             recoveryMode = 'fallback_synthesis';
             break;
           }
+          fallbackSynthesisFailed = true;
         } catch (synthErr) {
           if (emittedTextDelta) {
-            const redactedSynthErr = redactErrorForThrow(synthErr, [inlineApiKey]);
+            fallbackModelUsed = nextFallbackId;
+            activeModelId = nextFallbackId;
+            model = fallbackModel;
+            const redactedSynthErr = redactErrorForThrow(synthErr, turnSecrets);
             emitTurnLog(
               abortSignal?.aborted || isAbortError(synthErr) ? 'aborted' : 'error',
               redactedSynthErr,
             );
             throw redactedSynthErr;
           }
-          // Fall through to standard error handling below if synthesis failed before emitting text.
+          fallbackSynthesisFailed = true;
         }
       }
 
       // Prefer immediate live fallback routing on 429/503/quota errors when fallbackModelId is configured.
       if (
+        !fallbackSynthesisFailed &&
         isSafeToReattempt() &&
         canUseFallbackModel &&
         !fallbackModelUsed &&
@@ -3411,7 +3533,7 @@ export async function runAssistantTurnStream(
           }
         } catch (synthErr) {
           if (emittedTextDelta) {
-            const redactedSynthErr = redactErrorForThrow(synthErr, [inlineApiKey]);
+            const redactedSynthErr = redactErrorForThrow(synthErr, turnSecrets);
             emitTurnLog(
               abortSignal?.aborted || isAbortError(synthErr) ? 'aborted' : 'error',
               redactedSynthErr,
@@ -3433,7 +3555,7 @@ export async function runAssistantTurnStream(
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS * transientRetryCount, abortSignal);
         continue;
       }
-      const redactedErr = redactErrorForThrow(err, [inlineApiKey]);
+      const redactedErr = redactErrorForThrow(err, turnSecrets);
       emitTurnLog(abortSignal?.aborted || isAbortError(err) ? 'aborted' : 'error', redactedErr);
       throw redactedErr;
     }

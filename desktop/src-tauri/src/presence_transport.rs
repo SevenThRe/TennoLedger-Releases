@@ -202,11 +202,29 @@ fn socks5_tunnel(
     Ok(())
 }
 
+fn matcher_from_proxy_plan(plan: &crate::assistant_proxy::ResolvedProxyPlan) -> Matcher {
+    let mut builder = Matcher::builder();
+    if let Some(ref http) = plan.http {
+        builder = builder.http(http.as_str());
+    }
+    if let Some(ref https) = plan.https {
+        builder = builder.https(https.as_str());
+    }
+    if let Some(ref all) = plan.all {
+        builder = builder.all(all.as_str());
+    }
+    if let Some(ref no) = plan.no_proxy {
+        builder = builder.no(no.as_str());
+    }
+    builder.build()
+}
+
 pub fn open() -> Result<TcpStream, String> {
     let destination = "https://ws.warframe.market/socket"
         .parse()
         .map_err(|_| crate::i18n_error::code("PRESENCE_URL_INVALID"))?;
-    open_with_proxy(Matcher::from_system().intercept(&destination))
+    let (_, plan) = crate::assistant_proxy::resolve_system_auto_proxy_plan();
+    open_with_proxy(matcher_from_proxy_plan(&plan).intercept(&destination))
 }
 
 fn open_with_proxy(proxy: Option<Intercept>) -> Result<TcpStream, String> {
@@ -461,5 +479,24 @@ mod tests {
         assert!(err2.contains("0x05"));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn matcher_from_proxy_plan_intercepts_windows_per_protocol_proxy() {
+        let win = crate::assistant_proxy::WindowsInternetProxySettings {
+            proxy_enable: true,
+            proxy_server: Some("http=127.0.0.1:7890;https=127.0.0.1:7890".into()),
+            proxy_override: None,
+        };
+        let plan = crate::assistant_proxy::resolve_system_auto_proxy_plan_with(
+            &win,
+            &|_| None,
+            true,
+            &|_| true,
+        );
+        let matcher = matcher_from_proxy_plan(&plan);
+        let uri = "https://ws.warframe.market/socket".parse().unwrap();
+        let intercept = matcher.intercept(&uri).expect("should intercept per-protocol proxy");
+        assert_eq!(intercept.uri().to_string(), "http://127.0.0.1:7890/");
     }
 }

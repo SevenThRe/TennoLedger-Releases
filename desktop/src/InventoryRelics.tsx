@@ -24,22 +24,24 @@ function relicUnitSellPrice(orders:Record<string,any>[],refinement:string):numbe
  const raw=chosen.platinum/(chosen.perTrade??1);
  return Number.isFinite(raw)&&raw>0?Math.max(1,Math.round(raw)):null;
 }
+const EMPTY_PRICES:Record<string,number|null>={};
 export default function InventoryRelics({relics,snapshot,en,search,filters,preferences,onTotals,listedBySlug=null}:{onTotals?:(value:number|null)=>void;relics:Relic[];snapshot:Inventory|null;en:boolean;search:string;filters:InventoryFilters;preferences:InventoryViewPreferences;listedBySlug?:ReadonlyMap<string,number>|null}){
  const session=useMarketSession(),platform=session.platform??'pc';
- const [opened,setOpened]=useState<Relic|null>(null),[limit,setLimit]=useState(60),[prices,setPrices]=useState<Record<string,number|null>>({}),{favorites,toggleFavorite,favoriteError}=useRelicFavorites();
- const pricesRef=useRef(prices);pricesRef.current=prices;
+ const [opened,setOpened]=useState<Relic|null>(null),[limit,setLimit]=useState(60),[pricesByPlatform,setPricesByPlatform]=useState<Record<string,Record<string,number|null>>>({}),{favorites,toggleFavorite,favoriteError}=useRelicFavorites();
+ const prices=pricesByPlatform[platform]??EMPTY_PRICES;
+ const pricesRef=useRef(pricesByPlatform);pricesRef.current=pricesByPlatform;
  const L=(zh:string,english:string)=>en?english:zh;
  const [appPreferences]=useAppPreferences(),[showAll,setShowAll]=useState(false);
- useEffect(()=>{setPrices({});},[platform]);
  const rows=useMemo(()=>relics.map(relic=>({relic,amount:relicOwned(snapshot,relic),price:prices[relic.id]??null,favorite:isRelicFavorite(favorites,relic,relics)})).filter(row=>row.amount!==null&&row.amount>0&&searchText(search,row.relic.name,row.relic.base,relicEraLabel(row.relic.era,en),refinementLabel(row.relic.refinement,en))&&matchesInventoryFilters(filters,{itemOwned:null,copies:row.amount,vaulted:row.relic.vaulted,listed:relicListedCount(row.relic.marketSlug,listedBySlug),prime:null,favorite:row.favorite,price:row.price,completeSet:null})).sort((a,b)=>{if(preferences.order==='name')return (preferences.descending?1:-1)*a.relic.name.localeCompare(b.relic.name);const av=preferences.order==='platPrice'?a.price:a.amount,bv=preferences.order==='platPrice'?b.price:b.amount;return av===null?bv===null?0:1:bv===null?-1:(preferences.descending?bv-av:av-bv)||a.relic.name.localeCompare(b.relic.name);}),[relics,snapshot,en,search,filters,preferences,prices,favorites,listedBySlug]);
  const totals=saleValuation(rows.map(row=>({quantity:row.amount,price:row.price})));
  useEffect(()=>onTotals?.(totals.total),[totals.total,onTotals]);
  const visible=appPreferences.fullInventoryExperienceEnabled||showAll?rows:rows.slice(0,Math.min(100,limit));
- const quoteRelics=relics.filter(relic=>(relicOwned(snapshot,relic)??0)>0&&searchText(search,relic.name,relic.base)).slice(0,appPreferences.fullInventoryExperienceEnabled||showAll?Infinity:Math.min(100,limit));
+ const quoteRelics=visible.map(row=>row.relic);
  const quoteKey=quoteRelics.map(relic=>relic.id).join('|');
  useEffect(()=>{
   if(!native)return;
-  const targets=quoteRelics.filter(relic=>relic.marketSlug&&pricesRef.current[relic.id]===undefined);
+  const platformPrices=pricesRef.current[platform]??EMPTY_PRICES;
+  const targets=quoteRelics.filter(relic=>relic.marketSlug&&platformPrices[relic.id]===undefined);
   if(!targets.length)return;
   let live=true,nextIndex=0;
   const worker=async()=>{
@@ -50,9 +52,9 @@ export default function InventoryRelics({relics,snapshot,en,search,filters,prefe
     try{
      const book=await loadUpgradeBook(relic.marketSlug!,platform);
      const price=relicUnitSellPrice(book.orders,relic.refinement);
-     if(live)setPrices(old=>({...old,[relic.id]:price}));
+     if(live)setPricesByPlatform(old=>({...old,[platform]:{...(old[platform]??{}),[relic.id]:price}}));
     }catch{
-     if(live)setPrices(old=>({...old,[relic.id]:null}));
+     if(live)setPricesByPlatform(old=>({...old,[platform]:{...(old[platform]??{}),[relic.id]:null}}));
     }
    }
   };

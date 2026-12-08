@@ -258,3 +258,13 @@ test('resolveEffectiveMotion scales springs/durations and enforces reduced overr
   assert.equal(resolveMotionSprings(MOTION_PRESETS.orokin).snappy.stiffness, 520);
   assert.equal(resolveMotionDurations(MOTION_PRESETS.orokin, true).numberFlowMs, 0);
 });
+
+test('light presets maintain text/bg-3 WCAG AA contrast and serializeAlecaTheme preserves applyToOverlays=false', () => {
+  for (const id of ['paper-ivory', 'relay-daylight', 'discord-light']) {
+    const preset = themePresets.find((t) => t.id === id)!;
+    assert.ok(contrastRatio(preset.palette['color-text'], preset.palette['color-bg-3']) >= 4.5, `${id} text/bg-3`);
+    assert.ok(contrastRatio(preset.palette['color-navigation-hover'], preset.palette['color-bg-3']) >= 4.5, `${id} nav-hover/bg-3`);
+    const roundTripped = parseTheme(JSON.parse(serializeAlecaTheme({ ...preset, applyToOverlays: false })));
+    assert.equal(roundTripped.applyToOverlays, false);
+  }
+});

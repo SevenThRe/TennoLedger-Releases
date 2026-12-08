@@ -28,6 +28,7 @@ import SearchInput from './SearchInput';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {
  AYA_FARM_TIERS,
+ BOUNTY_AYA_HUB_ORDER,
  BOUNTY_CHALLENGE_ICON_PATH,
  BOUNTY_CONTRACT_ICON_PATH,
  BOUNTY_FARMING_RECOMMENDATIONS,
@@ -2003,120 +2004,116 @@ export default function Bounties({
          state:findRecommendationSubscriptionState(b.preferences.subscriptions,rec),
          activeJobs:findActiveRecommendedJobs(b.bounties,rec,b.now),
         }));
-        const missingTargets=recStates
-         .filter(item=>!item.state.exact&&!item.state.coveredBy)
-         .map(item=>item.rec.target);
-        const allAyaRecsTracked=missingTargets.length===0;
+        const trackedRecCount=recStates.filter(item=>Boolean(item.state.exact||item.state.coveredBy)).length;
         return (
          <>
           <div className="bountySectionHead">
            <div className="bountySectionTitle">
             <img className="bountyRecHeadIcon" src="/reference/ui/aya.webp" alt=""/>
             <h2>{L('阿耶速刷推荐','Aya Fast Farm Picks')}</h2>
-            <span className="bountyCountPill">{L('夜灵平野 · 奥布山谷 · 5级 / 钢铁','Plains · Orb Vallis · T5 / SP')}</span>
-           </div>
-           <div className="bountyHeadActions">
-            <button
-             type="button"
-             className={'bountyBtn sm'+(allAyaRecsTracked?' active':' primary')}
-             disabled={!b.canEdit||allAyaRecsTracked}
-             onClick={()=>{
-              void b.addSubscriptions(missingTargets).then(res=>{
-               if(res.ok&&res.addedCount>0){
-                showSuccessToast(L(`已添加 ${res.addedCount} 条阿耶速刷订阅`,`Added ${res.addedCount} Aya farm rule(s)`));
-               }
-              });
-             }}
-            >
-             <BellIcon/>
-             {allAyaRecsTracked?L('已全追','All tracked'):L('一键全追','Track all')}
-            </button>
+            <span className="bountyCountPill">
+             {L(`已追 ${trackedRecCount} / ${recStates.length}`,`${trackedRecCount} / ${recStates.length} tracked`)}
+            </span>
            </div>
           </div>
 
-          <div className="bountyRecGrid">
-           {recStates.map(({rec,state,activeJobs})=>{
-            const isActive=activeJobs.length>0;
-            const isTrackedRec=Boolean(state.exact||state.coveredBy);
+          <div className="bountyRecGroups">
+           {BOUNTY_AYA_HUB_ORDER.map(hubMeta=>{
+            const groupItems=recStates.filter(item=>item.rec.syndicate===hubMeta.syndicate);
+            if(groupItems.length===0)return null;
             return (
-             <article key={rec.id} data-hub={rec.syndicate} className={'bountyRecCard'+(isActive?' active':'')+(isTrackedRec?' tracked':'')}>
-              <div className="bountyRecTop">
-               <img className="bountyRecIcon" src="/reference/ui/aya.webp" alt=""/>
-               <div className="bountyRecTitleWrap">
-                <div className="bountyRecTitleRow">
-                 <strong>{en?rec.titleEn:rec.titleZh}</strong>
-                 {!en&&rec.aliasZh&&<span className="bountyRecAlias">{rec.aliasZh}</span>}
-                 <span className="bountyRecPlaystyle">{en?rec.playstyleEn:rec.playstyleZh}</span>
-                </div>
-                <small className="bountyRecSub">
-                 <img className="bountyRecHubIcon" src={syndicateIconPath(rec.syndicate)} alt=""/>
-                 <span>{syndicateLabel(rec.syndicate,b.catalog,en)} · {en?rec.ayaRateLabelEn:rec.ayaRateLabelZh}</span>
-                </small>
-               </div>
-               {isActive?(
-                <button
-                 type="button"
-                 className="bountyStatusBadge hit bountyRecLiveBtn"
-                 title={L('跳转到当前轮次查看奖励','Open active tier rewards')}
-                 onClick={()=>drillToHub(rec.syndicate,activeJobs[0].tierKey)}
-                >
-                 <span className="bountyDot hit"/>
-                 {`${L('当前','Current')} · ${activeJobs.map(j=>tierLabel(j.tierKey,en)).join('/')}`}
-                </button>
-               ):(
-                <span className="bountyStatusBadge wait">
-                 <span className="bountyDot muted"/>
-                 {L('待轮','Wait')}
-                </span>
-               )}
+             <div key={hubMeta.syndicate} className="bountyRecGroup" data-hub={hubMeta.syndicate}>
+              <div className="bountyRecGroupHead">
+               <img className="bountyRecHubIcon" src={syndicateIconPath(hubMeta.syndicate)} alt=""/>
+               <strong>{syndicateLabel(hubMeta.syndicate,b.catalog,en)}</strong>
+               <span className="bountyRecGroupRate">{en?hubMeta.rateSummaryEn:hubMeta.rateSummaryZh}</span>
               </div>
+              <div className="bountyRecGrid">
+               {groupItems.map(({rec,state,activeJobs})=>{
+                const isActive=activeJobs.length>0;
+                const isTrackedRec=Boolean(state.exact||state.coveredBy);
+                return (
+                 <article key={rec.id} data-hub={rec.syndicate} className={'bountyRecCard'+(isActive?' active':'')+(isTrackedRec?' tracked':'')}>
+                  <div className="bountyRecTop">
+                   <img className="bountyRecIcon" src="/reference/ui/aya.webp" alt=""/>
+                   <div className="bountyRecTitleWrap">
+                    <div className="bountyRecTitleRow">
+                     <strong>{en?rec.titleEn:rec.titleZh}</strong>
+                     {!en&&rec.aliasZh&&<span className="bountyRecAlias">{rec.aliasZh}</span>}
+                     <span className="bountyRecPlaystyle">{en?rec.playstyleEn:rec.playstyleZh}</span>
+                    </div>
+                    <small className="bountyRecSub">
+                     {rec.tierKeys.map(t=>tierLabel(t,en)).join('/')}
+                    </small>
+                   </div>
+                   {isActive?(
+                    <button
+                     type="button"
+                     className="bountyStatusBadge hit bountyRecLiveBtn"
+                     title={L('跳转到当前轮次查看奖励','Open active tier rewards')}
+                     onClick={()=>drillToHub(rec.syndicate,activeJobs[0].tierKey)}
+                    >
+                     <span className="bountyDot hit"/>
+                     {`${L('当前','Current')} · ${activeJobs.map(j=>tierLabel(j.tierKey,en)).join('/')}`}
+                    </button>
+                   ):(
+                    <span className="bountyStatusBadge wait">
+                     <span className="bountyDot muted"/>
+                     {L('待轮','Wait')}
+                    </span>
+                   )}
+                  </div>
 
-              <div className="bountyRecFoot">
-               <span className="bountyRecScope">
-                {rec.tierKeys.map(t=>tierLabel(t,en)).join('/')}
-               </span>
-               {state.exact?(
-                <button
-                 type="button"
-                 className="bountyBtn sm active"
-                 disabled={!b.canEdit}
-                 aria-pressed={true}
-                 onClick={()=>void b.toggleSubscription(rec.target)}
-                >
-                 <BellIcon/>
-                 {L('已追踪','Tracked')}
-                </button>
-               ):state.coveredBy?(
-                <button
-                 type="button"
-                 className="bountyBtn sm active"
-                 disabled={!b.canEdit}
-                 title={L('已被现有规则覆盖，点击编辑该规则','Covered by an existing rule, click to edit')}
-                 onClick={()=>openEditRuleModal(state.coveredBy!)}
-                >
-                 <BellIcon/>
-                 {L('已覆盖','Covered')}
-                </button>
-               ):(
-                <button
-                 type="button"
-                 className="bountyBtn sm"
-                 disabled={!b.canEdit}
-                 aria-pressed={false}
-                 onClick={()=>{
-                  void b.toggleSubscription(rec.target).then(ok=>{
-                   if(ok){
-                    showSuccessToast(L(`已追踪：${rec.titleZh}`,`Tracked: ${rec.titleEn}`));
-                   }
-                  });
-                 }}
-                >
-                 <BellIcon/>
-                 {L('订阅提醒','Track')}
-                </button>
-               )}
+                  <div className="bountyRecFoot">
+                   <span className="bountyRecScope">
+                    {en?rec.ayaRateLabelEn:rec.ayaRateLabelZh}
+                   </span>
+                   {state.exact?(
+                    <button
+                     type="button"
+                     className="bountyBtn sm active"
+                     disabled={!b.canEdit}
+                     aria-pressed={true}
+                     onClick={()=>void b.toggleSubscription(rec.target)}
+                    >
+                     <BellIcon/>
+                     {L('已追踪','Tracked')}
+                    </button>
+                   ):state.coveredBy?(
+                    <button
+                     type="button"
+                     className="bountyBtn sm active"
+                     disabled={!b.canEdit}
+                     title={L('已被现有规则覆盖，点击编辑该规则','Covered by an existing rule, click to edit')}
+                     onClick={()=>openEditRuleModal(state.coveredBy!)}
+                    >
+                     <BellIcon/>
+                     {L('已覆盖','Covered')}
+                    </button>
+                   ):(
+                    <button
+                     type="button"
+                     className="bountyBtn sm"
+                     disabled={!b.canEdit}
+                     aria-pressed={false}
+                     onClick={()=>{
+                      void b.toggleSubscription(rec.target).then(ok=>{
+                       if(ok){
+                        showSuccessToast(L(`已追踪：${rec.titleZh}`,`Tracked: ${rec.titleEn}`));
+                       }
+                      });
+                     }}
+                    >
+                     <BellIcon/>
+                     {L('订阅提醒','Track')}
+                    </button>
+                   )}
+                  </div>
+                 </article>
+                );
+               })}
               </div>
-             </article>
+             </div>
             );
            })}
           </div>
@@ -2411,16 +2408,20 @@ export default function Bounties({
          <div className="bountyModalFieldLabel">
           <span>{L('指定任务','Specific bounties')}</span>
           <div className="bountyModalLabelActions">
-           {recommendedAyaJobTypesForSyndicate(ruleHub).length>0&&(
-            <button
-             type="button"
-             className="bountyModalQuickFill"
-             onClick={fillHubAyaPair}
-            >
-             <img src="/reference/ui/aya.webp" alt=""/>
-             <span>{L('填入阿耶双图','Fill Aya pair')}</span>
-            </button>
-           )}
+           {(()=>{
+            const ayaJobs=recommendedAyaJobTypesForSyndicate(ruleHub);
+            if(ayaJobs.length===0)return null;
+            return (
+             <button
+              type="button"
+              className="bountyModalQuickFill"
+              onClick={fillHubAyaPair}
+             >
+              <img src="/reference/ui/aya.webp" alt=""/>
+              <span>{ayaJobs.length>1?L('填入阿耶双图','Fill Aya pair'):L('填入阿耶推荐','Fill Aya pick')}</span>
+             </button>
+            );
+           })()}
            <small>
             {ruleJobTypes.length>0
              ?L(`已选 ${ruleJobTypes.length} 项`,`${ruleJobTypes.length} selected`)

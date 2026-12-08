@@ -217,7 +217,7 @@ export function evaluateAfkPresenceTransition(params: {
     };
   }
 
-  if (params.prevIsAfk && idleMs < 15_000) {
+  if (params.prevIsAfk) {
     const awayDuration =
       params.prevAfkStartedAtMs !== null
         ? Math.max(0, params.nowMs - params.prevAfkStartedAtMs)

@@ -301,3 +301,58 @@ test('classifyNonDropSource separates Market main BPs, Dojo Labs, Vendors, and Q
   assert.notEqual(unknownPart.stationKey, 'prep:market');
   assert.equal(unknownPart.stationNameZh.includes('商城'), false);
 });
+
+test('buildWorkflowSourceIndex skips relic strings in raw itemDetails drops so Primes never spawn bogus activity stops', () => {
+  const catalog = {
+    ids: [],
+    resourceIds: [],
+    blueprintIds: ['BratonPrimeBP'],
+    goalIds: ['BratonPrime'],
+    descriptionsZh: {},
+    dropSources: {},
+    recipes: {
+      BratonPrime: {
+        output: 1,
+        parts: [{ itemId: 'BratonPrimeBP', quantity: 1 }],
+      },
+    },
+  };
+  const items = new Map([
+    ['BratonPrime', { id: 'BratonPrime', name: 'Braton Prime', zh: '布莱顿 Prime', category: 'primary' }],
+    ['BratonPrimeBP', { id: 'BratonPrimeBP', name: 'Blueprint', zh: '蓝图', category: 'component' }],
+  ]);
+  const itemDetails = {
+    BratonPrimeBP: {
+      drops: [{ location: 'Axi C9 Relic', chance: 25.33 }],
+    },
+  };
+  const relics = [
+    {
+      id: 'AxiC9Intact',
+      name: 'Axi C9 Intact',
+      base: 'Axi C9',
+      era: 'Axi',
+      refinement: 'Intact',
+      vaulted: false,
+      rewards: [{ id: 'BratonPrimeBP', name: 'Braton Prime Blueprint', chance: 25.33 }],
+      drops: [{ location: 'Lua/Apollo (Disruption), Rotation B', chance: 14.29 }],
+    },
+  ];
+  const snapshot = { counts: {}, ranks: {}, favorites: [], complete: true };
+  const sourceIndex = buildWorkflowSourceIndex({
+    resourceCatalog: catalog,
+    itemDetails,
+    mods: [],
+    relics,
+    snapshot,
+  });
+  const wf = buildFarmWorkflow({
+    selectedIds: ['BratonPrime'],
+    resourceCatalog: catalog,
+    items,
+    sourceIndex,
+    snapshot,
+  });
+  assert.equal(wf.stops.some(s => /\brelic\b/i.test(s.nameEn) && s.kind === 'activity'), false);
+  assert.equal(wf.stops.some(s => s.planetKey === 'Lua'), true);
+});

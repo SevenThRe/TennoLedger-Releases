@@ -51,3 +51,58 @@ test('autoPurchaseReviewEligible only allows live overlay purchases with a valid
   assert.equal(autoPurchaseReviewEligible({...base,...patch}),false);
  }
 });
+
+test('auto-settle own inflight receipt does not abort active runner execution and failed auto-review cancels cleanly',async()=>{
+ const activeCtx={accountId:'acc-1',platform:'pc'};
+ let receiptStatus:string|null=null;
+ let executingOwn=false;
+ const canStart=()=>!receiptStatus||receiptStatus==='partial';
+ const canContinue=()=>!receiptStatus||receiptStatus==='partial'||receiptStatus==='inflight';
+ const order:BulkOrder={id:'order-1',itemId:'m-1',type:'sell',platinum:50,quantity:1,visible:true};
+ const plan={id:'plan-1',context:activeCtx,items:[{order,label:'saryn_prime_set',action:'close' as const,body:{quantity:1},reason:'',source:'game'}]};
+ let now=0,tid=0;
+ const timers=new Map<number,{at:number;cb:()=>void}>();
+ const fakeClock={now:()=>now,set:(cb:()=>void,ms:number)=>{timers.set(++tid,{at:now+ms,cb});return tid;},clear:(k:unknown)=>{timers.delete(k as number);}};
+ const advance=async(ms:number)=>{const end=now+ms;while(true){const next=[...timers.entries()].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].cb();for(let i=0;i<6;i++)await Promise.resolve();}now=end;};
+ let closed=0;
+ const auto=new TradeAutoCountdown({
+  delayMs:3000,
+  clock:fakeClock,
+  eligible:()=>executingOwn?canContinue():canStart(),
+  update:()=>{},
+  execute:async current=>{
+   executingOwn=true;
+   receiptStatus='inflight';
+   try{
+    const runner=new MarketBulkRunner();
+    const res=await runner.run(plan,{
+     context:()=>current()&&canContinue()?activeCtx:{accountId:'',platform:''},
+     wait:async()=>{},
+     read:async()=>[order],
+     validate:async()=>current()&&canContinue()?null:'stopped',
+     reserve:async()=>null,
+     write:async()=>{closed++;return {ok:true};},
+     publish:()=>{},
+    });
+    assert.equal(res[0].status,'succeeded');
+   }finally{
+    executingOwn=false;
+   }
+  },
+ });
+ auto.start();
+ await advance(5000);
+ assert.equal(closed,1);
+
+ let reviewPhase='idle';
+ const reviewTimer=new TradeAutoCountdown({
+  delayMs:2000,
+  clock:fakeClock,
+  eligible:()=>true,
+  update:v=>{reviewPhase=v.phase;},
+  execute:async()=>{throw Error('not submitted');},
+ });
+ reviewTimer.start();
+ await advance(4000);
+ assert.equal(reviewPhase,'cancelled');
+});

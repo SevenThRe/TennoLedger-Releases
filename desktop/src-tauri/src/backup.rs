@@ -207,20 +207,59 @@ pub fn encode_unified(
     .map_err(|e| e.to_string())
 }
 
+pub fn preflight_unified_extras(b: &Backup, app_data_dir: &Path) -> Result<(), String> {
+    if let Some(todos) = &b.todos {
+        for (scope, list) in todos {
+            let payload = serde_json::to_string(list).map_err(|e| e.to_string())?;
+            crate::todo_hud::validate_payload(&payload)?;
+            crate::todo_hud::check_save_target(app_data_dir, Some(scope))?;
+        }
+    }
+    if let Some(themes) = &b.themes {
+        crate::theme_presets::check_save_capacity(app_data_dir, themes)?;
+    }
+    if let Some(snapshot_b64) = &b.assistant_sessions_snapshot_b64 {
+        let raw = decode_assistant_snapshot(snapshot_b64)?;
+        std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+        let tmp = app_data_dir.join(format!(
+            ".assistant-sessions-preflight-{}-{}.tmp",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        write_bytes(&tmp, &raw)?;
+        let ok = rusqlite::Connection::open(&tmp)
+            .ok()
+            .and_then(|conn| {
+                conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))
+                    .ok()
+            })
+            .is_some_and(|res| res.eq_ignore_ascii_case("ok"));
+        let _ = std::fs::remove_file(&tmp);
+        if !ok {
+            return Err(crate::i18n_error::code("BACKUP_FORMAT_INVALID"));
+        }
+    }
+    Ok(())
+}
+
 pub fn restore_unified_extras(b: &Backup, app_data_dir: &Path) -> Result<(), String> {
-    restore_unified_extras_with_store(b, app_data_dir, None)
+    restore_unified_extras_with_store(b, app_data_dir, None).map(|_| ())
 }
 
 pub fn restore_unified_extras_with_store(
     b: &Backup,
     app_data_dir: &Path,
     assistant_store: Option<&crate::assistant_sessions::AssistantSessionStore>,
-) -> Result<(), String> {
+) -> Result<Vec<(String, String)>, String> {
     std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    preflight_unified_extras(b, app_data_dir)?;
+    let mut restored_todos = Vec::new();
     if let Some(todos) = &b.todos {
         for (scope, list) in todos {
             let payload = serde_json::to_string(list).map_err(|e| e.to_string())?;
-            crate::todo_hud::save_to_dir(app_data_dir, Some(scope), &payload)?;
+            let safe_scope =
+                crate::todo_hud::save_to_dir_locked(app_data_dir, Some(scope), &payload)?;
+            restored_todos.push((safe_scope, payload));
         }
     }
     if let Some(themes) = &b.themes {
@@ -274,7 +313,7 @@ pub fn restore_unified_extras_with_store(
         }
         res?;
     }
-    Ok(())
+    Ok(restored_todos)
 }
 
 pub fn decode(input: &str) -> Result<Backup, String> {
@@ -362,9 +401,12 @@ pub fn decode(input: &str) -> Result<Backup, String> {
             crate::todo_hud::validate_payload(&text)?;
         }
     }
-    if let Some(themes) = &b.themes {
+    if let Some(themes) = &mut b.themes {
         if themes.len() > MAX_THEME_PRESETS {
             return Err(crate::i18n_error::code("BACKUP_FORMAT_INVALID"));
+        }
+        for preset in themes.iter_mut() {
+            *preset = crate::theme_presets::validated(preset.clone())?;
         }
     }
     if let Some(snap) = &b.assistant_sessions_snapshot_b64 {
@@ -403,6 +445,7 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
             icon_base64: String::new(),
             color_data: "--color-bg-1: #112233;".into(),
             creation_date: None,
+            apply_to_overlays: None,
             motion: None,
         };
         crate::theme_presets::save_at(&src_dir, preset).unwrap();
@@ -523,5 +566,26 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
         drop(live_store);
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn decode_rejects_invalid_themes_before_any_restore_writes_occur() {
+        let raw = serde_json::json!({
+            "kind": "myframe-backup",
+            "schemaVersion": 3,
+            "exportedAt": "2026-11-01T00:00:00Z",
+            "data": {"trades": [], "exchanges": [], "generalDataPoints": []},
+            "collection": null,
+            "activeAccountScope": "legacy-unassigned",
+            "accounts": [{
+                "accountScope": "legacy-unassigned",
+                "data": {"trades": [], "exchanges": [], "generalDataPoints": []},
+                "collection": null
+            }],
+            "todos": {"default": [{"id": "new-todo", "title": "Restored"}]},
+            "themes": [{"name": "", "author": "Bad", "colorData": ""}]
+        })
+        .to_string();
+        assert!(decode(&raw).is_err());
     }
 }

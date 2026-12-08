@@ -4,6 +4,8 @@ import {
  type MarketRepriceStrategy,
 } from './marketPricingStrategyModel.ts';
 
+export type CraftingReserveMode='unowned'|'favorites';
+
 export type MarketPreferences={
  bulkOrderPriceSource:'live'|'local-cache'|'aleca-public';
  marketInGameOnly:boolean;
@@ -12,6 +14,8 @@ export type MarketPreferences={
  autoCompleteTrades:boolean;
  autoPositiveReviewOnPurchase:boolean;
  autoTradeDelaySeconds:number;
+ craftingReserveMode:CraftingReserveMode;
+ bulkFixRespectReserve:boolean;
  reprice:MarketRepriceStrategy;
 };
 
@@ -33,6 +37,8 @@ export const marketPreferenceDefaults:MarketPreferences={
  autoCompleteTrades:true,
  autoPositiveReviewOnPurchase:true,
  autoTradeDelaySeconds:DEFAULT_AUTO_TRADE_DELAY_SECONDS,
+ craftingReserveMode:'unowned',
+ bulkFixRespectReserve:true,
  reprice:{...DEFAULT_MARKET_REPRICE_STRATEGY},
 };
 
@@ -47,6 +53,8 @@ export function parseMarketPreferences(raw:string|null):MarketPreferences{
    autoCompleteTrades:v?.autoCompleteTrades!==false,
    autoPositiveReviewOnPurchase:v?.autoPositiveReviewOnPurchase!==false,
    autoTradeDelaySeconds:clampAutoTradeDelaySeconds(v?.autoTradeDelaySeconds,DEFAULT_AUTO_TRADE_DELAY_SECONDS),
+   craftingReserveMode:v?.craftingReserveMode==='favorites'?'favorites':'unowned',
+   bulkFixRespectReserve:v?.bulkFixRespectReserve!==false,
    reprice:parseMarketRepriceStrategy(v?.reprice),
   };
  }catch{

@@ -25,11 +25,11 @@ fn trade_patterns() -> &'static [Regex] {
     PATTERNS.get_or_init(|| {
         vec![
             Regex::new(
-                r#"(?i)(?:want to|would like to)\s+(buy|sell):?\s*(?:\[(.+?)\]|"(.+?)").*?\bfor\s+(\d+)\s*(?:platinum|plat|p)\b"#,
+                r#"(?i)(?:want to|would like to)\s+(buy|sell):?\s*(?:[x×]\s*\d+\s+)?(?:\[([^\[\]\r\n]+?)\]|["“]([^"“”\r\n]+?)["”])([^\[\]"“”\r\n]{0,40}?)\bfor\s+(\d+)\s*(?:platinum|plat|p)\b"#,
             )
             .expect("valid en trade regex"),
             Regex::new(
-                r#"(?i)(购买|出售|收购)[:：]?\s*(?:[\[【](.+?)[\]】]|["“](.+?)["”]).*?(\d+)\s*白金"#,
+                r#"(?i)(购买|出售|收购)[:：]?\s*(?:[\[【]([^\[\]【】\r\n]+?)[\]】]|["“]([^"“”\r\n]+?)["”])([^\[\]【】"“”\r\n]{0,40}?)(\d+)\s*白金"#,
             )
             .expect("valid zh trade regex"),
         ]
@@ -44,13 +44,25 @@ fn quantity_pattern() -> &'static Regex {
     })
 }
 
+fn gap_crosses_whisper(gap: &str) -> bool {
+    let lower = gap.to_ascii_lowercase();
+    lower.contains("want to")
+        || lower.contains("would like to")
+        || gap.contains("购买")
+        || gap.contains("出售")
+        || gap.contains("收购")
+}
+
 fn extract_partner(prefix: &str) -> Option<String> {
     let line = prefix.rsplit('\n').next().unwrap_or(prefix);
     let before_colon = line.rsplit_once(':').or_else(|| line.rsplit_once('：'))?.0;
-    let cleaned = before_colon
+    let tail = before_colon
+        .rsplit(|c: char| matches!(c, '"' | '“' | '”' | ']' | '】'))
+        .next()
+        .unwrap_or(before_colon);
+    let cleaned = tail
         .trim()
         .trim_start_matches(|c: char| c == '[' || c.is_ascii_digit() || c == ':' || c == ']' || c.is_whitespace());
-    // Strip trailing platform glyphs or OCR noise after the handle.
     let candidate = cleaned
         .split_whitespace()
         .next()
@@ -72,12 +84,16 @@ pub fn candidates(text: &str) -> Vec<TradeCandidate> {
         for cap in pattern.captures_iter(text) {
             let full_match = cap.get(0).unwrap();
             let full = full_match.as_str();
-            let intent = cap.get(1).unwrap().as_str();
+            let intent = cap.get(1).unwrap().as_str().to_ascii_lowercase();
             let Some(name_match) = cap.get(2).or_else(|| cap.get(3)) else {
                 continue;
             };
+            let gap = cap.get(4).map(|m| m.as_str()).unwrap_or("");
+            if gap_crosses_whisper(gap) {
+                continue;
+            }
             let name = name_match.as_str();
-            let price = cap.get(4).unwrap().as_str();
+            let price = cap.get(5).unwrap().as_str();
             let Ok(amount) = price.parse::<u64>() else {
                 continue;
             };
@@ -99,7 +115,7 @@ pub fn candidates(text: &str) -> Vec<TradeCandidate> {
                 name: name.trim().to_string(),
                 platinum: amount,
                 quantity,
-                intent: intent.to_string(),
+                intent,
                 source: "chat-ocr".to_string(),
                 status: "pending".to_string(),
                 partner,
@@ -124,6 +140,14 @@ mod tests {
         assert_eq!(got[0].quantity, 1);
         assert_eq!(got[0].partner.as_deref(), Some("BronyaZaychik19"));
 
+        let curly = "PlayerA: Hi! I want to buy: “Citrine Prime Chassis Blueprint” for 4 platinum.";
+        let got_curly = candidates(curly);
+        assert_eq!(got_curly.len(), 1);
+        assert_eq!(got_curly[0].intent, "buy");
+        assert_eq!(got_curly[0].name, "Citrine Prime Chassis Blueprint");
+        assert_eq!(got_curly[0].platinum, 4);
+        assert_eq!(got_curly[0].partner.as_deref(), Some("PlayerA"));
+
         let bracket = "I would like to sell [Serration] for 15p";
         let got2 = candidates(bracket);
         assert_eq!(got2.len(), 1);
@@ -136,5 +160,24 @@ mod tests {
         assert_eq!(got3.len(), 1);
         assert_eq!(got3[0].name, "Citrine Prime 机体 蓝图");
         assert_eq!(got3[0].platinum, 4);
+    }
+
+    #[test]
+    fn does_not_bridge_across_adjacent_whispers() {
+        let joined = r#"PlayerA: Hi! I want to buy: "Volt Prime Chassis" PlayerB: Hi! I want to sell: "Serration" for 15 platinum."#;
+        let got = candidates(joined);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].intent, "sell");
+        assert_eq!(got[0].name, "Serration");
+        assert_eq!(got[0].platinum, 15);
+        assert_eq!(got[0].partner.as_deref(), Some("PlayerB"));
+
+        let multiline = "PlayerA: I want to buy [Volt Prime Chassis]\nPlayerB: I want to sell [Serration] for 15p";
+        let got2 = candidates(multiline);
+        assert_eq!(got2.len(), 1);
+        assert_eq!(got2[0].intent, "sell");
+        assert_eq!(got2[0].name, "Serration");
+        assert_eq!(got2[0].platinum, 15);
+        assert_eq!(got2[0].partner.as_deref(), Some("PlayerB"));
     }
 }

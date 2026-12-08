@@ -1348,6 +1348,73 @@ pub(crate) fn resolve_system_auto_proxy_plan() -> (String, ResolvedProxyPlan) {
     build_client_and_signature_for_options_with_cache(&options, cache)
 }
 
+pub(crate) fn apply_system_auto_proxy_to_blocking_builder(
+    mut builder: reqwest::blocking::ClientBuilder,
+    plan: &ResolvedProxyPlan,
+) -> Result<reqwest::blocking::ClientBuilder, String> {
+    let make_no_proxy = || {
+        plan.no_proxy
+            .as_deref()
+            .and_then(reqwest::NoProxy::from_string)
+    };
+    let mut applied_proxy = false;
+    if let Some(ref http_url) = plan.http {
+        let proxy = reqwest::Proxy::http(http_url).map_err(|e| format_error_chain(&e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref https_url) = plan.https {
+        let proxy = reqwest::Proxy::https(https_url).map_err(|e| format_error_chain(&e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref all_url) = plan.all {
+        let proxy = reqwest::Proxy::all(all_url).map_err(|e| format_error_chain(&e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if !applied_proxy {
+        builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
+    }
+    Ok(builder)
+}
+
+pub(crate) fn build_system_blocking_client<F>(configure: F) -> Result<reqwest::blocking::Client, String>
+where
+    F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+{
+    let (_, plan) = resolve_system_auto_proxy_plan();
+    let builder = configure(reqwest::blocking::Client::builder());
+    apply_system_auto_proxy_to_blocking_builder(builder, &plan)?
+        .build()
+        .map_err(|e| format_error_chain(&e))
+}
+
+pub(crate) fn cached_system_blocking_client<F>(
+    cache: &Mutex<Option<(String, reqwest::blocking::Client)>>,
+    configure: F,
+) -> Result<reqwest::blocking::Client, String>
+where
+    F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+{
+    let (sig, plan) = resolve_system_auto_proxy_plan();
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_sig, client)) = guard.as_ref() {
+            if cached_sig == &sig {
+                return Ok(client.clone());
+            }
+        }
+    }
+    let builder = configure(reqwest::blocking::Client::builder());
+    let built = apply_system_auto_proxy_to_blocking_builder(builder, &plan)?
+        .build()
+        .map_err(|e| format_error_chain(&e))?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((sig, built.clone()));
+    Ok(built)
+}
+
 #[cfg(test)]
 pub(crate) fn resolve_system_auto_proxy_plan_with<F, P>(
     win_settings: &WindowsInternetProxySettings,

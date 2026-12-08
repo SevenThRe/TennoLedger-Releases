@@ -279,6 +279,14 @@ fn ensure_autoloaded_with(explicit_app_data: Option<&Path>, recheck_if_absent: b
         }
     }
 
+    if loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
+        MODEL_PRESENCE.store(MODEL_PRESENCE_LOADED, Ordering::Release);
+        return;
+    }
     let Some(model_dir) = resolve_model_dir(explicit_app_data) else {
         return;
     };
@@ -315,17 +323,23 @@ pub fn active_embed_model_id() -> &'static str {
             return MULTILINGUAL_MODEL_ID;
         }
     }
+    if loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
+        return MULTILINGUAL_MODEL_ID;
+    }
     match MODEL_PRESENCE.load(Ordering::Acquire) {
         MODEL_PRESENCE_ABSENT => return LOCAL_EMBED_MODEL_ID,
         MODEL_PRESENCE_LOADED => return MULTILINGUAL_MODEL_ID,
         _ => {}
     }
     ensure_autoloaded(None);
-    if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_LOADED
-        && loaded_model_cell()
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
+    if loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
     {
         MULTILINGUAL_MODEL_ID
     } else {
@@ -2121,25 +2135,34 @@ pub fn embed_hybrid_v2(text: &str) -> Vec<f32> {
     out
 }
 
-pub fn embed_local_text(text: &str) -> Vec<f32> {
+pub fn embed_local_text_with_model(text: &str) -> (&'static str, Vec<f32>) {
     #[cfg(test)]
     if let Some(model) = TEST_THREAD_MODEL.with(|cell| cell.borrow().clone()) {
-        return model.encode(text);
+        return (MULTILINGUAL_MODEL_ID, model.encode(text));
+    }
+    if let Some(model) = loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return (MULTILINGUAL_MODEL_ID, model.encode(text));
     }
     if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_ABSENT {
-        return embed_hybrid_v2(text);
+        return (LOCAL_EMBED_MODEL_ID, embed_hybrid_v2(text));
     }
     ensure_autoloaded(None);
-    if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_LOADED {
-        let loaded = loaded_model_cell()
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(model) = loaded {
-            return model.encode(text);
-        }
+    if let Some(model) = loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return (MULTILINGUAL_MODEL_ID, model.encode(text));
     }
-    embed_hybrid_v2(text)
+    (LOCAL_EMBED_MODEL_ID, embed_hybrid_v2(text))
+}
+
+pub fn embed_local_text(text: &str) -> Vec<f32> {
+    embed_local_text_with_model(text).1
 }
 
 pub fn encode_f32_le(v: &[f32]) -> Vec<u8> {
@@ -2863,13 +2886,15 @@ fn download_and_activate_blocking(
             }
         };
 
-        swap_model_files(&tok_part, &st_part, &tok_final, &st_final)?;
-
-        *loaded_model_cell()
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
-        LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
-        MODEL_PRESENCE.store(MODEL_PRESENCE_LOADED, Ordering::Release);
+        {
+            let _load_guard = LOAD_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            swap_model_files(&tok_part, &st_part, &tok_final, &st_final)?;
+            *loaded_model_cell()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
+            LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+            MODEL_PRESENCE.store(MODEL_PRESENCE_LOADED, Ordering::Release);
+        }
 
         PROGRESS_PCT.store(98, Ordering::Release);
         crate::assistant_sessions::reembed_all_local_records(app)?;
@@ -2887,36 +2912,43 @@ fn download_and_activate_blocking(
 }
 
 fn remove_model_blocking(app: &tauri::AppHandle) -> Result<MultilingualModelStatus, String> {
-    if DOWNLOADING.load(Ordering::Acquire) {
+    if DOWNLOADING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return Err(crate::i18n_error::code("ORDIS_MODEL_DOWNLOAD_IN_PROGRESS"));
     }
+    let _reset = DownloadResetGuard;
     let app_data_dir = app
         .path()
         .app_data_dir()
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
     let model_dir = model_dir_for_app_data(&app_data_dir);
 
-    MODEL_PRESENCE.store(MODEL_PRESENCE_ABSENT, Ordering::Release);
-    *loaded_model_cell()
-        .write()
-        .unwrap_or_else(|e| e.into_inner()) = None;
-    LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
-    PROGRESS_PCT.store(0, Ordering::Release);
-    DOWNLOADED_BYTES.store(0, Ordering::Release);
-    set_last_error(None);
-
-    if model_dir.exists() {
-        if is_symlink_path(&model_dir) {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_IO_FAILED",
-                "model directory must not be a symlink",
-            ));
+    {
+        let _load_guard = LOAD_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        if model_dir.exists() {
+            if is_symlink_path(&model_dir) {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_IO_FAILED",
+                    "model directory must not be a symlink",
+                ));
+            }
+            std::fs::remove_dir_all(&model_dir)
+                .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
         }
-        std::fs::remove_dir_all(&model_dir)
-            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+        *loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        MODEL_PRESENCE.store(MODEL_PRESENCE_ABSENT, Ordering::Release);
+        LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+        PROGRESS_PCT.store(0, Ordering::Release);
+        DOWNLOADED_BYTES.store(0, Ordering::Release);
+        set_last_error(None);
     }
 
     crate::assistant_sessions::reembed_all_local_records(app)?;
+    drop(_reset);
     Ok(current_multilingual_status(Some(&app_data_dir)))
 }
 

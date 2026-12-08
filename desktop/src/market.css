@@ -323,3 +323,25 @@
 .marketWorkspace .marketSelectionBar,
 .marketWorkspace .marketEditForm,
 .marketWorkspace .marketInlineConfirm { transform-origin: top center; }
+html[data-theme-scheme=light] .marketWorkspace{--ui-line:rgba(15,23,42,.14);--ui-line-strong:rgba(15,23,42,.26);--color-tab-lighter:var(--ui-accent,#1a5db0)}
+html[data-theme-scheme=light] .marketWorkspace .marketType.sell{color:#9e1c3a;background:rgba(158,28,58,.1);border-color:rgba(158,28,58,.32)}
+html[data-theme-scheme=light] .marketWorkspace .marketType.buy{color:#0f6448;background:rgba(15,100,72,.1);border-color:rgba(15,100,72,.32)}
+html[data-theme-scheme=light] .marketWorkspace .marketType.contract{color:#5a2ca0;background:rgba(90,44,160,.1);border-color:rgba(90,44,160,.32)}
+html[data-theme-scheme=light] .marketWorkspace .marketType.auction{color:#855400;background:rgba(133,84,0,.1);border-color:rgba(133,84,0,.32)}
+html[data-theme-scheme=light] .marketWorkspace .marketStatus{color:#0f6448}
+html[data-theme-scheme=light] .marketWorkspace .marketMissingSummary,html[data-theme-scheme=light] .marketBoard .marketUndoButton,html[data-theme-scheme=light] .marketWorkspace .marketInventoryWarning,html[data-theme-scheme=light] .marketWorkspace .marketInlineConfirm.marketContractReview{color:#784a00;background:rgba(166,108,0,.12);border-color:rgba(150,96,0,.38)}
+html[data-theme-scheme=light] .marketBoard .marketComplete{background:rgba(17,102,73,.12);border-color:rgba(17,102,73,.38);color:#0f5c41}
+html[data-theme-scheme=light] .marketBoard .marketComplete:not(:disabled):hover{background:rgba(17,102,73,.2);border-color:rgba(17,102,73,.58)}
+html[data-theme-scheme=light] .marketBoard .marketDanger,html[data-theme-scheme=light] .marketBoard .marketRemove,html[data-theme-scheme=light] .marketWorkspace .marketSelectionConfirm,html[data-theme-scheme=light] .marketWorkspace .marketQueueBadge.deleting,html[data-theme-scheme=light] .marketWorkspace .marketEditError,html[data-theme-scheme=light] .marketWorkspace .marketInlineConfirm,html[data-theme-scheme=light] .marketWorkspace .marketRowError,html[data-theme-scheme=light] .marketWorkspace .marketNotice,html[data-theme-scheme=light] .marketWorkspace .marketLoginError,html[data-theme-scheme=light] .marketWorkspace .marketBulkMenu .marketBulkOption.danger{color:#a31c30}
+html[data-theme-scheme=light] .marketWorkspace .marketVisibility{--visibility-color:#8f1d3d;--visibility-background:#f9e6ec;--visibility-border:#d48fa3}
+html[data-theme-scheme=light] .marketWorkspace .marketVisibility.visible{--visibility-color:#0f5f42;--visibility-background:#e3f5ec;--visibility-border:#6bb596}
+html[data-theme-scheme=light] .marketWorkspace .marketVisibilityToggle{background:rgba(15,23,42,.06);color:var(--color-text)}
+html[data-theme-scheme=light] .marketWorkspace .marketVisibility:not(.visible) .marketVisibilityToggle{background:rgba(143,29,61,.14);color:#7a1431}
+html[data-theme-scheme=light] .marketWorkspace .marketVisibility .marketVisibilityToggle:not(:disabled):hover{background:rgba(15,23,42,.12)}
+html[data-theme-scheme=light] .marketCategories button.selected,html[data-theme-scheme=light] .marketWorkspace .mainFilterPanel button.selected{color:var(--color-text-bg)}
+html[data-theme-scheme=light] .marketWorkspace .marketContractHeader h3{color:var(--color-text)}
+html[data-theme-scheme=light] .marketWorkspace .marketContractPrice{background:rgba(15,23,42,.04)}
+html[data-theme-scheme=light] .marketQuickTrade,html[data-theme-scheme=light] .marketQuotes{background:var(--color-card);border-color:var(--ui-line);color:var(--color-text)}
+html[data-theme-scheme=light] .marketSearchResult,html[data-theme-scheme=light] .marketPostBar,html[data-theme-scheme=light] .marketSearch .searchInput,html[data-theme-scheme=light] .marketSearch input,html[data-theme-scheme=light] .marketPostBar input,html[data-theme-scheme=light] .marketPostBar select,html[data-theme-scheme=light] .marketSpecial input{background:var(--color-bg-2);color:var(--color-text);border-color:var(--ui-line)}
+html[data-theme-scheme=light] .marketQuotes h3,html[data-theme-scheme=light] .marketQuoteList>div>span,html[data-theme-scheme=light] .marketQuoteList b{color:var(--color-text)}
+html[data-theme-scheme=light] .marketQuoteList>div.goodPrice>b{color:#0f6448}

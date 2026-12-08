@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+ BOUNTY_AYA_HUB_ORDER,
  BOUNTY_CHALLENGE_ICON_PATH,
  BOUNTY_CONTRACT_ICON_PATH,
  BOUNTY_FARMING_RECOMMENDATIONS,
  BOUNTY_SYNDICATE_ORDER,
  CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
  CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
+ DEIMOS_BRUTE_FORCE_JOB_TYPE,
  VENUS_HUNTER_KILLER_JOB_TYPE,
  VENUS_NETWORK_COLLAPSE_JOB_TYPE,
  FOCUS_LENS_RANK1_ICON,
@@ -1006,16 +1008,21 @@ test('offline TLB1 share codes round-trip, extract from chat text, deduplicate o
  assert.equal(decodeBountyShareCode('TLB1:'+Buffer.from(JSON.stringify(over100)).toString('base64url')),null);
 });
 
-test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matching, icons, summaries, and TLB1 job compression',()=>{
- assert.equal(BOUNTY_FARMING_RECOMMENDATIONS.length,4);
+test('Cetus, Deimos, and Solaris Aya farming recommendations, open-world jobTypes matching, icons, summaries, and TLB1 job compression',()=>{
+ assert.equal(BOUNTY_FARMING_RECOMMENDATIONS.length,5);
+ assert.deepEqual(BOUNTY_AYA_HUB_ORDER.map(h=>h.syndicate),['CetusSyndicate','EntratiSyndicate','SolarisSyndicate']);
  const rescueRec=BOUNTY_FARMING_RECOMMENDATIONS[0];
  const cacheRec=BOUNTY_FARMING_RECOMMENDATIONS[1];
- const venusCollapseRec=BOUNTY_FARMING_RECOMMENDATIONS[2];
- const venusHunterRec=BOUNTY_FARMING_RECOMMENDATIONS[3];
+ const deimosBruteRec=BOUNTY_FARMING_RECOMMENDATIONS[2];
+ const venusCollapseRec=BOUNTY_FARMING_RECOMMENDATIONS[3];
+ const venusHunterRec=BOUNTY_FARMING_RECOMMENDATIONS[4];
 
  assert.deepEqual(recommendedAyaJobTypesForSyndicate('CetusSyndicate'),[
   CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
   CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
+ ]);
+ assert.deepEqual(recommendedAyaJobTypesForSyndicate('EntratiSyndicate'),[
+  DEIMOS_BRUTE_FORCE_JOB_TYPE,
  ]);
  assert.deepEqual(recommendedAyaJobTypesForSyndicate('SolarisSyndicate'),[
   VENUS_NETWORK_COLLAPSE_JOB_TYPE,
@@ -1023,13 +1030,17 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
  ]);
  assert.deepEqual(recommendedAyaJobTypesForSyndicate('ZarimanSyndicate'),[]);
 
- // Catalog job discovery puts recommended Aya tasks first for Cetus and Solaris and returns empty for modern hubs
+ // Catalog job discovery puts recommended Aya tasks first for Cetus, Entrati, and Solaris and returns empty for modern hubs
  const cetusJobs=listSyndicateJobOptions(catalog,'CetusSyndicate');
  assert.ok(cetusJobs.length>=15);
  assert.equal(cetusJobs[0].jobType,CETUS_SEARCH_AND_RESCUE_JOB_TYPE);
  assert.ok(cetusJobs[0].recommendation);
  assert.equal(cetusJobs[1].jobType,CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE);
  assert.ok(cetusJobs[1].recommendation);
+ const deimosJobs=listSyndicateJobOptions(catalog,'EntratiSyndicate');
+ assert.ok(deimosJobs.length>=5);
+ assert.equal(deimosJobs[0].jobType,DEIMOS_BRUTE_FORCE_JOB_TYPE);
+ assert.ok(deimosJobs[0].recommendation);
  const solarisJobs=listSyndicateJobOptions(catalog,'SolarisSyndicate');
  assert.ok(solarisJobs.length>=15);
  assert.equal(solarisJobs[0].jobType,VENUS_NETWORK_COLLAPSE_JOB_TYPE);
@@ -1068,6 +1079,15 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
   tierIndex:5,
   jobType:'/Lotus/Types/Gameplay/Eidolon/Jobs/AssassinateBountyAss',
  });
+ const deimosTier5Brute=sampleJob({
+  id:'entrati:t5:brute',
+  syndicate:'EntratiSyndicate',
+  tierKey:'tier5',
+  tierIndex:5,
+  jobType:DEIMOS_BRUTE_FORCE_JOB_TYPE,
+  titleZh:'蛮暴之力',
+  titleEn:'BRUTE FORCE',
+ });
  const venusTier5Collapse=sampleJob({
   id:'solaris:t5:collapse',
   syndicate:'SolarisSyndicate',
@@ -1099,6 +1119,7 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
  assert.equal(findBountyJobRecommendation(cetusSpCache)?.id,cacheRec.id);
  assert.equal(findBountyJobRecommendation(cetusTier4Cache),null);
  assert.equal(findBountyJobRecommendation(cetusTier5Other),null);
+ assert.equal(findBountyJobRecommendation(deimosTier5Brute)?.id,deimosBruteRec.id);
  assert.equal(findBountyJobRecommendation(venusTier5Collapse)?.id,venusCollapseRec.id);
  assert.equal(findBountyJobRecommendation(venusSpHunter)?.id,venusHunterRec.id);
  assert.equal(findBountyJobRecommendation(venusTier4Collapse),null);
@@ -1114,6 +1135,18 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
  assert.equal(isCetusAyaRecommendedSubscription(rescueSub),true);
  assert.equal(subscriptionIconVisual(rescueSub).overlayIcon,'/reference/ui/aya.webp');
  assert.equal(subscriptionIconVisual(rescueSub).fullColor,true);
+
+ const deimosBruteSub=createBountySubscription(deimosBruteRec.target,'2026-11-21T09:00:00.000Z','sub-deimos-brute');
+ assert.deepEqual(matchesBountySubscription(deimosBruteSub,deimosTier5Brute),[]);
+ assert.equal(isAyaRecommendedSubscription(deimosBruteSub),true);
+ assert.equal(isCetusAyaRecommendedSubscription(deimosBruteSub),false);
+ assert.equal(subscriptionIconVisual(deimosBruteSub).overlayIcon,'/reference/ui/aya.webp');
+ const deimosBruteZh=describeBountySubscription(deimosBruteSub,catalog,false);
+ assert.equal(deimosBruteZh.title,'5级/钢铁之路 · 蛮暴之力');
+ assert.equal(deimosBruteZh.subtitle,'魔胎之境 · 阿耶速刷');
+ const deimosBruteEn=describeBountySubscription(deimosBruteSub,catalog,true);
+ assert.equal(deimosBruteEn.title,'T5/Steel Path · Brute Force');
+ assert.equal(deimosBruteEn.subtitle,'Cambion Drift · Aya Fast Farm');
 
  const venusCollapseSub=createBountySubscription(venusCollapseRec.target,'2026-11-21T09:00:00.000Z','sub-venus-collapse');
  assert.deepEqual(matchesBountySubscription(venusCollapseSub,venusTier5Collapse),[]);
@@ -1166,6 +1199,19 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
    jobs:[cetusTier4Cache,cetusTier5Rescue,cetusSpCache,cetusTier5Other],
   },
   {
+   tag:'EntratiSyndicate',
+   nameZh:'英择谛',
+   nameEn:'Entrati',
+   hubZh:'魔胎之境',
+   hubEn:'Cambion Drift',
+   rotatesRewards:true,
+   rotation:'A',
+   vaultRotation:'A',
+   activation:'2026-11-21T10:00:00.000Z',
+   expiry:'2026-11-21T12:30:00.000Z',
+   jobs:[deimosTier5Brute],
+  },
+  {
    tag:'SolarisSyndicate',
    nameZh:'索拉里斯联盟',
    nameEn:'Solaris United',
@@ -1182,6 +1228,7 @@ test('Cetus and Solaris Aya farming recommendations, open-world jobTypes matchin
  const activeNow=Date.parse('2026-11-21T11:00:00.000Z');
  assert.deepEqual(findActiveRecommendedJobs(activeSyndicates,rescueRec,activeNow).map(j=>j.id),['cetus:t5:rescue']);
  assert.deepEqual(findActiveRecommendedJobs(activeSyndicates,cacheRec,activeNow).map(j=>j.id),['cetus:sp:cache']);
+ assert.deepEqual(findActiveRecommendedJobs(activeSyndicates,deimosBruteRec,activeNow).map(j=>j.id),['entrati:t5:brute']);
  assert.deepEqual(findActiveRecommendedJobs(activeSyndicates,venusCollapseRec,activeNow).map(j=>j.id),['solaris:t5:collapse']);
  assert.deepEqual(findActiveRecommendedJobs(activeSyndicates,venusHunterRec,activeNow).map(j=>j.id),['solaris:sp:hunter']);
 

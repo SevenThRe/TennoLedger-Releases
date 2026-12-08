@@ -341,11 +341,14 @@ export function queryCommandPalette(
       const actionMap = new Map<string, Extract<PaletteEntry, { kind: 'action' }>>(
         allActions.map((a) => [a.id, a]),
       );
+      const trackerMap = new Map<string, PaletteTrackerItem>(
+        trackers.map((t) => [`tracker:${t.id}`, t]),
+      );
       const catalogMap = new Map<string, PaletteCatalogItem>(
         catalog.map((item) => [`item:${item.id}`, item]),
       );
       for (const id of recentIds) {
-        if (seen.has(id) || recentEntries.length >= 4) continue;
+        if (seen.has(id) || recentEntries.length >= 6) continue;
         const page = pageMap.get(id);
         if (page) {
           seen.add(page.id);
@@ -363,6 +366,21 @@ export function queryCommandPalette(
         if (action) {
           seen.add(id);
           recentEntries.push(action);
+          continue;
+        }
+        const tracker = trackerMap.get(id);
+        if (tracker) {
+          seen.add(id);
+          recentEntries.push({
+            kind: 'tracker',
+            id,
+            trackerKind: tracker.kind,
+            zh: tracker.zh,
+            en: tracker.en,
+            subtitleZh: tracker.subtitleZh,
+            subtitleEn: tracker.subtitleEn,
+            target: tracker.target,
+          });
           continue;
         }
         const item = catalogMap.get(id);

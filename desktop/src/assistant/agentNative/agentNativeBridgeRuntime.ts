@@ -356,7 +356,13 @@ function buildPendingToolCandidateSnapshot(
   createdByModel: string,
 ): CustomOrdisToolUpsertInput {
   const nowMs = Date.now();
-  const normalizedName = normalizeCustomToolName(String(rawArgs.toolName ?? 'custom_draft_tool'));
+  const rawName = String(rawArgs.toolName ?? 'custom_draft_tool').trim() || 'custom_draft_tool';
+  let normalizedName = rawName;
+  try {
+    normalizedName = normalizeCustomToolName(rawName);
+  } catch {
+    normalizedName = rawName;
+  }
   const schemaCheck =
     typeof rawArgs.inputSchema === 'string'
       ? parseAndValidateJsonSchemaJson(rawArgs.inputSchema)
@@ -392,7 +398,13 @@ function buildPendingWatcherCandidateSnapshot(
   createdByModel: string,
 ): OrdisStandingWatcherUpsertInput {
   const nowMs = Date.now();
-  const watcherName = normalizeWatcherName(String(rawArgs.watcherName ?? 'watcher_draft'));
+  const rawName = String(rawArgs.watcherName ?? 'watcher_draft').trim() || 'watcher_draft';
+  let watcherName = rawName;
+  try {
+    watcherName = normalizeWatcherName(rawName);
+  } catch {
+    watcherName = rawName;
+  }
   const triggerCheck = validateStandingWatcherTriggerEvents(rawArgs.triggerEvents);
   return {
     id: createStandingWatcherId(nowMs),
@@ -600,70 +612,79 @@ export function createAgentNativeToolHandlers(params: {
     }
 
     if (action === 'verify_only') {
-      const candidate = buildPendingToolCandidateSnapshot(raw, activeModelId);
-      const cases = Array.isArray(raw.verificationCases)
-        ? (raw.verificationCases as ToolVerificationCase[])
-        : [];
-      const report = await verifyCandidateTool(
-        {
-          toolName: String(raw.toolName ?? candidate.toolName),
-          titleZh: candidate.titleZh,
-          titleEn: candidate.titleEn,
-          description: candidate.description,
-          inputSchema: raw.inputSchema ?? { type: 'object', properties: {} },
-          sandboxCode: candidate.sandboxCode,
-          verificationCases: cases,
-          taintedByExternalData: req.taintedByExternalData,
-          sdkVersion: ORDIS_AGENT_NATIVE_SDK_VERSION,
-        },
-        sandboxExecutor,
-      );
-      if (!report.passed) {
+      try {
+        const candidate = buildPendingToolCandidateSnapshot(raw, activeModelId);
+        const cases = Array.isArray(raw.verificationCases)
+          ? (raw.verificationCases as ToolVerificationCase[])
+          : [];
+        const report = await verifyCandidateTool(
+          {
+            toolName: String(raw.toolName ?? candidate.toolName),
+            titleZh: candidate.titleZh,
+            titleEn: candidate.titleEn,
+            description: candidate.description,
+            inputSchema: raw.inputSchema ?? { type: 'object', properties: {} },
+            sandboxCode: candidate.sandboxCode,
+            verificationCases: cases,
+            taintedByExternalData: req.taintedByExternalData,
+            sdkVersion: ORDIS_AGENT_NATIVE_SDK_VERSION,
+          },
+          sandboxExecutor,
+        );
+        if (!report.passed) {
+          return {
+            fullResult: {
+              ok: false,
+              tool: 'tool_forge',
+              error: report.repairGuidance || 'Tool verification failed.',
+              verificationReport: report,
+            },
+            modelPayloadSource: {
+              ok: false,
+              action: 'verify_only',
+              passed: false,
+              verificationReport: report,
+            },
+          };
+        }
         return {
           fullResult: {
-            ok: false,
+            ok: true,
             tool: 'tool_forge',
-            error: report.repairGuidance || 'Tool verification failed.',
-            verificationReport: report,
+            data: {
+              action: 'verify_only',
+              saved: false,
+              pendingToolCandidate: { ...candidate, lastVerifyStatus: 'verified' },
+              verificationReport: report,
+            },
           },
           modelPayloadSource: {
-            ok: false,
+            ok: true,
             action: 'verify_only',
-            passed: false,
+            passed: true,
             verificationReport: report,
           },
         };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          fullResult: { ok: false, tool: 'tool_forge', error: message },
+          modelPayloadSource: { ok: false, action: 'verify_only', passed: false, error: message },
+        };
       }
-      return {
-        fullResult: {
-          ok: true,
-          tool: 'tool_forge',
-          data: {
-            action: 'verify_only',
-            saved: false,
-            pendingToolCandidate: { ...candidate, lastVerifyStatus: 'verified' },
-            verificationReport: report,
-          },
-        },
-        modelPayloadSource: {
-          ok: true,
-          action: 'verify_only',
-          passed: true,
-          verificationReport: report,
-        },
-      };
     }
 
     if (action === 'create_or_update_watcher') {
-      const candidate = buildPendingWatcherCandidateSnapshot(raw, activeModelId);
-      const triggerEvents = Array.isArray(raw.triggerEvents)
-        ? (raw.triggerEvents as StandingWatcherEventKind[])
-        : (['world_tick'] as StandingWatcherEventKind[]);
-      const cases = Array.isArray(raw.verificationCases)
-        ? (raw.verificationCases as ToolVerificationCase[])
-        : [];
+      let candidate: OrdisStandingWatcherUpsertInput;
       let outcome: Awaited<ReturnType<typeof verifyAndSaveStandingWatcher>>;
       try {
+        candidate = buildPendingWatcherCandidateSnapshot(raw, activeModelId);
+        const triggerEvents = Array.isArray(raw.triggerEvents)
+          ? (raw.triggerEvents as StandingWatcherEventKind[])
+          : (['world_tick'] as StandingWatcherEventKind[]);
+        const cases = Array.isArray(raw.verificationCases)
+          ? (raw.verificationCases as ToolVerificationCase[])
+          : [];
         outcome = await verifyAndSaveStandingWatcher({
           accountScope,
           watcherName: String(raw.watcherName ?? candidate.watcherName),
@@ -728,12 +749,13 @@ export function createAgentNativeToolHandlers(params: {
     }
 
     // Default: 'create_or_update_tool'
-    const candidate = buildPendingToolCandidateSnapshot(raw, activeModelId);
-    const cases = Array.isArray(raw.verificationCases)
-      ? (raw.verificationCases as ToolVerificationCase[])
-      : [];
+    let candidate: CustomOrdisToolUpsertInput;
     let outcome: Awaited<ReturnType<typeof verifyAndSaveCustomTool>>;
     try {
+      candidate = buildPendingToolCandidateSnapshot(raw, activeModelId);
+      const cases = Array.isArray(raw.verificationCases)
+        ? (raw.verificationCases as ToolVerificationCase[])
+        : [];
       outcome = await verifyAndSaveCustomTool({
         accountScope,
         toolName: String(raw.toolName ?? candidate.toolName),

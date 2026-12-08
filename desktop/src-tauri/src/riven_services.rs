@@ -12,20 +12,17 @@ type Cache = HashMap<String, (Instant, Value)>;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static LIST_CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static SIMILAR_CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-static HTTP_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+static HTTP_CLIENT: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> = OnceLock::new();
 
-fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
-    HTTP_CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("MyFrame/0.1.0 public-riven-reader")
-                .build()
-                .map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn http_client() -> Result<reqwest::blocking::Client, String> {
+    let cache = HTTP_CLIENT.get_or_init(|| Mutex::new(None));
+    crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+        builder
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("MyFrame/0.1.0 public-riven-reader")
+    })
+    .map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))
 }
 
 fn cache_get(
@@ -71,7 +68,7 @@ fn slug(value: &str) -> Result<(), String> {
         || value.len() > 100
         || !value
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'(' | b')'))
     {
         return Err(crate::i18n_error::code("RIVEN_WEAPON_SLUG_INVALID"));
     }

@@ -9,7 +9,7 @@ use crate::ocr::det::{detect_boxes, map_boxes_to_origin, prepare_det_image, DetC
 use crate::ocr::rec::{recognize_crops, CtcDecoder};
 use crate::scheduler::{
     alternate_reward_scale, crop_riven_region_rect, lines_from_ocr, reward_cards,
-    reward_scale_bounds, selection_title_crop_rect, MenuScaleSettings, OcrLine, RewardCard,
+    reward_ocr_bands, selection_title_crop_rect, MenuScaleSettings, OcrLine, RewardCard,
 };
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
@@ -279,20 +279,7 @@ impl OcrEngine {
         image: &RgbImage,
         settings: &MenuScaleSettings,
     ) -> Result<Vec<OcrLine>, String> {
-        let (top, bottom) = reward_scale_bounds(image.height, settings)?;
-        let h = image.height as f64;
-        let band0 = (
-            (0.035 * h) as u32,
-            ((0.15 * h) as u32).min(image.height),
-        );
-        let band1 = (
-            (top.max(bottom - 0.12) * h) as u32,
-            ((bottom + 0.04).min(0.6) * h) as u32,
-        );
-        let bands = [
-            (band0.0.min(image.height), band0.1.min(image.height).max(band0.0.min(image.height))),
-            (band1.0.min(image.height), band1.1.min(image.height).max(band1.0.min(image.height))),
-        ];
+        let bands = reward_ocr_bands(image.width, image.height, settings)?;
         let total_h: u32 = bands.iter().map(|&(a, b)| b.saturating_sub(a)).sum();
         if total_h == 0 {
             return Ok(Vec::new());

@@ -4,7 +4,17 @@ import {modalBackdropProps,modalPanelProps,popoverMotionProps,useMotion} from '.
 import {useEscapeHandler} from './escapeStack';
 import {alecaBulkPrice,alecaCacheableSlug,type AlecaPublicPrice} from './marketAlecaModel';
 import {useMarketPreferences} from './MarketPreferences';
-import {readMarketBook,saveMarketBook} from './marketPreferencesModel';
+import {readMarketBook,saveMarketBook,type CraftingReserveMode} from './marketPreferencesModel';
+import {
+ buildCraftingReserveMap,
+ resolveFixOrderAvailability,
+ type FixCatalogItem,
+ type FixSources,
+} from './marketInventoryFixModel';
+import {fetchJsonCached} from './staticDataCache';
+import type {SaleRecipe} from './saleCrafting';
+import type {DemandSnapshot} from './resourceDemand';
+import type {InventorySet} from './inventorySetsModel';
 import {
  REPRICE_MAX_DROP_OPTIONS,
  REPRICE_OFFSET_QUICK_VALUES,
@@ -90,6 +100,9 @@ export default function MarketBulk({
  artworkFor,
  label,
  owned,
+ catalog,
+ sources,
+ setContracts,
  disabled,
  disabledReason,
  onRunning,
@@ -103,6 +116,9 @@ export default function MarketBulk({
  artworkFor?:(order:Row)=>Row|undefined;
  label:(order:Row)=>string;
  owned:(order:Row,fresh?:Row)=>number|null;
+ catalog?:readonly FixCatalogItem[];
+ sources?:FixSources|null;
+ setContracts?:readonly InventorySet[];
  disabled:boolean;
  disabledReason?:string;
  onRunning:(running:boolean)=>void;
@@ -132,6 +148,12 @@ export default function MarketBulk({
  const [draftStrategy,setDraftStrategy]=useState<MarketRepriceStrategy>(()=>({...preferences.reprice}));
  const [draftSource,setDraftSource]=useState<RepriceDataSource>(()=>defaultRepriceSource(preferences.bulkOrderPriceSource,preferences.reprice,platform));
  const [saveStrategyAsDefault,setSaveStrategyAsDefault]=useState(false);
+
+ // Per-run inventory fix options (synced with Inventory page crafting reserve setting).
+ const [draftRespectReserve,setDraftRespectReserve]=useState<boolean>(()=>preferences.bulkFixRespectReserve);
+ const [draftReserveMode,setDraftReserveMode]=useState<CraftingReserveMode>(()=>preferences.craftingReserveMode);
+ const [appliedFixOptions,setAppliedFixOptions]=useState<{respectReserve:boolean;reserveMode:CraftingReserveMode}|null>(null);
+ const fixRecipesRef=useRef<SaleRecipe[]|null>(null);
 
  const [priceSource,setPriceSource]=useState<RepriceDataSource>('live');
  const [appliedStrategy,setAppliedStrategy]=useState<MarketRepriceStrategy|null>(null);
@@ -221,6 +243,9 @@ export default function MarketBulk({
    setDraftStrategy({...preferences.reprice});
    setDraftSource(defaultRepriceSource(preferences.bulkOrderPriceSource,preferences.reprice,platform));
    setSaveStrategyAsDefault(false);
+  }else if(key==='fix'){
+   setDraftRespectReserve(preferences.bulkFixRespectReserve);
+   setDraftReserveMode(preferences.craftingReserveMode);
   }
   setMenuAction(key);
  };
@@ -244,15 +269,25 @@ export default function MarketBulk({
   selectedAction:BulkAction=action,
   selectedScope=scope,
   repriceOverride?:{strategy:MarketRepriceStrategy;source:RepriceDataSource;saveDefault:boolean},
+  fixOverride?:{respectReserve:boolean;reserveMode:CraftingReserveMode},
  ){
   const action=selectedAction,scope=selectedScope;
   if(lock.current||disabled||!native||!context.accountId)return;
   const activeStrategy=repriceOverride?.strategy??preferences.reprice;
   const activeSource:RepriceDataSource=repriceOverride?.source??preferences.bulkOrderPriceSource;
+  const activeFix=fixOverride??{
+   respectReserve:preferences.bulkFixRespectReserve,
+   reserveMode:preferences.craftingReserveMode,
+  };
   if(action==='prices'&&repriceOverride?.saveDefault){
    updatePreferences({
     reprice:{...activeStrategy},
     bulkOrderPriceSource:activeSource,
+   });
+  }else if(action==='fix'&&fixOverride){
+   updatePreferences({
+    bulkFixRespectReserve:fixOverride.respectReserve,
+    craftingReserveMode:fixOverride.reserveMode,
    });
   }
   lock.current=true;
@@ -263,6 +298,7 @@ export default function MarketBulk({
   setTotalToPrepare(0);
   setPriceSource(activeSource);
   setAppliedStrategy(action==='prices'?{...activeStrategy}:null);
+  setAppliedFixOptions(action==='fix'?{...activeFix}:null);
   setPlan(null);
   setResults([]);
   setCheckedIds(new Set());
@@ -276,13 +312,26 @@ export default function MarketBulk({
    if(!current())return;
    const requested=new Set((scope==='all'?rows:filtered).map(o=>o.id));
    const inventory=action==='fix'?await invoke<Row|null>('load_collection'):null;
+   let fixRecipes:SaleRecipe[]|null=null;
+   if(action==='fix'&&activeFix.respectReserve){
+    const idx=await fetchJsonCached<{recipes:SaleRecipe[]}>(
+     '/sale-crafting-index.json',
+     en?'Crafting catalog unavailable':'制造预留目录不可用',
+    );
+    fixRecipes=Array.isArray(idx?.recipes)?idx.recipes:null;
+    fixRecipesRef.current=fixRecipes;
+   }
    if(!current())return;
+   const fixReserveMap=action==='fix'&&activeFix.respectReserve
+    ?buildCraftingReserveMap(catalog??[],fixRecipes,sources??null,(inventory as DemandSnapshot|null),activeFix.reserveMode)
+    :new Map();
    const selected=scope==='all'?latest:latest.filter(o=>requested.has(o.id));
    const prices=new Map<string,number|null>();
    const priceReasons=new Map<string,string>();
    const priceDetails=new Map<string,string>();
    const protectedPrices=new Map<string,number|null>();
    const counts=new Map<string,number|null>();
+   const ownedDetails=new Map<string,string>();
    const books=new Map<string,BulkQuote[]>();
    const bookTimes=new Map<string,string>();
    const bookErrors=new Set<string>();
@@ -376,7 +425,17 @@ export default function MarketBulk({
       }
      }
     }else if(action==='fix'){
-     counts.set(order.id,inventory?owned(order,inventory):null);
+     const rawOwned=inventory?owned(order,inventory):null;
+     const resolved=resolveFixOrderAvailability({
+      rawOwned,
+      market:marketFor(order),
+      setContracts:setContracts??[],
+      reserveMap:fixReserveMap,
+      respectCraftingReserve:activeFix.respectReserve,
+     });
+     counts.set(order.id,resolved.available);
+     const detailText=en?resolved.detailEn:resolved.detailZh;
+     if(detailText)ownedDetails.set(order.id,detailText);
     }
     if(current()&&activeSource!=='live')setPrepared(n=>n+1);
    }
@@ -392,6 +451,7 @@ export default function MarketBulk({
     priceDetails,
     protectedPrices,
     owned:counts,
+    ownedDetails,
     scope,
    });
    if(action==='prices'){
@@ -480,11 +540,22 @@ export default function MarketBulk({
    if(alive.current&&run===generation.current)setResults(value);
   };
   let cachedInventory:Row|null=null,inventoryDirty=false,stopCollectionListener:(()=>void)|null=null;
+  let cachedReserveMap=new Map<string,{owned:number;keepForCrafting:number;safeToSell:number|null}>();
+  const fixOpts=appliedFixOptions??{respectReserve:preferences.bulkFixRespectReserve,reserveMode:preferences.craftingReserveMode};
   try{
    if(executionPlan.action==='fix'){
     if(native)stopCollectionListener=await listen('collection-updated',()=>{inventoryDirty=true;}).catch(()=>null);
     inventoryDirty=false;
     cachedInventory=await invoke<Row|null>('load_collection');
+    if(fixOpts.respectReserve){
+     if(!fixRecipesRef.current){
+      const idx=await fetchJsonCached<{recipes:SaleRecipe[]}>('/sale-crafting-index.json');
+      fixRecipesRef.current=Array.isArray(idx?.recipes)?idx.recipes:null;
+     }
+     cachedReserveMap=new Map(
+      buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode),
+     );
+    }
    }
    let fallbackToPerOrder=false;
    if(canUseGroupVisibility(executionPlan)){
@@ -519,8 +590,20 @@ export default function MarketBulk({
       if(inventoryDirty){
        inventoryDirty=false;
        cachedInventory=await invoke<Row|null>('load_collection');
+       if(fixOpts.respectReserve){
+        cachedReserveMap=new Map(
+         buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode),
+        );
+       }
       }
-      const available=cachedInventory?owned(item.order,cachedInventory):null;
+      const rawOwned=cachedInventory?owned(item.order,cachedInventory):null;
+      const available=resolveFixOrderAvailability({
+       rawOwned,
+       market:marketFor(item.order),
+       setContracts:setContracts??[],
+       reserveMap:cachedReserveMap,
+       respectCraftingReserve:fixOpts.respectReserve,
+      }).available;
       return available!==item.inventoryOwned?L('库存或账号已变化，请重新预览','Inventory or account changed; preview again'):null;
      },
      write:item=>request(executionPlan.context,item.action!,item.order.id,item.body),
@@ -590,7 +673,12 @@ export default function MarketBulk({
     ?L('本地缓存盘口 · 15 分钟内相同规格游戏中盘口分析','Local cached book · matching in-game quotes under 15 minutes old')
     :L('WFM 实时盘口 · 相同规格游戏中卖家深度分析（已启用防特殊单过滤）','Live WFM book · matching in-game depth with anti-spoof filtering')
   :plan?.action==='fix'
-   ?L('只减少超出本次库存的卖单数量，不增加挂单','Only reduce sell quantities to current inventory')
+   ?appliedFixOptions?.respectReserve
+    ?L(
+      `已扣除制造预留（${appliedFixOptions.reserveMode==='favorites'?'仅收藏':'未拥有且未精通'}），只减少超出可售数量的卖单；可售为零时下架`,
+      `Crafting reserves deducted (${appliedFixOptions.reserveMode==='favorites'?'favorites only':'unowned & unmastered'}); reduces sell quantities to safe sellable stock`,
+     )
+    :L('仅按总库存匹配（未扣除制造预留），只减少超出本次库存的卖单数量','Matching raw total stock only (crafting reserves not deducted)')
    :L('核对下列变更后执行','Review these changes before applying');
 
  const activeDraftPreset=matchingRepricePreset(draftStrategy);
@@ -652,9 +740,9 @@ export default function MarketBulk({
 
    <AnimatePresence>
     {menuOpen&&(
-     <m.div
+      <m.div
       key="market-bulk-menu"
-      className={'marketBulkMenu'+(menuAction==='prices'?' is-reprice':'')}
+      className={'marketBulkMenu'+(menuAction==='prices'||menuAction==='fix'?' is-reprice':'')}
       {...popoverMotionProps(motion,'bottom')}
      >
       <div className="marketBulkHeading">
@@ -872,6 +960,72 @@ export default function MarketBulk({
             strategy:{...draftStrategy},
             source:draftSource,
             saveDefault:saveStrategyAsDefault,
+           });
+          }}
+         >
+          {L('预览变更','Preview changes')}
+         </button>
+        </div>
+       </div>
+      ):menuAction==='fix'?(
+       <div className="marketBulkConfirmation marketBulkRepriceForm">
+        <div className="marketBulkRepriceTitle">
+         <strong>{labels.fix}</strong>
+         <span className="marketBulkRepriceSummaryTag">
+          {draftRespectReserve
+           ?L(`扣除制造预留 · ${draftReserveMode==='favorites'?'仅收藏':'未拥有且未精通'}`,`Deduct crafting reserves · ${draftReserveMode==='favorites'?'Favorites only':'Unowned & unmastered'}`)
+           :L('按总库存匹配 · 不扣除制造预留','Raw total stock · Ignore crafting reserves')}
+         </span>
+        </div>
+        <p className="marketBulkRepriceNote">
+         {draftRespectReserve
+          ?L('与「库存 → 超额挂单」口径一致：先扣除制造预留，再将卖单数量减至可安全出售数量；可售为零时自动下架。','Matches Inventory "Overlisted": subtracts crafting reserves before trimming sell orders; removes orders with 0 sellable copies.')
+          :L('仅按仓库总库存数量减少卖单，不扣除未精通/未拥有装备所需的制造预留。','Reduces sell quantities against total owned stock without subtracting crafting reserves.')}
+        </p>
+        <div className="marketBulkRepriceGuards">
+         <label className="marketBulkSwitchRow">
+          <span>{L('扣除制造预留（修复超额挂单）','Deduct crafting reserves (fix overlisted)')}</span>
+          <input
+           type="checkbox"
+           role="switch"
+           checked={draftRespectReserve}
+           onChange={e=>setDraftRespectReserve(e.target.checked)}
+          />
+         </label>
+         {draftRespectReserve&&(
+          <div className="marketBulkRepriceField">
+           <span>{L('制造预留规则（与库存页同步）','Reserve rule (synced with Inventory)')}</span>
+           <div className="marketBulkSegmented" role="group" aria-label={L('制造预留规则','Crafting reserve rule')}>
+            <button
+             type="button"
+             aria-pressed={draftReserveMode==='unowned'}
+             onClick={()=>setDraftReserveMode('unowned')}
+            >
+             {L('未拥有且未精通','Unowned & unmastered')}
+            </button>
+            <button
+             type="button"
+             aria-pressed={draftReserveMode==='favorites'}
+             onClick={()=>setDraftReserveMode('favorites')}
+            >
+             {L('仅收藏','Favorites only')}
+            </button>
+           </div>
+          </div>
+         )}
+        </div>
+        <div className="marketBulkConfirmActions">
+         <button type="button" className="itemDetailsButton" onClick={()=>setMenuAction(null)}>{L('返回','Back')}</button>
+         <button
+          type="button"
+          className="itemDetailsButton marketPrimary"
+          onClick={()=>{
+           setAction('fix');
+           setScope(activeScope);
+           setMenuOpen(false);
+           void prepare('fix',activeScope,undefined,{
+            respectReserve:draftRespectReserve,
+            reserveMode:draftReserveMode,
            });
           }}
          >

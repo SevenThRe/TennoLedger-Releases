@@ -12,6 +12,7 @@ import {useArbitrationLiveWindow} from './useArbitrationLiveWindow';
 import {useWorld,worldQA} from './WorldProvider';
 import {native} from './api';
 import {
+ FISSURE_RULE_MODES,
  active,
  countdown,
  fissureTierLabel,
@@ -205,7 +206,7 @@ function FissureRail(){
  const modeOptions=useMemo(()=>fissureModes.map(value=>[value,fissureModeLabel(value,en)] as const),[en]);
  const tierOptions=useMemo(()=>[['all',L('所有遗物','All relics')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const,[en]);
  const ruleTierOptions=useMemo(()=>[['all',L('任意遗物','Any tier')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const,[en]);
- const ruleMissionOptions=useMemo(()=>[['all',L('任意任务','Any mission')],...Object.entries(missionZh).filter(([id])=>id!=='Unknown').map(([id,name])=>[id,en?id:name] as const)] as const,[en]);
+ const ruleMissionOptions=useMemo(()=>[['all',L('任意任务','Any mission')],...FISSURE_RULE_MODES.map(id=>[id,en?id:missionZh[id]??id] as const)] as const,[en]);
  const rulePlanetOptions=useMemo(()=>[['all',L('任意星球','Any planet')],...planets.map(planet=>[planet,en?planet:Object.values(nodes).find(node=>node.planet===planet)?.planetZh||planet] as const)] as const,[planets,nodes,en]);
  const ruleDifficultyOptions=useMemo(()=>[['all',L('任意难度','Any difficulty')],['normal',L('普通','Normal')],['steelPath',L('钢铁','Steel Path')]] as const,[en]);
  const isAlertMatch=(event:WorldEvent)=>p.fissureEnabled&&(Boolean(p.fissureAll)||p.fissureRules.some(rule=>matchesFissure(event,rule)));

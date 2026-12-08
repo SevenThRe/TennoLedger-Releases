@@ -14,8 +14,8 @@ import WorldRail,{WorldRailSidebar} from './WorldRail';
 import {emit,listen} from '@tauri-apps/api/event';
 import {StatsShareProvider} from './StatsSharing';
 import {RivenMonitorRuntime} from './RivenMonitor';
-import {ThemeRuntime,useTheme} from './useTheme';
-import {isLightTheme} from './themeModel';
+import {ThemeRuntime} from './useTheme';
+import {hasEscapeHandlers} from './escapeStack';
 import {inventoryTradeEvent,openInventoryTrade,inventoryTradeTarget,type InventoryTradeTarget} from './inventoryTrade';
 import InventoryChanges from './InventoryChanges';
 import type {ArbitrationView} from './arbitrationRunModel';
@@ -31,7 +31,6 @@ import AppErrorBoundary from './AppErrorBoundary';
 import ShortcutsModal from './ShortcutsModal';
 const LOADOUT_OPEN_BUILDER_EVENT='tennoledger-open-loadout-builder';
 const NATIVE_LOADOUT_OPEN_BUILDER_EVENT='ordis-float-open-loadout';
-const APP_LANGUAGE_UPDATED_EVENT='language-updated';
 const APP_OPEN_ITEM_DETAIL_EVENT='tennoledger-open-item-detail';
 const RelicCapture=React.lazy(()=>import('./Collector').then(mod=>({default:mod.RelicCapture})));
 const EventSidebar=React.lazy(()=>import('./EventSidebar'));
@@ -124,15 +123,7 @@ function isEditableElement(target:EventTarget|null):boolean{
  return tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT';
 }
 
-function ThemeSchemeSync(){
- const [theme]=useTheme();
- useEffect(()=>{
-  const light=isLightTheme(theme);
-  document.documentElement.dataset.themeScheme=light?'light':'dark';
-  document.documentElement.style.colorScheme=light?'light':'dark';
- },[theme]);
- return null;
-}
+const VALID_APP_PAGES=new Set<string>(['foundry','mastery','inventory','relic','resources','rivens','market','analytics','routine','arbitrations','bounties','overview','planner','help','world','ordis']);
 
 type HistoryEntry={page:string;view?:string};
 
@@ -275,10 +266,24 @@ function App(){
  useEffect(()=>{if(paletteOpen)setPaletteMounted(true);},[paletteOpen]);
  useEffect(()=>{if(settingsOpen)setSettingsMounted(true);},[settingsOpen]);
  const [assistantMounted,setAssistantMounted]=useState(new URLSearchParams(location.search).get('page')==='ordis'),[assistantQueuedPrompt,setAssistantQueuedPrompt]=useState<{id:number;prompt:string;autoSend?:boolean;images?:OrdisOpenPromptDetail['images'];focusedItem?:OrdisOpenPromptDetail['focusedItem']}|null>(null),[assistantRequestedSession,setAssistantRequestedSession]=useState<{key:number;sessionId:string}|null>(null),[todoSummary,setTodoSummary]=useState<TodoSummaryCounts>({totalCount:0,readyNowCount:0,triggeredNowCount:0,anytimeCount:0,waitingCount:0,completedCount:0}),[assistantActivity,setAssistantActivity]=useState<{busy:boolean;phase:AssistantActivityPhase;mood:OrdisDirectorMood|null;lastCompletedAt:number}>({busy:false,phase:'idle',mood:null,lastCompletedAt:0}),[ordisHidden,setOrdisHidden]=useState<boolean>(()=>{try{return parseOrdisState(localStorage.getItem(ORDIS_STORAGE_KEY)).hidden;}catch{return false;}});
- const [page,setCurrentPage]=useState(()=>{const p=new URLSearchParams(location.search).get('page');return ['world','routine','overview','arbitrations','bounties','help','resources','rivens','market','analytics','ordis'].includes(p??'')?p!:'foundry';}),[lastContentPage,setLastContentPage]=useState<string>('foundry'),[busy,setBusy]=useState(false),[languages,setLanguages]=useState(()=>{try{return [...builtinLanguages,...readLanguagePacks(localStorage.getItem(packsKey)).map(({id,name})=>({id,name}))];}catch{return builtinLanguages;}});
+ const [page,setCurrentPage]=useState(()=>{const p=new URLSearchParams(location.search).get('page');return p&&VALID_APP_PAGES.has(p)?p:'foundry';}),[lastContentPage,setLastContentPage]=useState<string>('foundry'),[busy,setBusy]=useState(false),[languages,setLanguages]=useState(()=>{try{return [...builtinLanguages,...readLanguagePacks(localStorage.getItem(packsKey)).map(({id,name})=>({id,name}))];}catch{return builtinLanguages;}});
 
- // Navigation Back/Forward history stack
- const historyRef=useRef<HistoryEntry[]>([{page}]);
+ const viewsRef=useRef({resourceView,plannerView,rivenView,marketView,analyticsView,bountyView,arbitrationView});
+ viewsRef.current={resourceView,plannerView,rivenView,marketView,analyticsView,bountyView,arbitrationView};
+ const resolveEffectiveView=(targetPage:string,explicitView?:string):string|undefined=>{
+  if(explicitView)return explicitView;
+  const v=viewsRef.current;
+  if(targetPage==='resources')return v.resourceView;
+  if(targetPage==='planner')return v.plannerView;
+  if(targetPage==='rivens')return v.rivenView;
+  if(targetPage==='market')return v.marketView;
+  if(targetPage==='analytics')return v.analyticsView;
+  if(targetPage==='bounties')return v.bountyView;
+  if(targetPage==='arbitrations')return v.arbitrationView;
+  return undefined;
+ };
+
+ const historyRef=useRef<HistoryEntry[]>([(()=>{const v=resolveEffectiveView(page);return v?{page,view:v}:{page};})()]);
  const historyIndexRef=useRef(0);
  const navigatingHistoryRef=useRef(false);
  const chordTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
@@ -312,39 +317,43 @@ function App(){
  const openAssistantFromOrdis=useCallback((tab?:'copilot'|'todo'|'routine'|'settings',prompt?:string,autoSend=true,sessionId?:string)=>{if(tab==='settings'){openSettingsAt('ordis');return;}if(tab==='routine'){setSettingsOpen(false);pushHistoryEntry({page:'routine'});setCurrentPage('routine');setLastContentPage('routine');return;}if(tab==='todo'){if(native){void openTodoHud().catch(()=>{});}else{setSettingsOpen(false);pushHistoryEntry({page:'routine'});setCurrentPage('routine');setLastContentPage('routine');}return;}openOrdisWorkspace(prompt,autoSend,sessionId);},[openOrdisWorkspace,openSettingsAt,pushHistoryEntry]);
  const showOrdis=useCallback(()=>{setOrdisHidden(false);try{const next={...parseOrdisState(localStorage.getItem(ORDIS_STORAGE_KEY)),hidden:false};localStorage.setItem(ORDIS_STORAGE_KEY,serializeOrdisState(next));}catch{}},[]);
  const mainRef=useRef<HTMLElement>(null);
- const setPage=useCallback((target:string)=>{
-  if(target==='settings'){openSettingsAt('general');return;}
-  setSettingsOpen(false);
-  pushHistoryEntry({page:target});
-  if(target==='ordis'){
-   setAssistantMounted(true);
-   setCurrentPage(curr=>{if(curr!=='ordis')setLastContentPage(curr);return 'ordis';});
-  }else{
-   setLastContentPage(target);
-   setCurrentPage(target);
-  }
- },[openSettingsAt,pushHistoryEntry]);
-
- const openShards=(target:ShardFocus)=>{setShardFocus(target);setNavigationRequest({page:'resources',view:'shards'});setResourceView('shards');pushHistoryEntry({page:'resources',view:'shards'});setPage('resources');};
-
- const applyRouteTarget=useCallback((target:PaletteRouteTarget)=>{
+ const navigateTo=useCallback((target:PaletteRouteTarget)=>{
   if(target.page==='settings'){
    const tab=['general','overlays','notifications','ordis','themes','premium'].includes(target.view??'')?target.view!:'general';
    openSettingsAt(tab);
    return;
   }
+  const nextPage=VALID_APP_PAGES.has(target.page)?target.page:'foundry';
+  let resolvedView:string|undefined=target.view;
   if(target.view){
-   if(target.page==='resources'&&['inventory','plan','mining','shards'].includes(target.view)){const v=target.view as 'inventory'|'plan'|'mining'|'shards';setResourceView(v);setNavigationRequest({page:'resources',view:v});}
-   else if(target.page==='planner'&&['mods','endo','loadout','farm-routes'].includes(target.view)){const v=target.view==='farm-routes'?'mods':(target.view as 'mods'|'endo'|'loadout');setPlannerView(v);setNavigationRequest({page:'planner',view:v});}
-   else if(target.page==='rivens'&&['veiled','unveiled','finder','mine','sniper'].includes(target.view)){const v=target.view as 'veiled'|'unveiled'|'finder'|'mine'|'sniper';setRivenView(v);setNavigationRequest({page:'rivens',view:v});}
-   else if(target.page==='market'&&['orders','contracts'].includes(target.view)){const v=target.view as 'orders'|'contracts';setMarketView(v);setNavigationRequest({page:'market',view:v});}
-   else if(target.page==='analytics'&&['personal','market'].includes(target.view)){const v=target.view as 'personal'|'market';setAnalyticsView(v);setNavigationRequest({page:'analytics',view:v});}
-   else if(target.page==='bounties'&&['active','subscriptions'].includes(target.view)){const v=target.view as 'active'|'subscriptions';setBountyView(v);setNavigationRequest({page:'bounties',view:v});}
-   else if(target.page==='arbitrations'&&['schedule','history','preferences'].includes(target.view)){setArbitrationView(target.view as ArbitrationView);}
+   if(nextPage==='resources'&&['inventory','plan','mining','shards'].includes(target.view)){const v=target.view as 'inventory'|'plan'|'mining'|'shards';setResourceView(v);setNavigationRequest({page:'resources',view:v});resolvedView=v;}
+   else if(nextPage==='planner'&&['mods','endo','loadout','farm-routes'].includes(target.view)){const v=target.view==='farm-routes'?'mods':(target.view as 'mods'|'endo'|'loadout');setPlannerView(v);setNavigationRequest({page:'planner',view:v});resolvedView=v;}
+   else if(nextPage==='rivens'&&['veiled','unveiled','finder','mine','sniper'].includes(target.view)){const v=target.view as 'veiled'|'unveiled'|'finder'|'mine'|'sniper';setRivenView(v);setNavigationRequest({page:'rivens',view:v});resolvedView=v;}
+   else if(nextPage==='market'&&['orders','contracts'].includes(target.view)){const v=target.view as 'orders'|'contracts';setMarketView(v);setNavigationRequest({page:'market',view:v});resolvedView=v;}
+   else if(nextPage==='analytics'&&['personal','market'].includes(target.view)){const v=target.view as 'personal'|'market';setAnalyticsView(v);setNavigationRequest({page:'analytics',view:v});resolvedView=v;}
+   else if(nextPage==='bounties'&&['active','subscriptions'].includes(target.view)){const v=target.view as 'active'|'subscriptions';setBountyView(v);setNavigationRequest({page:'bounties',view:v});resolvedView=v;}
+   else if(nextPage==='arbitrations'&&['schedule','history','preferences'].includes(target.view)){setArbitrationView(target.view as ArbitrationView);resolvedView=target.view;}
+   else{resolvedView=undefined;}
   }
-  pushHistoryEntry({page:target.page,view:target.view});
-  setPage(target.page);
- },[openSettingsAt,pushHistoryEntry,setPage]);
+  const effectiveView=resolveEffectiveView(nextPage,resolvedView);
+  setSettingsOpen(false);
+  pushHistoryEntry(effectiveView?{page:nextPage,view:effectiveView}:{page:nextPage});
+  if(nextPage==='ordis'){
+   setAssistantMounted(true);
+   setCurrentPage(curr=>{if(curr!=='ordis')setLastContentPage(curr);return 'ordis';});
+  }else{
+   setLastContentPage(nextPage);
+   setCurrentPage(nextPage);
+  }
+ },[openSettingsAt,pushHistoryEntry]);
+
+ const setPage=useCallback((target:string)=>{
+  navigateTo({page:target});
+ },[navigateTo]);
+
+ const openShards=(target:ShardFocus)=>{setShardFocus(target);navigateTo({page:'resources',view:'shards'});};
+
+ const applyRouteTarget=navigateTo;
 
  const navigateHistory=useCallback((delta:-1|1)=>{
   const nextIndex=historyIndexRef.current+delta;
@@ -353,22 +362,22 @@ function App(){
   const entry=historyRef.current[nextIndex];
   navigatingHistoryRef.current=true;
   try{
-   applyRouteTarget(entry);
+   navigateTo(entry);
   }finally{
    navigatingHistoryRef.current=false;
   }
- },[applyRouteTarget]);
+ },[navigateTo]);
 
  const handleAssistantNavigate=useCallback((target:AssistantNavigateTarget)=>{
-  applyRouteTarget(target);
- },[applyRouteTarget]);
+  navigateTo(target);
+ },[navigateTo]);
 
  useEffect(()=>{if(page==='ordis')setAssistantMounted(true);},[page]);
  useEffect(()=>{if(!appPreferences.statsTabEnabled&&page==='overview')setCurrentPage('foundry');},[appPreferences.statsTabEnabled,page]);
- useEffect(()=>{if(!native)return;const off=listen<{eventId?:string}>(OPEN_TRADE_FINISH_EVENT,e=>{setMarketView('orders');setNavigationRequest({page:'market',view:'orders'});setPage('market');setPendingTradeFinish(prev=>nextTradeFinishFocus(prev,e.payload));});return()=>{void off.then(f=>f()).catch(()=>{});};},[setPage]);
+ useEffect(()=>{if(!native)return;const off=listen<{eventId?:string}>(OPEN_TRADE_FINISH_EVENT,e=>{navigateTo({page:'market',view:'orders'});setPendingTradeFinish(prev=>nextTradeFinishFocus(prev,e.payload));});return()=>{void off.then(f=>f()).catch(()=>{});};},[navigateTo]);
  useEffect(()=>{if(page!=='resources')setShardFocus(undefined);},[page]);
  useEffect(()=>{if(page!=='market'||marketView!=='orders')setPendingTradeFinish(null);},[page,marketView]);
- useEffect(()=>{const login=()=>{setMarketView('orders');setNavigationRequest({page:'market',view:'orders'});setPage('market');};window.addEventListener(marketLoginEvent,login);return()=>window.removeEventListener(marketLoginEvent,login);},[setPage]);
+ useEffect(()=>{const login=()=>{navigateTo({page:'market',view:'orders'});};window.addEventListener(marketLoginEvent,login);return()=>window.removeEventListener(marketLoginEvent,login);},[navigateTo]);
  useEffect(()=>{const market=(e:Event)=>{const target=inventoryTradeTarget((e as CustomEvent).detail);if(target){setMarketRequest(target);setPage('inventory');}};window.addEventListener('myframe-open-market',market);return()=>window.removeEventListener('myframe-open-market',market);},[setPage]);
  useEffect(()=>{
   const onTradeFallback=(e:Event)=>{
@@ -389,7 +398,7 @@ function App(){
  const {data,stats,error:ledgerError,loading:ledgerLoading,refresh:refreshLedger}=useLedger(page,accountScope);
  useEffect(()=>{if(mainRef.current)mainRef.current.scrollTop=0;},[page]);
  useEffect(()=>{document.documentElement.dataset.assistantOpen=assistantOpen?'true':'false';return()=>{document.documentElement.dataset.assistantOpen='false';};},[assistantOpen]);
- useEffect(()=>{const onWorldNoticeOpen=(e:Event)=>{const kind=(e as CustomEvent<{kind?:string}>).detail?.kind;if(kind==='bounty'){setBountyView('active');setNavigationRequest({page:'bounties',view:'active'});setPage('bounties');}else if(kind==='arbitration'){setArbitrationView('schedule');setPage('arbitrations');}else if(kind==='riven-monitor'){setPage('rivens');}else if(kind==='conversation'||kind==='wfm-message'){setPage('market');}else if(kind==='foundry'){setPage('foundry');}else{setPage('world');}};window.addEventListener('tennoledger-world-notice-open',onWorldNoticeOpen);return()=>window.removeEventListener('tennoledger-world-notice-open',onWorldNoticeOpen);},[setPage]);
+ useEffect(()=>{const onWorldNoticeOpen=(e:Event)=>{const kind=(e as CustomEvent<{kind?:string}>).detail?.kind;if(kind==='bounty'){navigateTo({page:'bounties',view:'active'});}else if(kind==='arbitration'){navigateTo({page:'arbitrations',view:'schedule'});}else if(kind==='riven-monitor'){setPage('rivens');}else if(kind==='conversation'||kind==='wfm-message'){setPage('market');}else if(kind==='foundry'){setPage('foundry');}else{setPage('world');}};window.addEventListener('tennoledger-world-notice-open',onWorldNoticeOpen);return()=>window.removeEventListener('tennoledger-world-notice-open',onWorldNoticeOpen);},[navigateTo,setPage]);
  useEffect(()=>{document.documentElement.lang=i18n.language;},[i18n.language]);
  useEffect(()=>{
   let cachedCatalog:DetailItem[]|null=null;
@@ -430,14 +439,9 @@ function App(){
     void invoke('app_focus_main_window').catch(()=>{});
    }
   }):null;
-  const offLang=native?listen<{language?:string}>(APP_LANGUAGE_UPDATED_EVENT,e=>{
-   const nextLang=typeof e.payload?.language==='string'?e.payload.language.trim():'';
-   if(nextLang&&nextLang!==i18n.language)void changeUiLanguage(nextLang);
-  }):null;
   return()=>{
    window.removeEventListener(APP_OPEN_ITEM_DETAIL_EVENT,onWindowOpenDetail);
    if(offDetail)void offDetail.then(f=>f()).catch(()=>{});
-   if(offLang)void offLang.then(f=>f()).catch(()=>{});
   };
  },[applyRouteTarget]);
 
@@ -551,8 +555,14 @@ function App(){
     return;
    }
 
-   // Single-key & chord shortcuts only when not typing and no modal/palette is open
-   if(mod||event.altKey||isEditableElement(event.target)||paletteOpen||settingsOpen||shortcutsOpen)return;
+   if(!mod&&!event.altKey&&!isEditableElement(event.target)&&event.key==='?'&&shortcutsOpen&&!paletteOpen&&!settingsOpen&&!paletteDetail){
+    event.preventDefault();
+    clearChord();
+    setShortcutsOpen(false);
+    return;
+   }
+
+   if(mod||event.altKey||isEditableElement(event.target)||paletteOpen||settingsOpen||shortcutsOpen||paletteDetail||hasEscapeHandlers())return;
 
    if(chordActiveRef.current){
     const target=GO_CHORD_MAP[lower];
@@ -602,12 +612,12 @@ function App(){
    window.removeEventListener('mouseup',onMouseUp);
    window.removeEventListener('tennoledger-open-command-palette',onOpenPalette);
   };
- },[toggleAssistant,openSettingsAt,handleToggleNavRail,handleToggleWorldRail,navigateHistory,applyRouteTarget,paletteOpen,settingsOpen,shortcutsOpen]);
+ },[toggleAssistant,openSettingsAt,handleToggleNavRail,handleToggleWorldRail,navigateHistory,applyRouteTarget,paletteOpen,settingsOpen,shortcutsOpen,paletteDetail]);
 
- useEffect(()=>{const onOpenPrompt=(e:Event)=>{const detail=(e as CustomEvent<OrdisOpenPromptDetail>).detail;if(!detail?.prompt&&!detail?.images?.length)return;setSettingsOpen(false);setAssistantMounted(true);setCurrentPage(curr=>{if(curr!=='ordis')setLastContentPage(curr);return 'ordis';});setAssistantQueuedPrompt({id:Date.now()+Math.random(),prompt:detail.prompt,autoSend:detail.autoSend,images:detail.images,focusedItem:detail.focusedItem});};window.addEventListener(ORDIS_OPEN_WITH_PROMPT_EVENT,onOpenPrompt);return()=>window.removeEventListener(ORDIS_OPEN_WITH_PROMPT_EVENT,onOpenPrompt);},[]);
+ useEffect(()=>{const onOpenPrompt=(e:Event)=>{const detail=(e as CustomEvent<OrdisOpenPromptDetail>).detail;if(!detail?.prompt&&!detail?.images?.length)return;navigateTo({page:'ordis'});setAssistantQueuedPrompt({id:Date.now()+Math.random(),prompt:detail.prompt,autoSend:detail.autoSend,images:detail.images,focusedItem:detail.focusedItem});};window.addEventListener(ORDIS_OPEN_WITH_PROMPT_EVENT,onOpenPrompt);return()=>window.removeEventListener(ORDIS_OPEN_WITH_PROMPT_EVENT,onOpenPrompt);},[navigateTo]);
  useEffect(()=>{const syncFromStorage=()=>{try{setOrdisHidden(parseOrdisState(localStorage.getItem(ORDIS_STORAGE_KEY)).hidden);}catch{}};const onStateSync=(e:Event)=>{const detail=(e as CustomEvent<OrdisStoredState|undefined>).detail;if(detail&&typeof detail.hidden==='boolean'){setOrdisHidden(detail.hidden);return;}syncFromStorage();};const onStorage=(e:StorageEvent)=>{if(e.key===ORDIS_STORAGE_KEY||e.key===null)syncFromStorage();};window.addEventListener(ORDIS_STATE_SYNC_EVENT,onStateSync);window.addEventListener('storage',onStorage);return()=>{window.removeEventListener(ORDIS_STATE_SYNC_EVENT,onStateSync);window.removeEventListener('storage',onStorage);};},[]);
- useEffect(()=>{const onOpenLoadout=(e:Event)=>{const draft=(e as CustomEvent<LoadoutDraft>).detail;if(!draft?.equipmentId)return;setPendingLoadoutDraft(draft);setPlannerView('loadout');setNavigationRequest({page:'planner',view:'loadout'});setSettingsOpen(false);setCurrentPage('planner');};const onOpenOrdisSettings=()=>openSettingsAt('ordis');window.addEventListener(LOADOUT_OPEN_BUILDER_EVENT,onOpenLoadout);window.addEventListener('ordis-open-settings',onOpenOrdisSettings);return()=>{window.removeEventListener(LOADOUT_OPEN_BUILDER_EVENT,onOpenLoadout);window.removeEventListener('ordis-open-settings',onOpenOrdisSettings);};},[openSettingsAt]);
- useEffect(()=>{if(!native)return;const off=listen<{tab?:'copilot'|'todo'|'routine';page?:string}>('todo-hud-open-main',e=>{if(e.payload?.page==='routine'||e.payload?.tab==='routine'){setSettingsOpen(false);setCurrentPage('routine');setLastContentPage('routine');return;}if(e.payload?.tab==='copilot'||e.payload?.tab==='todo'){openOrdisWorkspace();}});return()=>{void off.then(f=>f()).catch(()=>{});};},[openOrdisWorkspace]);
+ useEffect(()=>{const onOpenLoadout=(e:Event)=>{const draft=(e as CustomEvent<LoadoutDraft>).detail;if(!draft?.equipmentId)return;setPendingLoadoutDraft(draft);navigateTo({page:'planner',view:'loadout'});};const onOpenOrdisSettings=()=>openSettingsAt('ordis');window.addEventListener(LOADOUT_OPEN_BUILDER_EVENT,onOpenLoadout);window.addEventListener('ordis-open-settings',onOpenOrdisSettings);return()=>{window.removeEventListener(LOADOUT_OPEN_BUILDER_EVENT,onOpenLoadout);window.removeEventListener('ordis-open-settings',onOpenOrdisSettings);};},[navigateTo,openSettingsAt]);
+ useEffect(()=>{if(!native)return;const off=listen<{tab?:'copilot'|'todo'|'routine';page?:string}>('todo-hud-open-main',e=>{if(e.payload?.page==='routine'||e.payload?.tab==='routine'){navigateTo({page:'routine'});return;}if(e.payload?.tab==='copilot'||e.payload?.tab==='todo'){openOrdisWorkspace();}});return()=>{void off.then(f=>f()).catch(()=>{});};},[navigateTo,openOrdisWorkspace]);
  const ordisFloatReadyRef=useRef(false);
  useEffect(()=>{
   if(!native)return;
@@ -625,7 +635,7 @@ function App(){
   }
   void invoke('ordis_float_show').catch(()=>{});
  },[ordisHidden]);
- useEffect(()=>{if(!native)return;const offFloatState=listen<{hidden?:boolean}>('ordis-float-state',e=>{if(typeof e.payload?.hidden==='boolean')setOrdisHidden(e.payload.hidden);});const offOpenAssistant=listen<{tab?:'copilot'|'todo'|'routine'|'settings';prompt?:string|null;autoSend?:boolean;sessionId?:string|null}>('ordis-open-assistant',e=>{const t=e.payload?.tab==='todo'?'todo':e.payload?.tab==='routine'?'routine':e.payload?.tab==='settings'?'settings':'copilot';openAssistantFromOrdis(t,typeof e.payload?.prompt==='string'?e.payload.prompt:undefined,e.payload?.autoSend!==false,typeof e.payload?.sessionId==='string'?e.payload.sessionId:undefined);});const offFloatNavigate=listen<AssistantNavigateTarget>('ordis-float-navigate',e=>{if(e.payload&&typeof e.payload.page==='string'){handleAssistantNavigate(e.payload);}});const offFloatOpenMarket=listen<unknown>('ordis-float-open-market',e=>{const target=inventoryTradeTarget(e.payload);if(target){setMarketRequest(target);setPage('inventory');}});const offFloatOpenLoadout=listen<LoadoutDraft>(NATIVE_LOADOUT_OPEN_BUILDER_EVENT,e=>{const draft=e.payload;if(!draft?.equipmentId)return;setPendingLoadoutDraft(draft);setPlannerView('loadout');setNavigationRequest({page:'planner',view:'loadout'});setSettingsOpen(false);setCurrentPage('planner');});const offOpenNotice=listen<{kind?:string}>('ordis-open-notice',e=>{setSettingsOpen(false);window.dispatchEvent(new CustomEvent('tennoledger-world-notice-open',{detail:{kind:e.payload?.kind??''}}));});return()=>{void offFloatState.then(f=>f()).catch(()=>{});void offOpenAssistant.then(f=>f()).catch(()=>{});void offFloatNavigate.then(f=>f()).catch(()=>{});void offFloatOpenMarket.then(f=>f()).catch(()=>{});void offFloatOpenLoadout.then(f=>f()).catch(()=>{});void offOpenNotice.then(f=>f()).catch(()=>{});};},[openAssistantFromOrdis,handleAssistantNavigate,setPage]);
+ useEffect(()=>{if(!native)return;const offFloatState=listen<{hidden?:boolean}>('ordis-float-state',e=>{if(typeof e.payload?.hidden==='boolean')setOrdisHidden(e.payload.hidden);});const offOpenAssistant=listen<{tab?:'copilot'|'todo'|'routine'|'settings';prompt?:string|null;autoSend?:boolean;sessionId?:string|null}>('ordis-open-assistant',e=>{const t=e.payload?.tab==='todo'?'todo':e.payload?.tab==='routine'?'routine':e.payload?.tab==='settings'?'settings':'copilot';openAssistantFromOrdis(t,typeof e.payload?.prompt==='string'?e.payload.prompt:undefined,e.payload?.autoSend!==false,typeof e.payload?.sessionId==='string'?e.payload.sessionId:undefined);});const offFloatNavigate=listen<AssistantNavigateTarget>('ordis-float-navigate',e=>{if(e.payload&&typeof e.payload.page==='string'){handleAssistantNavigate(e.payload);}});const offFloatOpenMarket=listen<unknown>('ordis-float-open-market',e=>{const target=inventoryTradeTarget(e.payload);if(target){setMarketRequest(target);setPage('inventory');}});const offFloatOpenLoadout=listen<LoadoutDraft>(NATIVE_LOADOUT_OPEN_BUILDER_EVENT,e=>{const draft=e.payload;if(!draft?.equipmentId)return;setPendingLoadoutDraft(draft);navigateTo({page:'planner',view:'loadout'});});const offOpenNotice=listen<{kind?:string}>('ordis-open-notice',e=>{setSettingsOpen(false);window.dispatchEvent(new CustomEvent('tennoledger-world-notice-open',{detail:{kind:e.payload?.kind??''}}));});return()=>{void offFloatState.then(f=>f()).catch(()=>{});void offOpenAssistant.then(f=>f()).catch(()=>{});void offFloatNavigate.then(f=>f()).catch(()=>{});void offFloatOpenMarket.then(f=>f()).catch(()=>{});void offFloatOpenLoadout.then(f=>f()).catch(()=>{});void offOpenNotice.then(f=>f()).catch(()=>{});};},[openAssistantFromOrdis,handleAssistantNavigate,setPage]);
  const companionSyncPayload={drawerOpen:assistantOpen,assistantBusy:assistantActivity.busy,assistantPhase:assistantActivity.phase,assistantMood:assistantActivity.mood,lastAssistantCompletedAt:assistantActivity.lastCompletedAt,todoSummary,activePage:(page==='ordis'?(lastContentPage||'foundry'):page) as AssistantAppPage};
  const companionSyncPayloadRef=useRef(companionSyncPayload);
  companionSyncPayloadRef.current=companionSyncPayload;
@@ -672,7 +682,7 @@ function App(){
  </React.Suspense>
  </AppErrorBoundary>
  </m.div>;
- return <div className="app"><ThemeSchemeSync/><TodoRuntimeHost onSummaryChange={setTodoSummary}/><LocalMcpRuntimeHost accountScope={accountScope} collection={collection} ledger={{data,stats}} en={en} onNavigate={handleAssistantNavigate}/><React.Suspense fallback={null}><AgentNativeRuntimeHost accountScope={accountScope} activePage={page} activeSubView={page==='analytics'?analyticsView:page==='market'?marketView:page==='resources'?resourceView:page==='planner'?plannerView:page==='rivens'?rivenView:page==='bounties'?bountyView:page==='arbitrations'?arbitrationView:undefined} collection={collection} ledger={{data,stats}} onNavigate={handleAssistantNavigate} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/></React.Suspense><React.Suspense fallback={null}><OrdisUiSpotlight/></React.Suspense><RivenMonitorRuntime/><MarketAutoRuntime/><MarketAutoRepriceRuntime/><TradeAutoSettleRuntime/><React.Suspense fallback={null}><WelcomeTour onNavigate={setPage}/></React.Suspense><InventoryChanges key={"changes:"+accountScope}/>{!native&&<React.Suspense fallback={null}><OrdisCompanion hidden={ordisHidden} onHiddenChange={setOrdisHidden} drawerOpen={assistantOpen} assistantBusy={assistantActivity.busy} assistantPhase={assistantActivity.phase} assistantMood={assistantActivity.mood} lastAssistantCompletedAt={assistantActivity.lastCompletedAt} todoSummary={todoSummary} activePage={(page==='ordis'?(lastContentPage||'foundry'):page) as AssistantAppPage} onNavigate={handleAssistantNavigate} collection={collection} accountScope={accountScope} onOpenAssistant={openAssistantFromOrdis}/></React.Suspense>}<Navigation page={page} activeDetail={page==='analytics'?{page:'analytics',view:analyticsView}:page==='market'?{page:'market',view:marketView}:page==='resources'?{page:'resources',view:resourceView}:page==='planner'?{page:'planner',view:plannerView}:page==='rivens'?{page:'rivens',view:rivenView}:page==='bounties'?{page:'bounties',view:bountyView}:undefined} onNavigateDetail={detail=>{setNavigationRequest({...detail});if(detail.page==='market')setMarketView(detail.view);if(detail.page==='analytics')setAnalyticsView(detail.view);if(detail.page==='bounties')setBountyView(detail.view);pushHistoryEntry({page:detail.page,view:detail.view});}} onNavigate={setPage} arbitrationView={arbitrationView} onArbitrationView={setArbitrationView} assistantOpen={assistantOpen} onToggleAssistant={toggleAssistant} todoTriggeredCount={todoSummary.triggeredNowCount} todoReadyCount={todoSummary.readyNowCount} ordisHidden={ordisHidden} onShowOrdis={showOrdis}/><main ref={mainRef} className={page==='ordis'?'ordisWorkspaceMain':['foundry','mastery','inventory'].includes(page)?'collectionPage'+(page==='mastery'?' masteryPage':''):['resources','planner'].includes(page)?'resourcesPage'+(page==='planner'?' plannerPage':''):page==='relic'?'relicPage':page==='market'?'marketPage tradingPage':page==='analytics'?'analyticsPage tradingPage':page==='rivens'?'rivenWorkspace tradingPage':page==='arbitrations'?'arbitrationsPage':page==='bounties'?'bountiesPage':page==='overview'?'statsPage':page==='world'?'worldPage':page==='routine'?'routinePageMain':''}>
+ return <div className="app"><TodoRuntimeHost onSummaryChange={setTodoSummary}/><LocalMcpRuntimeHost accountScope={accountScope} collection={collection} ledger={{data,stats}} en={en} onNavigate={handleAssistantNavigate}/><React.Suspense fallback={null}><AgentNativeRuntimeHost accountScope={accountScope} activePage={page} activeSubView={page==='analytics'?analyticsView:page==='market'?marketView:page==='resources'?resourceView:page==='planner'?plannerView:page==='rivens'?rivenView:page==='bounties'?bountyView:page==='arbitrations'?arbitrationView:undefined} collection={collection} ledger={{data,stats}} onNavigate={handleAssistantNavigate} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/></React.Suspense><React.Suspense fallback={null}><OrdisUiSpotlight/></React.Suspense><RivenMonitorRuntime/><MarketAutoRuntime/><MarketAutoRepriceRuntime/><TradeAutoSettleRuntime/><React.Suspense fallback={null}><WelcomeTour onNavigate={setPage}/></React.Suspense><InventoryChanges key={"changes:"+accountScope}/>{!native&&<React.Suspense fallback={null}><OrdisCompanion hidden={ordisHidden} onHiddenChange={setOrdisHidden} drawerOpen={assistantOpen} assistantBusy={assistantActivity.busy} assistantPhase={assistantActivity.phase} assistantMood={assistantActivity.mood} lastAssistantCompletedAt={assistantActivity.lastCompletedAt} todoSummary={todoSummary} activePage={(page==='ordis'?(lastContentPage||'foundry'):page) as AssistantAppPage} onNavigate={handleAssistantNavigate} collection={collection} accountScope={accountScope} onOpenAssistant={openAssistantFromOrdis}/></React.Suspense>}<Navigation page={page} activeDetail={page==='analytics'?{page:'analytics',view:analyticsView}:page==='market'?{page:'market',view:marketView}:page==='resources'?{page:'resources',view:resourceView}:page==='planner'?{page:'planner',view:plannerView}:page==='rivens'?{page:'rivens',view:rivenView}:page==='bounties'?{page:'bounties',view:bountyView}:undefined} onNavigateDetail={navigateTo} onNavigate={setPage} arbitrationView={arbitrationView} onArbitrationView={view=>navigateTo({page:'arbitrations',view})} assistantOpen={assistantOpen} onToggleAssistant={toggleAssistant} todoTriggeredCount={todoSummary.triggeredNowCount} todoReadyCount={todoSummary.readyNowCount} ordisHidden={ordisHidden} onShowOrdis={showOrdis}/><main ref={mainRef} className={page==='ordis'?'ordisWorkspaceMain':['foundry','mastery','inventory'].includes(page)?'collectionPage'+(page==='mastery'?' masteryPage':''):['resources','planner'].includes(page)?'resourcesPage'+(page==='planner'?' plannerPage':''):page==='relic'?'relicPage':page==='market'?'marketPage tradingPage':page==='analytics'?'analyticsPage tradingPage':page==='rivens'?'rivenWorkspace tradingPage':page==='arbitrations'?'arbitrationsPage':page==='bounties'?'bountiesPage':page==='overview'?'statsPage':page==='world'?'worldPage':page==='routine'?'routinePageMain':''}>
  {(assistantMounted||page==='ordis')&&<div className="ordisPageHost" hidden={page!=='ordis'}><OrdisWorkspaceBoundary en={en}><AppErrorBoundary scope="ordis-workspace" variant="page" en={en} resetKey={accountScope} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined}><React.Suspense fallback={<OrdisLoadingShell en={en}/>}><AssistantDrawer open={page==='ordis'} activePage={(lastContentPage||'foundry') as AssistantAppPage} activeSubView={lastContentPage==='analytics'?analyticsView:lastContentPage==='market'?marketView:lastContentPage==='resources'?resourceView:lastContentPage==='planner'?plannerView:lastContentPage==='rivens'?rivenView:lastContentPage==='bounties'?bountyView:lastContentPage==='arbitrations'?arbitrationView:undefined} focusedItem={assistantFocusedItem} queuedPrompt={assistantQueuedPrompt} requestedSession={assistantRequestedSession} returnPageLabel={lastContentPage&&lastContentPage!=='ordis'?(en?navigationLabels[lastContentPage]?.en:navigationLabels[lastContentPage]?.zh):undefined} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined} onOpenSettings={()=>openSettingsAt('ordis:ai')} onConsumeQueuedPrompt={()=>setAssistantQueuedPrompt(null)} onConsumeRequestedSession={()=>setAssistantRequestedSession(null)} onClose={()=>setPage(lastContentPage||'foundry')} onNavigate={handleAssistantNavigate} onActivityChange={setAssistantActivity}/></React.Suspense></AppErrorBoundary></OrdisWorkspaceBoundary></div>}
  {perfMonitorEnabled?<React.Profiler id={`page:${page}`} onRender={onPerfProfilerRender}>{pageNode}</React.Profiler>:pageNode}
  <div hidden={page!=='analytics'}><React.Suspense fallback={null}><TradeInbox key={accountScope}/></React.Suspense></div>
@@ -690,10 +700,10 @@ void i18nReady.then(()=>{
  const rootNode=params.has('overlay')
   ?<AppErrorBoundary scope="subwindow:game-overlay" variant="subwindow"><AccountProvider><React.Suspense fallback={null}><GameOverlay/></React.Suspense></AccountProvider></AppErrorBoundary>
   :params.get('todoHud')==='1'
-   ?<AppErrorBoundary scope="subwindow:todo-hud" variant="subwindow"><ThemeRuntime overlay/><ThemeSchemeSync/><AccountProvider><WorldProvider><React.Suspense fallback={null}><TodoHud/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
+   ?<AppErrorBoundary scope="subwindow:todo-hud" variant="subwindow"><ThemeRuntime overlay/><AccountProvider><WorldProvider><React.Suspense fallback={null}><TodoHud/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
    :params.get('ordisFloat')==='1'
-    ?<AppErrorBoundary scope="subwindow:ordis-float" variant="subwindow"><ThemeRuntime overlay/><ThemeSchemeSync/><AccountProvider><WorldProvider><React.Suspense fallback={null}><OrdisFloatWindow/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
-    :<WindowShell><StartupUpdate><AccountProvider><WorldProvider>{params.get('arbitrationLive')==='1'?<AppErrorBoundary scope="subwindow:arbitration-live" variant="subwindow"><React.Suspense fallback={null}><ArbitrationLive/></React.Suspense></AppErrorBoundary>:<StatsShareProvider><App/></StatsShareProvider>}</WorldProvider></AccountProvider></StartupUpdate></WindowShell>;
+    ?<AppErrorBoundary scope="subwindow:ordis-float" variant="subwindow"><ThemeRuntime overlay/><AccountProvider><WorldProvider><React.Suspense fallback={null}><OrdisFloatWindow/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
+    :<AccountProvider><WorldProvider><WindowShell><StartupUpdate>{params.get('arbitrationLive')==='1'?<AppErrorBoundary scope="subwindow:arbitration-live" variant="subwindow"><React.Suspense fallback={null}><ArbitrationLive/></React.Suspense></AppErrorBoundary>:<StatsShareProvider><App/></StatsShareProvider>}</StartupUpdate></WindowShell></WorldProvider></AccountProvider>;
  createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
    <AppErrorBoundary scope="root" variant="root">

@@ -14,7 +14,7 @@ use myframe_collector::protocol::{
 use myframe_collector::riven_capture::{capture_events, CaptureCatalog};
 use myframe_collector::scheduler::{
     crop_riven_region_rect, inventory_observations, relic_selection_era_with_scale, reward_cards,
-    reward_scale_settings, reward_screen_visible, selection_title_crop_rect_for_scale,
+    reward_scale_settings, reward_screen_visible_with_scale, selection_title_crop_rect_for_scale,
     Confirmation, ControlOutcome, OcrLine, OcrScheduler, RelicSelectionSession, ScheduledAction,
     SelectionEvent, Signals,
 };
@@ -224,7 +224,7 @@ fn emit_trade_candidates(
         .iter()
         .map(|l| l.text.as_str())
         .collect::<Vec<_>>()
-        .join(" ");
+        .join("\n");
     for cand in candidates(&joined) {
         if let Ok(val) = serde_json::to_value(&cand) {
             let mut fields = Map::new();
@@ -424,7 +424,8 @@ fn run() -> Result<(), String> {
             if let Some(ref once_path) = args.once_image {
                 let image = RgbImage::load_file(once_path)?;
                 let mut lines = engine.reward_ocr(&image, &settings)?;
-                let title_visible = reward_screen_visible(&lines, image.height);
+                let title_visible =
+                    reward_screen_visible_with_scale(&lines, image.height, Some(&settings));
                 let mut cards = reward_cards(
                     &lines,
                     &aliases,
@@ -497,14 +498,14 @@ fn run() -> Result<(), String> {
                             return Ok(());
                         }
                         mask_own_overlays(&mut image, &bounds, None, args.parent_pid);
-                        let (lines, cards, _) =
+                        let (lines, cards, used_scale) =
                             engine.recognize_reward_frame(&image, &aliases, &settings)?;
                         let matched = !cards.is_empty()
                             && relic_selection_era_with_scale(
                                 &lines,
                                 image.width,
                                 image.height,
-                                Some(&settings),
+                                Some(&used_scale),
                             )
                             .is_none();
                         if matched {
@@ -535,7 +536,8 @@ fn run() -> Result<(), String> {
                         mask_own_overlays(&mut crop, &bounds, Some(roi), args.parent_pid);
                         let lines = engine.selection_title_ocr_precrop(&crop, x0, y0)?;
                         let reward_visible =
-                            reward_screen_visible(&lines, bounds.height) && !signals.requiem;
+                            reward_screen_visible_with_scale(&lines, bounds.height, Some(&settings))
+                                && !signals.requiem;
                         if reward_visible {
                             if scheduler.reward_session.is_none() {
                                 scheduler.open_reward(now_secs(), true);
@@ -543,14 +545,14 @@ fn run() -> Result<(), String> {
                             let mut full_img = capturer.capture_game_roi(&bounds, None)?;
                             if !is_dark_frame(&full_img, 18.0) {
                                 mask_own_overlays(&mut full_img, &bounds, None, args.parent_pid);
-                                let (reward_lines, cards, _) =
+                                let (reward_lines, cards, used_scale) =
                                     engine.recognize_reward_frame(&full_img, &aliases, &settings)?;
                                 let matched = !cards.is_empty()
                                     && relic_selection_era_with_scale(
                                         &reward_lines,
                                         full_img.width,
                                         full_img.height,
-                                        Some(&settings),
+                                        Some(&used_scale),
                                     )
                                     .is_none();
                                 if matched {

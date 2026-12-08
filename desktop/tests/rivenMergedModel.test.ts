@@ -122,3 +122,10 @@ test('mergedRivenRows handles IEEE-754 boundary similarity thresholds accurately
  assert.deepEqual(mergedRivenRows(rows,'all',{...defaultWanted,minSimilarity:58}).map(r=>r.id),['s58']);
  assert.deepEqual(mergedRivenRows(rows,'all',{...defaultWanted,minSimilarity:59}).map(r=>r.id),[]);
 });
+
+test('dark_split_sword_(dual_swords) slug and weapon_recoil alias are accepted by mergedRivenRequest',()=>{
+ assert.equal(alecaRivenTag('weapon_recoil',false),'WeaponRecoilReductionMod');
+ const req=mergedRivenRequest({...defaultWanted,weaponSlug:'dark_split_sword_(dual_swords)',required:['critical_chance'],negative:'weapon_recoil'},true,'pc');
+ assert.equal(req.weaponSlug,'dark_split_sword_(dual_swords)');
+ assert.deepEqual(req.attrs,[{name:'WeaponCritChanceMod',positive:true,required:true},{name:'WeaponRecoilReductionMod',positive:false,required:true}]);
+});

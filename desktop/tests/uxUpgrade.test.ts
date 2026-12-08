@@ -166,7 +166,7 @@ test('G0.2 z-index hierarchy, G1.1 zoom/motion fixes, and G1.4 sub-tab visibilit
   assert.match(windowShellCss, /\.windowCloseConfirm[\s\S]*?z-index:\s*var\(--z-confirm/);
 
   const helpCss = readSrc('help.css');
-  assert.match(helpCss, /\.windowCloseConfirm[\s\S]*?z-index:\s*var\(--z-confirm/);
+  assert.equal(/\.windowCloseConfirm>section\s*\{[^}]*#1a2235/i.test(helpCss), false, 'help.css must not override windowShell.css .windowCloseConfirm with dark colors');
 
   const strictParityCss = readSrc('strictParity.css');
   assert.equal(/\.collectionTradeTabs>button\{transition:none\}/.test(strictParityCss), false);

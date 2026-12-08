@@ -5,6 +5,8 @@
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
 
+import { searchText } from '../searchText.ts';
+
 export const APP_ACTION_PROPOSAL_KINDS = [
   'riven_auction_create',
   'riven_auction_update',
@@ -206,6 +208,7 @@ export type AppCapabilitiesHooks = {
     positiveStats?: readonly string[];
     negativeStats?: readonly string[];
   }) => Promise<unknown>;
+  resolveRivenWeaponSlug?: (weaponQuery: string) => { slug: string; name?: string } | null;
   arbitrationAction?: (params: {
     action: 'status' | 'history' | 'run_detail' | 'node_notes' | 'save_node_note' | 'open_live' | 'hide_live';
     runId?: string;
@@ -709,11 +712,81 @@ export async function executeExtendedAccountQuery(
   }
 }
 
+export type RivenWeaponLookupContext = {
+  catalog?: readonly { id: string; name: string; zh?: string }[];
+  rivenCatalog?: {
+    weapons?: readonly { id?: string; slug?: string | null; name: string; zh?: string }[];
+  } | null;
+};
+
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+
+function deriveAsciiWeaponSlug(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+export function resolveExtendedRivenWeaponSlug(
+  rawWeapon: string,
+  lookupCtx?: RivenWeaponLookupContext,
+): { slug: string; name?: string } | null {
+  const input = rawWeapon.trim();
+  if (!input) return null;
+  const lower = input.toLowerCase();
+  const weapons = lookupCtx?.rivenCatalog?.weapons ?? [];
+  const catalog = lookupCtx?.catalog ?? [];
+
+  const exactSlug = weapons.find(w => w.slug && w.slug.toLowerCase() === lower);
+  if (exactSlug?.slug) return { slug: exactSlug.slug, name: exactSlug.name };
+
+  const exactWeaponName = weapons.find(
+    w =>
+      w.slug &&
+      (w.name.toLowerCase() === lower ||
+        (typeof w.zh === 'string' && w.zh.trim().toLowerCase() === lower)),
+  );
+  if (exactWeaponName?.slug) return { slug: exactWeaponName.slug, name: exactWeaponName.name };
+
+  const catMatch =
+    catalog.find(
+      c =>
+        c.name.toLowerCase() === lower ||
+        (typeof c.zh === 'string' && c.zh.trim().toLowerCase() === lower),
+    ) ??
+    catalog.find(c => searchText(input, c.name, c.zh ?? ''));
+  if (catMatch) {
+    const byId = weapons.find(w => w.id && w.id === catMatch.id && w.slug);
+    if (byId?.slug) return { slug: byId.slug, name: byId.name };
+    const byName = weapons.find(
+      w => w.name.toLowerCase() === catMatch.name.toLowerCase() && w.slug,
+    );
+    if (byName?.slug) return { slug: byName.slug, name: byName.name };
+    const derivedFromCatalog = deriveAsciiWeaponSlug(catMatch.name);
+    if (derivedFromCatalog && /^[a-z0-9_]+$/.test(derivedFromCatalog)) {
+      return { slug: derivedFromCatalog, name: catMatch.name };
+    }
+  }
+
+  const fuzzyWeapon = weapons.find(
+    w => w.slug && searchText(input, w.name, w.zh ?? '', w.slug),
+  );
+  if (fuzzyWeapon?.slug) return { slug: fuzzyWeapon.slug, name: fuzzyWeapon.name };
+
+  if (CJK_CHAR_RE.test(input)) {
+    return null;
+  }
+  const slugCandidate = deriveAsciiWeaponSlug(lower);
+  if (slugCandidate && /^[a-z0-9_]+$/.test(slugCandidate)) {
+    return { slug: slugCandidate };
+  }
+  return null;
+}
+
 export async function executeExtendedMarketRead(
   kind: 'market_analytics' | 'riven_comps',
   args: Record<string, unknown>,
   capHooks: AppCapabilitiesHooks | undefined,
   en: boolean,
+  lookupCtx?: RivenWeaponLookupContext,
 ): Promise<{ ok: true; tool: 'extended_market_read'; data: { kind: 'market_analytics' | 'riven_comps'; weapon?: string; weaponSlug?: string; payload: unknown } } | { ok: false; tool: 'extended_market_read'; error: string }> {
   try {
     if (kind === 'market_analytics') {
@@ -747,7 +820,20 @@ export async function executeExtendedMarketRead(
         error: en ? 'Riven comps hook unavailable' : '紫卡同类估值接口不可用',
       };
     }
-    const weaponSlug = weaponRaw.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const resolvedWeapon =
+      resolveExtendedRivenWeaponSlug(weaponRaw, lookupCtx) ??
+      capHooks.resolveRivenWeaponSlug?.(weaponRaw) ??
+      null;
+    const weaponSlug = resolvedWeapon?.slug ?? '';
+    if (!weaponSlug || !/^[a-z0-9_]+$/.test(weaponSlug)) {
+      return {
+        ok: false,
+        tool: 'extended_market_read',
+        error: en
+          ? `Could not resolve a valid Riven weapon slug for "${weaponRaw}".`
+          : `无法将「${weaponRaw}」解析为有效的紫卡武器标识，请使用英文武器名/slug 或检查武器目录。`,
+      };
+    }
     const comps = await capHooks.readRivenComps({
       weaponSlug,
       weaponQuery: weaponRaw,
@@ -758,6 +844,24 @@ export async function executeExtendedMarketRead(
         ? args.negativeStats.filter((x): x is string => typeof x === 'string')
         : undefined,
     });
+    if (
+      comps &&
+      typeof comps === 'object' &&
+      !Array.isArray(comps) &&
+      (comps as Record<string, unknown>).ok === false
+    ) {
+      const errRec = comps as Record<string, unknown>;
+      return {
+        ok: false,
+        tool: 'extended_market_read',
+        error:
+          typeof errRec.error === 'string' && errRec.error.trim()
+            ? errRec.error.trim()
+            : en
+              ? `Failed to read Riven comps for "${weaponRaw}".`
+              : `查询「${weaponRaw}」紫卡同类估值失败。`,
+      };
+    }
     return {
       ok: true,
       tool: 'extended_market_read',
@@ -928,40 +1032,49 @@ export async function executeExtendedAppControl(
           error: en ? 'App preference update hook unavailable' : '应用偏好设置更新接口不可用',
         };
       }
-      const patchRaw =
+      const topLevelPatch: AppPreferencePatchInput = {
+        ...(typeof args.theme === 'string' ? { theme: args.theme } : {}),
+        ...(args.accent !== undefined ? { accent: args.accent as AppPreferencePatchInput['accent'] } : {}),
+        ...(args.language !== undefined
+          ? { language: args.language as AppPreferencePatchInput['language'] }
+          : {}),
+        ...(typeof args.reducedMotion === 'boolean'
+          ? { reducedMotion: args.reducedMotion }
+          : {}),
+        ...(typeof args.uiZoom === 'number' ? { uiZoom: args.uiZoom } : {}),
+        ...(typeof args.perfMonitor === 'boolean'
+          ? { perfMonitor: args.perfMonitor }
+          : {}),
+        ...(args.ordisVoice && typeof args.ordisVoice === 'object' && !Array.isArray(args.ordisVoice)
+          ? { ordisVoice: args.ordisVoice as Record<string, unknown> }
+          : {}),
+        ...(args.ordisReactions && typeof args.ordisReactions === 'object' && !Array.isArray(args.ordisReactions)
+          ? { ordisReactions: args.ordisReactions as Record<string, unknown> }
+          : {}),
+        ...(args.ordisIdleChatter && typeof args.ordisIdleChatter === 'object' && !Array.isArray(args.ordisIdleChatter)
+          ? { ordisIdleChatter: args.ordisIdleChatter as Record<string, unknown> }
+          : {}),
+        ...(args.ordisChoreography && typeof args.ordisChoreography === 'object' && !Array.isArray(args.ordisChoreography)
+          ? { ordisChoreography: args.ordisChoreography as Record<string, unknown> }
+          : {}),
+        ...(args.appPrefs && typeof args.appPrefs === 'object' && !Array.isArray(args.appPrefs)
+          ? { appPrefs: args.appPrefs as Record<string, unknown> }
+          : {}),
+      };
+      const nestedPatch: AppPreferencePatchInput =
         args.preferencePatch &&
         typeof args.preferencePatch === 'object' &&
         !Array.isArray(args.preferencePatch)
-          ? (args.preferencePatch as AppPreferencePatchInput)
-          : ({
-              ...(typeof args.theme === 'string' ? { theme: args.theme } : {}),
-              ...(args.accent !== undefined ? { accent: args.accent as AppPreferencePatchInput['accent'] } : {}),
-              ...(args.language !== undefined
-                ? { language: args.language as AppPreferencePatchInput['language'] }
-                : {}),
-              ...(typeof args.reducedMotion === 'boolean'
-                ? { reducedMotion: args.reducedMotion }
-                : {}),
-              ...(typeof args.uiZoom === 'number' ? { uiZoom: args.uiZoom } : {}),
-              ...(typeof args.perfMonitor === 'boolean'
-                ? { perfMonitor: args.perfMonitor }
-                : {}),
-              ...(args.ordisVoice && typeof args.ordisVoice === 'object'
-                ? { ordisVoice: args.ordisVoice as Record<string, unknown> }
-                : {}),
-              ...(args.ordisReactions && typeof args.ordisReactions === 'object'
-                ? { ordisReactions: args.ordisReactions as Record<string, unknown> }
-                : {}),
-              ...(args.ordisIdleChatter && typeof args.ordisIdleChatter === 'object'
-                ? { ordisIdleChatter: args.ordisIdleChatter as Record<string, unknown> }
-                : {}),
-              ...(args.ordisChoreography && typeof args.ordisChoreography === 'object'
-                ? { ordisChoreography: args.ordisChoreography as Record<string, unknown> }
-                : {}),
-              ...(args.appPrefs && typeof args.appPrefs === 'object'
-                ? { appPrefs: args.appPrefs as Record<string, unknown> }
-                : {}),
-            } as AppPreferencePatchInput);
+          ? (Object.fromEntries(
+              Object.entries(args.preferencePatch as Record<string, unknown>).filter(
+                ([, value]) => value !== undefined,
+              ),
+            ) as AppPreferencePatchInput)
+          : {};
+      const patchRaw: AppPreferencePatchInput = {
+        ...topLevelPatch,
+        ...nestedPatch,
+      };
       if (Object.keys(patchRaw).length === 0) {
         return {
           ok: false,
@@ -972,6 +1085,18 @@ export async function executeExtendedAppControl(
         };
       }
       const res = await capHooks.updateAppPreference(patchRaw);
+      if (res.ok === false) {
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error:
+            typeof res.error === 'string' && res.error.trim()
+              ? res.error.trim()
+              : en
+                ? 'Failed to update app preferences.'
+                : '更新应用偏好设置失败。',
+        };
+      }
       const updatedKeys = Array.isArray(res.updatedKeys)
         ? (res.updatedKeys as string[]).join(', ')
         : Object.keys(patchRaw).join(', ');

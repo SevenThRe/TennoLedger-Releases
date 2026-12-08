@@ -51,4 +51,6 @@ test('companion weapon rivens have a Chinese title and consistent inventory cate
   assert.equal(veiledSlug(companion),'companion_weapon_riven_mod_veiled');
  }
  assert.equal(rivenCategoryMatches({...r,category:'rifle'},'companion weapon'),false);
+ assert.equal(veiledTitle({...r,category:'rifle'},true),'Rifle Riven');
+ assert.equal(veiledTitle({...r,category:'companion weapon'},true),'Companion Weapon Riven');
 });

@@ -4406,3 +4406,66 @@ html[data-custom-theme='true'] .ordisQuickCardHost .cmdMarketInlineField.is-qty 
   background: color-mix(in srgb, var(--color-tab-lighter, #38bdf8) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #38bdf8) 28%, transparent);
 }
+
+html[data-theme-scheme='light'] .ordisPetRoot,
+html[data-theme-scheme='light'] .ordisQuickAsk,
+html[data-theme-scheme='light'] .ordisMenu {
+  --ordis-glass-bg: var(--color-bg-1, #f5f8fc);
+  --ordis-glass-elev: var(--color-bg-2, #e8eef6);
+  --ordis-glass-card: var(--color-bg-3, #dce5f0);
+  --ordis-glass-hover: var(--color-card-hover, #edf3fa);
+  --ordis-line: rgba(15, 23, 42, 0.16);
+  --ordis-line-subtle: rgba(15, 23, 42, 0.12);
+  --ordis-line-strong: rgba(15, 23, 42, 0.28);
+  --ordis-text: var(--color-text, #14202e);
+  --ordis-text-secondary: var(--color-navigation-hover, #1c2a38);
+  --ordis-text-muted: var(--color-navigation, #425466);
+  --ordis-accent-soft: var(--color-tab-active, #1a5db0);
+  --ordis-mint: #0f6448;
+  --ordis-gold: #8c5400;
+  --ordis-crimson: #a81c30;
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk {
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisChatIconBtn,
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskCloseBtn {
+  color: var(--ordis-text-secondary);
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid var(--ordis-line-subtle);
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisChatIconBtn:hover,
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskCloseBtn:hover {
+  background: var(--ordis-glass-hover);
+  color: var(--ordis-text);
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskSendBtn:disabled {
+  background: var(--color-bg-3, #dce5f0);
+  border-color: var(--ordis-line);
+  color: var(--ordis-text-muted);
+  opacity: 0.72;
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskMicBtn {
+  background: var(--color-bg-3, #dce5f0);
+  border-color: var(--ordis-line-strong);
+  color: var(--ordis-text-secondary);
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskMicBtn.is-listening {
+  color: #a81c30;
+}
+
+html[data-theme-scheme='light'] .ordisQuickAsk button.ordisQuickAskMicBtn.is-transcribing {
+  color: var(--color-tab-active, #1a5db0);
+}
+
+html[data-theme-scheme='light'] .ordisQuickAskVoiceError {
+  color: #a81c30;
+  background: rgba(180, 35, 54, 0.1);
+  border-color: rgba(180, 35, 54, 0.3);
+}

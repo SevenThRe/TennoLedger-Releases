@@ -172,6 +172,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   './SearchInput':{__esModule:true,default:()=>null},
   './ThemeSelect':createThemeSelectMock(settingsSelects),
   './escapeStack':{useEscapeHandler:()=>{}},
+  './useFocusTrap':{useFocusTrap:()=>{}},
   './appToast':{showErrorToast:()=>{},showSuccessToast:()=>{}},
   'motion/react':{
    AnimatePresence:({children}:{children:React.ReactNode})=>children,
@@ -232,9 +233,9 @@ test('Settings, WindowShell, Help, Navigation, and PlayerCard delegate Escape to
  const windowShellSource=readFileSync(new URL('../src/WindowShell.tsx',import.meta.url),'utf8');
  assert.match(windowShellSource,/useEscapeHandler\(confirmClose\s*&&\s*!closingBusy/);
  const settingsSource=readFileSync(new URL('../src/Settings.tsx',import.meta.url),'utf8');
- assert.match(settingsSource,/e\.key==='Tab'/);
+ assert.match(settingsSource,/useFocusTrap\(/);
  const helpSource=readFileSync(new URL('../src/Help.tsx',import.meta.url),'utf8');
- assert.match(helpSource,/e\.key==='Tab'/);
+ assert.match(helpSource,/useFocusTrap\(/);
 });
 
 test('Settings and ThemeSettings wire appToast feedback while preserving inline status and alert nodes',()=>{
@@ -273,6 +274,7 @@ test('Legacy MyFrame and AlecaFrame 3.0.4 reference user-facing copy are cleaned
 
  const i18nMod=loadTsx('../src/i18n.ts',{
   '@tauri-apps/api/core':{invoke:async()=>'',isTauri:()=>false},
+  '@tauri-apps/api/event':{emit:async()=>{},listen:async()=>()=>{}},
   './api.ts':apiMod,
   './backendErrorModel.ts':{localizeBackendError:(v:unknown)=>String(v)},
   './tauriCoreLocalized.ts':{registerTauriCoreLangResolver:()=>{}},
@@ -305,6 +307,7 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
     escapeCallback=cb;
    },
   },
+  './useFocusTrap':{useFocusTrap:()=>{}},
   'motion/react':{
    m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
   },
@@ -351,6 +354,11 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
   './LocalGuide':{__esModule:true,default:()=>null},
   './ChangelogModal':{__esModule:true,default:()=>null},
   './escapeStack':{useEscapeHandler:()=>{}},
+  './useFocusTrap':{useFocusTrap:()=>{}},
+  './settingsModel':{languageKey:'myframe.language'},
+  './useTheme':{useTheme:()=>({theme:null,apply:()=>{},reset:()=>{}})},
+  './useMotionPreferences':{useMotionPreferences:()=>({preferences:{mode:'follow-theme',custom:{profile:'orokin',speed:1,hoverLift:true,rollingNumbers:true,pageTransitions:true,ambientEffects:true,chartAnimations:true},respectSystemReducedMotion:true},setPreferences:()=>{},setMode:()=>{},setCustomMotion:()=>{}})},
+  './i18n':{currentLanguagePreference:()=>'auto'},
   'motion/react':{
    AnimatePresence:({children}:{children:React.ReactNode})=>children,
    m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,layoutId:_l,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),

@@ -3,7 +3,7 @@
 //! preserving the OS proxy configuration.
 
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const ALLOWED_WIKI_HOSTS: &[&str] = &[
@@ -16,7 +16,8 @@ const MAX_WIKI_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_SUMMARY_CHARS: usize = 1800;
 const MAX_SECTIONS: usize = 10;
 
-static WIKI_HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+static WIKI_HTTP_CLIENT: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> =
+    OnceLock::new();
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -28,38 +29,33 @@ pub struct WikiArticleSummary {
     pub source_host: String,
 }
 
-fn wiki_client() -> Result<&'static reqwest::blocking::Client, String> {
-    if let Some(c) = WIKI_HTTP_CLIENT.get() {
-        return Ok(c);
-    }
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 4 {
-            return attempt.stop();
-        }
-        let next = attempt.url();
-        let host = next.host_str().unwrap_or("").to_ascii_lowercase();
-        if next.scheme() == "https"
-            && next.port().is_none()
-            && next.username().is_empty()
-            && next.password().is_none()
-            && ALLOWED_WIKI_HOSTS.contains(&host.as_str())
-        {
-            attempt.follow()
-        } else {
-            attempt.stop()
-        }
-    });
-    let built = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(6))
-        .redirect(redirect_policy)
-        .user_agent("TennoLedgerDesktop/0.1 (Warframe Wiki Reader)")
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("WIKI_FETCH_FAILED", e))?;
-    let _ = WIKI_HTTP_CLIENT.set(built);
-    WIKI_HTTP_CLIENT
-        .get()
-        .ok_or_else(|| crate::i18n_error::code("WIKI_FETCH_FAILED"))
+fn wiki_client() -> Result<reqwest::blocking::Client, String> {
+    let cache = WIKI_HTTP_CLIENT.get_or_init(|| Mutex::new(None));
+    crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 4 {
+                return attempt.stop();
+            }
+            let next = attempt.url();
+            let host = next.host_str().unwrap_or("").to_ascii_lowercase();
+            if next.scheme() == "https"
+                && next.port().is_none()
+                && next.username().is_empty()
+                && next.password().is_none()
+                && ALLOWED_WIKI_HOSTS.contains(&host.as_str())
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        builder
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(6))
+            .redirect(redirect_policy)
+            .user_agent("TennoLedgerDesktop/0.1 (Warframe Wiki Reader)")
+    })
+    .map_err(|e| crate::i18n_error::with_detail("WIKI_FETCH_FAILED", e))
 }
 
 fn percent_decode_utf8(raw: &str) -> String {

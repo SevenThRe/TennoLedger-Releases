@@ -1,10 +1,11 @@
 import type {Riven} from './rivenModel.ts';
 export type VeiledMarketItem={id:string;slug:string;maxRank?:number};
 export type VeiledOrder={id:string;type:string;visible?:boolean;quantity:number;platinum:number;perTrade?:number;rank?:number;user?:{ingameName?:string;status?:string}};
-const titles:Record<string,string>={rifle:'步枪',shotgun:'霰弹枪',pistol:'手枪',melee:'近战',kitgun:'组合枪',zaw:'组合近战',arch:'Archwing','companion weapon':'同伴武器'};
+const titlesZh:Record<string,string>={rifle:'步枪',shotgun:'霰弹枪',pistol:'手枪',melee:'近战',kitgun:'组合枪',zaw:'组合近战',arch:'Archwing','companion weapon':'同伴武器'};
+const titlesEn:Record<string,string>={rifle:'Rifle',shotgun:'Shotgun',pistol:'Pistol',melee:'Melee',kitgun:'Kitgun',zaw:'Zaw',arch:'Archgun','companion weapon':'Companion Weapon'};
 const categoryKey=(value:string|null|undefined)=>(value??'').toLowerCase().replace(/_/g,' ');
 export function rivenCategoryMatches(r:Riven,category:string){return category==='all'||categoryKey(r.category)===categoryKey(category);}
-export function veiledTitle(r:Riven){const title=titles[categoryKey(r.category)];return title?title+'紫卡':r.name.replace(' Mod','');}
+export function veiledTitle(r:Riven,en=false){const key=categoryKey(r.category);if(en){const title=titlesEn[key];return title?title+' Riven':r.name.replace(' Mod','');}const title=titlesZh[key];return title?title+'紫卡':r.name.replace(' Mod','');}
 export function veiledWhisper(r:Riven,order:VeiledOrder){
  const player=order.user?.ingameName,amount=order.perTrade??1;
  if(!player||/[\r\n]/.test(player)||!['buy','sell'].includes(order.type)||!Number.isFinite(order.platinum)||order.platinum<=0||!Number.isInteger(amount)||amount<1||amount>order.quantity)throw Error('报价缺少有效交易信息');

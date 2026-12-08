@@ -49,6 +49,7 @@ export default function TradeReputation({
  const [message,setMessage]=useState('');
  const [finished,setFinished]=useState(false);
  const [autoView,setAutoView]=useState<AutoTradeView>({phase:'idle',seconds:autoDelaySeconds});
+ const [autoOutcome,setAutoOutcome]=useState<'idle'|'submitted'|'failed'|'cancelled'>('idle');
  const [autoCancelled,setAutoCancelled]=useState(false);
 
  const lock=useRef(false),generation=useRef(0),alive=useRef(true);
@@ -57,10 +58,17 @@ export default function TradeReputation({
  const autoStartedForRef=useRef<string>('');
  const finishedRef=useRef(false);
  finishedRef.current=finished;
+ const disabledRef=useRef(disabled);
+ disabledRef.current=disabled;
+ const canWriteRef=useRef(canWrite);
+ canWriteRef.current=canWrite;
+ const onBusyRef=useRef(onBusy);
+ onBusyRef.current=onBusy;
 
  const cancelAutoReview=()=>{
   autoCancelledRef.current=true;
   setAutoCancelled(true);
+  setAutoOutcome(prev=>prev==='submitted'?'submitted':'cancelled');
   autoTimer.current?.cancel();
  };
 
@@ -78,6 +86,7 @@ export default function TradeReputation({
   setMessage('');
   setFinished(false);
   setAutoCancelled(false);
+  setAutoOutcome('idle');
   setAutoView({phase:'idle',seconds:autoDelaySeconds});
  },[eventId,scope,partner,context.accountId,context.platform]);
 
@@ -88,15 +97,15 @@ export default function TradeReputation({
    generation.current++;
    autoTimer.current?.cancel();
    autoTimer.current=null;
-   onBusy(false);
+   onBusyRef.current(false);
   };
  },[]);
 
- async function submit(automatic=false){
-  if(lock.current||!canWrite||disabled||!native||finishedRef.current)return;
-  if(!automatic&&!checked)return;
-  if(automatic&&autoCancelledRef.current)return;
-  lock.current=true;setBusy(true);onBusy(true);setMessage('');const run=generation.current;
+ async function submit(automatic=false):Promise<boolean>{
+  if(lock.current||!canWriteRef.current||disabledRef.current||!native||finishedRef.current)return false;
+  if(!automatic&&!checked)return false;
+  if(automatic&&autoCancelledRef.current)return false;
+  lock.current=true;setBusy(true);onBusyRef.current(true);setMessage('');const run=generation.current;
   try{
    const reviewText=automatic?DEFAULT_AUTO_REVIEW_TEXT:text;
    const request=reputationRequest(partner,reviewText);
@@ -105,13 +114,15 @@ export default function TradeReputation({
    if(!receipt.acquired){
     if(alive.current&&run===generation.current){
      setFinished(true);
+     if(automatic&&receipt.status==='accepted')setAutoOutcome('submitted');
      setMessage(receipt.status==='accepted'?L("此成交的好评已提交","A positive review was already submitted for this trade"):L("已有提交意图或结果待核对，未重复发送","An existing submission or uncertain result was found; it was not resent"));
     }
-    return;
+    return receipt.status==='accepted';
    }
    if(!alive.current||run!==generation.current||(automatic&&autoCancelledRef.current)){
     try{await invoke('trade_completion_result',{...fields,outcome:'uncertain',error:L("已取消或会话变化，未发送评价请求","Cancelled or session changed; no review was sent")});}catch{}
-    return;
+    if(automatic&&alive.current&&run===generation.current)setAutoOutcome('cancelled');
+    return false;
    }
    try{
     await invoke('market_request_scoped',{action:'review',key:request.key,platform:context.platform,body:request.body,expectedAccount:context.accountId,expectedPlatform:context.platform});
@@ -125,13 +136,19 @@ export default function TradeReputation({
    await invoke('trade_completion_result',{...fields,outcome:'accepted',error:null});
    if(alive.current&&run===generation.current){
     setFinished(true);
+    if(automatic)setAutoOutcome('submitted');
     setMessage(automatic?L(`已自动给 ${partner} 提交 WM 好评`,`Automatically submitted positive review for ${partner}`):L("市场已确认收到好评","The market confirmed the positive review"));
    }
+   return true;
   }catch(e){
-   if(alive.current&&run===generation.current)setMessage(String(e)+L("；未自动重试，请在 WM 核对","; no automatic retry was made. Check the market response"));
+   if(alive.current&&run===generation.current){
+    if(automatic)setAutoOutcome('failed');
+    setMessage(String(e)+L("；未自动重试，请在 WM 核对","; no automatic retry was made. Check the market response"));
+   }
+   return false;
   }finally{
    lock.current=false;
-   if(alive.current){setBusy(false);onBusy(false);}
+   if(alive.current){setBusy(false);onBusyRef.current(false);}
   }
  }
 
@@ -152,7 +169,7 @@ export default function TradeReputation({
      setMessage(status==='accepted'?L("此成交已有好评成功回执","A positive review was already recorded for this trade"):L("此评价已有执行意图或结果待核对，未重复发送","This review has an existing submission or uncertain result; it was not resent"));
      return;
     }
-    if(!autoReviewEnabled||!canWrite||disabled||autoCancelledRef.current||finishedRef.current)return;
+    if(!autoReviewEnabled||!canWriteRef.current||disabledRef.current||autoCancelledRef.current||finishedRef.current)return;
     const armKey=`${eventId}:${scope}:${partner}:${context.accountId}:${context.platform}`;
     if(autoStartedForRef.current===armKey)return;
     autoStartedForRef.current=armKey;
@@ -160,7 +177,7 @@ export default function TradeReputation({
     const eligibleNow=()=>{
      let prefEnabled=false;
      try{prefEnabled=parseMarketPreferences(localStorage.getItem(marketPreferenceKey)).autoPositiveReviewOnPurchase;}catch{}
-     return prefEnabled&&!autoCancelledRef.current&&!finishedRef.current&&alive.current&&document.visibilityState==='visible'&&canWrite&&!disabled;
+     return prefEnabled&&!autoCancelledRef.current&&!finishedRef.current&&alive.current&&document.visibilityState==='visible'&&canWriteRef.current&&!disabledRef.current;
     };
 
     const timer=new TradeAutoCountdown({
@@ -173,8 +190,15 @@ export default function TradeReputation({
      eligible:eligibleNow,
      update:view=>{if(alive.current)setAutoView(view);},
      execute:async current=>{
-      if(!current()||!eligibleNow())return;
-      await submitRef.current(true);
+      if(!current()||!eligibleNow()){
+       if(alive.current)setAutoOutcome('cancelled');
+       throw Error('Automatic positive review cancelled');
+      }
+      const submitted=await submitRef.current(true);
+      if(!submitted){
+       if(alive.current)setAutoOutcome(prev=>prev==='failed'?'failed':'cancelled');
+       throw Error('Automatic positive review not submitted');
+      }
      },
     });
     autoTimer.current=timer;
@@ -185,14 +209,14 @@ export default function TradeReputation({
  },[open,autoReviewEnabled,autoDelaySeconds,canWrite,disabled,eventId,scope,partner,context.accountId,context.platform]);
 
  useEffect(()=>{
-  if(!autoReviewEnabled){
+  if(!autoReviewEnabled||!canWrite||disabled){
    autoTimer.current?.cancel();
   }
- },[autoReviewEnabled]);
+ },[autoReviewEnabled,canWrite,disabled]);
 
  return (
   <div className="tradeReputation">
-   {autoReviewEnabled&&!finished&&autoView.phase!=='idle'&&(
+   {autoReviewEnabled&&!finished&&autoView.phase!=='idle'&&autoOutcome!=='failed'&&(
     <div
      className={'tradeAutoCountdown tradeReviewAutoCountdown'+(autoCancelled||autoView.phase==='cancelled'?' is-cancelled':'')}
      role="status"
@@ -202,7 +226,7 @@ export default function TradeReputation({
        ?L(`${autoView.seconds} 秒后自动给 ${partner} 提交 WM 好评`,`${autoView.seconds}s until automatic positive review for ${partner}`)
        :autoView.phase==='executing'
         ?L(`正在给 ${partner} 提交 WM 好评…`,`Submitting positive review for ${partner}…`)
-        :autoView.phase==='done'
+        :autoView.phase==='done'&&autoOutcome==='submitted'
          ?L(`已自动给 ${partner} 提交 WM 好评`,`Positive review submitted for ${partner}`)
          :L('已取消自动好评','Automatic positive review cancelled')}
      </strong>

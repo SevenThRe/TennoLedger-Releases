@@ -14,3 +14,17 @@
 .sharedCycleChecks input{accent-color:#78c9ad;margin:0}
 .sharedCycle>span.corpus{color:#8ec5ff}.sharedCycle>span.grineer{color:#e69b7a}
 .sharedCycle>img.sharedCycleZarimanIcon{padding:5px;box-sizing:border-box;border-radius:50%;background:radial-gradient(circle at 35% 28%,rgba(152,184,255,.32),rgba(18,28,48,.95));border:1px solid rgba(152,184,255,.36);filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+html[data-theme-scheme=light] .sharedWorldCycles>h3,html[data-theme-scheme=light] .sharedCycle>span,html[data-theme-scheme=light] .sharedDuviri span,html[data-theme-scheme=light] .sharedCyclePopupHint{color:var(--color-navigation-hover)}
+html[data-theme-scheme=light] .sharedCycle,html[data-theme-scheme=light] .sharedDuviri,html[data-theme-scheme=light] .sharedCycleOptions,html[data-theme-scheme=light] .sharedCycleChecks label{background:var(--color-card);border-color:var(--ui-line);color:var(--color-text)}
+html[data-theme-scheme=light] .sharedCycle>span.day,html[data-theme-scheme=light] .sharedCycle>span.warm,html[data-theme-scheme=light] .sharedCycle>span.fass,html[data-theme-scheme=light] .sharedCycle time.soon,html[data-theme-scheme=light] .sharedDuviri time.soon{color:#8c5400}
+html[data-theme-scheme=light] .sharedCycle>span.corpus{color:#1b5299}
+html[data-theme-scheme=light] .sharedCycle>span.grineer{color:#9e3d1a}
+html[data-theme-scheme=light] .sharedCycleBell{color:var(--color-navigation-hover);background:transparent}
+html[data-theme-scheme=light] .sharedCycleBell:hover:not(:disabled),html[data-theme-scheme=light] .sharedCycleBell.selected{background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line-strong)}
+html[data-theme-scheme=light] .sharedCycleBell.enabled{background:rgba(17,102,73,.12);border-color:rgba(17,102,73,.42);color:#0f5c41}
+html[data-theme-scheme=light] .sharedCycleBell.enabled:hover:not(:disabled){background:rgba(17,102,73,.2);border-color:rgba(17,102,73,.6);color:#0a4731}
+html[data-theme-scheme=light] .sharedCyclePopupHeader strong{color:var(--color-text)}
+html[data-theme-scheme=light] .sharedCycleClose{color:var(--color-navigation-hover)}
+html[data-theme-scheme=light] .sharedCycleClose:hover{background:var(--color-card-hover);color:var(--color-text)}
+html[data-theme-scheme=light] .sharedCycleChecks label:hover{border-color:var(--ui-line-strong);color:var(--color-text)}
+html[data-theme-scheme=light] .sharedCycleChecks label.checked{border-color:rgba(17,102,73,.48);background:rgba(17,102,73,.12);color:#0f5c41}

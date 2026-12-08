@@ -47,7 +47,7 @@ export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ow
  if(effective.length===2)return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:Math.round((effective[0].price+effective[1].price)/2);
  return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price;
 }
-export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;priceReasons?:ReadonlyMap<string,string>;priceDetails?:ReadonlyMap<string,string>;protectedPrices?:ReadonlyMap<string,number|null>;owned?:ReadonlyMap<string,number|null>;scope?:BulkScope}):BulkPlan{
+export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;priceReasons?:ReadonlyMap<string,string>;priceDetails?:ReadonlyMap<string,string>;protectedPrices?:ReadonlyMap<string,number|null>;owned?:ReadonlyMap<string,number|null>;ownedDetails?:ReadonlyMap<string,string>;scope?:BulkScope}):BulkPlan{
  if(!context.accountId||!['pc','ps4','xbox','switch','mobile'].includes(context.platform))throw Error('请重新登录并读取当前市场账号');
  const ids=new Set<string>();
  const chosen=selected.filter(o=>{if(!o.id||ids.has(o.id))return false;ids.add(o.id);return true;});
@@ -61,6 +61,7 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
   if(action==='show'||action==='hide'){const visible=action==='show';if((order.visible!==false)===visible)item.reason='无需变更';else {item.action='update';item.body={visible};}return item;}
   if(action==='fix'){
    if(order.type!=='sell'){item.reason='收购订单无需库存修正';return item;}
+   if(options.ownedDetails?.has(order.id))item.detail=options.ownedDetails.get(order.id);
    const owned=options.owned?.get(order.id),key=bulkVariant(order),used=reserved.get(key)??0;
    if(owned==null||!Number.isSafeInteger(owned)||owned<0){item.reason='库存或物品规格待核实';return item;}
    item.inventoryOwned=owned;

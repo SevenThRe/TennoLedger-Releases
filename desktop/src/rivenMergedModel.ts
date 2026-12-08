@@ -36,6 +36,7 @@ export const alecaRivenTags:Record<string,string>={
  radiation:'WeaponRadiationDamageMod',
  range:'WeaponMeleeRangeIncMod',
  recoil:'WeaponRecoilReductionMod',
+ weapon_recoil:'WeaponRecoilReductionMod',
  reload_speed:'WeaponReloadSpeedMod',
  slam_attack_damage:'WeaponMeleeSlamAttackDamageMod',
  slash_damage:'WeaponSlashDamageMod',
@@ -63,7 +64,7 @@ export function alecaRivenTag(slug:string,melee:boolean){
 }
 export function mergedRivenRequest(wanted:Wanted,melee:boolean,platform:string){
  if(platform!=='pc')throw Error('原版合并接口没有平台参数，仅按PC来源展示；当前平台可使用直连来源');
- if(!/^[a-z0-9_]{1,100}$/.test(wanted.weaponSlug))throw Error('武器市场标识待核实');
+ if(!/^[a-z0-9_()]{1,100}$/.test(wanted.weaponSlug))throw Error('武器市场标识待核实');
  if(wanted.maxMastery!==null)throw Error('合并来源不提供MR字段，无法证实当前最高MR筛选；可使用直连来源');
  const attrs:{name:string;positive:boolean;required:boolean}[]=[],seen=new Set<string>();
  for(const [slugs,positive,required]of [[wanted.required,true,true],[wanted.optional,true,false],[wanted.negative?[wanted.negative]:[],false,!wanted.negativeOptional]] as const){for(const slug of slugs){const name=alecaRivenTag(slug,melee);if(!name)throw Error('原版词条标识待核实：'+slug);if(seen.has(name))throw Error('词条条件重复或正负冲突');seen.add(name);attrs.push({name,positive,required});}}

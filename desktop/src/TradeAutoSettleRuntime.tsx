@@ -89,6 +89,7 @@ export function TradeAutoSettleRuntime(){
  const setsRef=useRef<InventorySet[]|null>(null);
  const marketCacheRef=useRef<{platform:string;items:FinishMarketItem[];at:number}|null>(null);
  const handledRef=useRef<Set<string>>(new Set());
+ const inFlightLookupRef=useRef<Set<string>>(new Set());
  const cancelledRef=useRef<Set<string>>(new Set());
  const timersRef=useRef<Map<string,TradeAutoCountdown>>(new Map());
  const runnersRef=useRef<Map<string,MarketBulkRunner>>(new Map());
@@ -157,7 +158,7 @@ export function TradeAutoSettleRuntime(){
    return {sets:setsRef.current,market:marketItems};
   };
 
-  const isEligibleNow=(event:GameTradeFinished):boolean=>{
+  const isContextEligible=(event:GameTradeFinished):boolean=>{
    if(!aliveRef.current)return false;
    if(cancelledRef.current.has(event.id))return false;
    let enabled=false;
@@ -179,8 +180,20 @@ export function TradeAutoSettleRuntime(){
    if(cur.accounts.scope!==activeScope||cur.session.sessionGeneration!==activeSessionGeneration||!sameBulkContext(cur.ctx,activeCtx))return false;
    const age=Date.now()-Date.parse(event.capturedAt);
    if(!Number.isFinite(age)||age>15*60000||age<-60000)return false;
+   return true;
+  };
+
+  const canStartAutoSettle=(event:GameTradeFinished):boolean=>{
+   if(!isContextEligible(event))return false;
    const receipts=readReceipts(activeStorageKey);
    if(receipts[event.id]&&receipts[event.id].status!=='partial')return false;
+   return true;
+  };
+
+  const canContinueAutoSettle=(event:GameTradeFinished):boolean=>{
+   if(!isContextEligible(event))return false;
+   const receipts=readReceipts(activeStorageKey);
+   if(receipts[event.id]&&receipts[event.id].status!=='partial'&&receipts[event.id].status!=='inflight')return false;
    return true;
   };
 
@@ -188,31 +201,32 @@ export function TradeAutoSettleRuntime(){
    const event=parseGameTradeFinished(raw,activeScope);
    if(!event||!event.complete||event.kind==='exchange')return;
    const attemptKey=`${activeStorageKey}:${activeSessionGeneration}:${event.id}`;
-   if(handledRef.current.has(attemptKey)||timersRef.current.has(event.id))return;
-   if(!isEligibleNow(event))return;
-   handledRef.current.add(attemptKey);
+   if(handledRef.current.has(attemptKey)||inFlightLookupRef.current.has(attemptKey)||timersRef.current.has(event.id))return;
+   if(!canStartAutoSettle(event))return;
+   inFlightLookupRef.current.add(attemptKey);
 
    try{
     const [{sets,market},mineRes]=await Promise.all([
      loadStaticData(),
      request('mine'),
     ]);
-    if(!isEligibleNow(event))return;
+    if(!canStartAutoSettle(event))return;
     const liveOrders=decodeOrders(mineRes.data);
     const candidate=gameTradeCandidate(event);
     const found=matchTradeFinish(candidate,liveOrders,market,sets,Date.now(),activeScope);
-    if(found.status!=='matched')return;
-    if(!autoTradeExact(candidate,found))return;
+    if(found.status!=='matched'){handledRef.current.add(attemptKey);return;}
+    if(!autoTradeExact(candidate,found)){handledRef.current.add(attemptKey);return;}
     const excluded=new Set(found.matches.map(m=>m.order.id));
     const alternative=matchTradeFinish(candidate,liveOrders.filter(o=>!excluded.has(o.id)),market,sets,Date.now(),activeScope);
-    if(alternative.status==='matched'||alternative.status==='ambiguous')return;
+    if(alternative.status==='matched'||alternative.status==='ambiguous'){handledRef.current.add(attemptKey);return;}
 
     const plan=buildTradeFinishPlan(candidate,found,activeCtx,crypto.randomUUID());
-    if(!plan.completeEvent)return;
+    if(!plan.completeEvent){handledRef.current.add(attemptKey);return;}
 
     let delayMs=3000;
     try{delayMs=parseMarketPreferences(localStorage.getItem(marketPreferenceKey)).autoTradeDelaySeconds*1000;}catch{}
 
+    let executingOwnReceipt=false;
     const timer=new TradeAutoCountdown({
      delayMs,
      clock:{
@@ -220,25 +234,24 @@ export function TradeAutoSettleRuntime(){
       set:(cb,ms)=>setTimeout(cb,ms),
       clear:id=>clearTimeout(id as ReturnType<typeof setTimeout>),
      },
-     eligible:()=>isEligibleNow(event),
+     eligible:()=>executingOwnReceipt?canContinueAutoSettle(event):canStartAutoSettle(event),
      update:()=>{},
      execute:async current=>{
       timersRef.current.delete(event.id);
-      if(!current()||!isEligibleNow(event))return;
+      if(!current()||!canStartAutoSettle(event))return;
 
-      // If the trade-finished overlay is actively visible for this exact event, yield to the overlay so its visible countdown & cancel controls stay authoritative.
       try{
        const overlay=await invoke<unknown>('overlay_content');
        if(autoOverlayMatches(overlay,event.id,activeScope))return;
       }catch{}
 
-      if(!current()||!isEligibleNow(event))return;
+      if(!current()||!canStartAutoSettle(event))return;
       const [liveSession,profiles,latestRes]=await Promise.all([
        invoke<MarketSession>('market_session'),
        invoke('account_profiles'),
        request('mine'),
       ]);
-      if(!current()||!isEligibleNow(event))return;
+      if(!current()||!canStartAutoSettle(event))return;
 
       const activeProfile=parseAccountProfiles(profiles).find(p=>p.active&&!p.unassigned);
       const validIdentity=autoTradeIdentity({
@@ -273,14 +286,15 @@ export function TradeAutoSettleRuntime(){
       const runner=new MarketBulkRunner();
       runnersRef.current.set(event.id,runner);
       try{
+       executingOwnReceipt=true;
        persist({status:'inflight',at:new Date().toISOString()});
        const result=await runner.run(plan,{
-        context:()=>current()&&isEligibleNow(event)?activeCtx:{accountId:'',platform:''},
+        context:()=>current()&&canContinueAutoSettle(event)?activeCtx:{accountId:'',platform:''},
         wait:()=>new Promise(r=>setTimeout(r,300)),
         read:async()=>decodeOrders((await request('mine')).data),
-        validate:async()=>current()&&isEligibleNow(event)?null:'Automatic completion stopped',
+        validate:async()=>current()&&canContinueAutoSettle(event)?null:'Automatic completion stopped',
         reserve:async item=>{
-         if(!current()||!isEligibleNow(event))return 'Automatic completion stopped';
+         if(!current()||!canContinueAutoSettle(event))return 'Automatic completion stopped';
          const receipt=await invoke<{acquired:boolean;status:string}>('trade_completion_intent',{
           eventId:event.id,
           orderId:item.order.id,
@@ -300,7 +314,7 @@ export function TradeAutoSettleRuntime(){
           platform:activeCtx.platform,
           expectedScope:activeScope,
          };
-         if(!current()||!isEligibleNow(event))throw Error('Automatic completion stopped');
+         if(!current()||!canContinueAutoSettle(event))throw Error('Automatic completion stopped');
          let response;
          try{
           response=await request('close',item.order.id,item.body);
@@ -330,7 +344,11 @@ export function TradeAutoSettleRuntime(){
         if(succeeded.length>0){
          await notifyMarketOrdersChanged({kind:'mutated',source:'background-auto-trade'});
          const curEn=stateRef.current.en;
-         const summary=plan.items.map(i=>`${i.label} ×${i.body.quantity}`).join(', ');
+         const succeededIds=new Set(succeeded.map(r=>r.id));
+         const summary=plan.items
+          .filter(i=>succeededIds.has(i.order.id))
+          .map(i=>`${i.label} ×${i.body.quantity}`)
+          .join(', ');
          showSuccessToast(
           curEn
            ?`Auto-settled WFM order: ${summary}`
@@ -342,13 +360,18 @@ export function TradeAutoSettleRuntime(){
         }
        }
       }finally{
+       executingOwnReceipt=false;
        runnersRef.current.delete(event.id);
       }
      },
     });
+    handledRef.current.add(attemptKey);
     timersRef.current.set(event.id,timer);
     timer.start();
-   }catch{}
+   }catch{
+   }finally{
+    inFlightLookupRef.current.delete(attemptKey);
+   }
   };
 
   const offTrade=listen('game-trade-finished',e=>{void handleTrade(e.payload);});

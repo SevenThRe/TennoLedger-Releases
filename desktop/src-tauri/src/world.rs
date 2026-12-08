@@ -1164,11 +1164,11 @@ fn iso(timestamp: i64) -> String {
 }
 fn mission(code: &str) -> String {
     match code {
-        "MT_EXTERMINATION" => "Extermination",
+        "MT_EXTERMINATION" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
         "MT_SURVIVAL" => "Survival",
         "MT_DEFENSE" => "Defense",
         "MT_MOBILE_DEFENSE" => "Mobile Defense",
-        "MT_CAPTURE" => "Capture",
+        "MT_CAPTURE" | "MT_ENDLESS_CAPTURE" => "Capture",
         "MT_RESCUE" => "Rescue",
         "MT_SABOTAGE" => "Sabotage",
         "MT_EXCAVATE" => "Excavation",

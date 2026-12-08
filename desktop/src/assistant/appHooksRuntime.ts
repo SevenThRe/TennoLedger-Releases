@@ -63,6 +63,7 @@ import {
   ORDIS_UI_SPOTLIGHT_TAURI_EVENT,
   SAFE_DIRECT_APP_PREF_KEYS,
   formatVerifiedProposalRecordPreview,
+  resolveExtendedRivenWeaponSlug,
   resolveOrdisSpotlightSelector,
   resolveProposalTargetId,
   type AppActionProposalOperation,
@@ -70,6 +71,7 @@ import {
   type AppExportKind,
   type AppPreferencePatchInput,
   type ProposalTargetPreview,
+  type RivenWeaponLookupContext,
   type WikiArticleSummaryResult,
 } from './appCapabilitiesModel.ts';
 import { fetchAssistantMarketSession } from '../assistantMarketRuntime.ts';
@@ -257,6 +259,8 @@ export function createAppCapabilitiesHooks(options: {
   invokeImpl?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   emitImpl?: (event: string, payload?: unknown) => Promise<void>;
   getRivenMonitorEngine?: () => RivenMonitorEngine | Promise<RivenMonitorEngine>;
+  rivenLookupCtx?: RivenWeaponLookupContext;
+  getRivenLookupCtx?: () => RivenWeaponLookupContext | undefined;
 }): AppCapabilitiesHooks {
   const scope = options.accountScope ?? '';
   const isNative = options.forceNative ?? native;
@@ -264,6 +268,8 @@ export function createAppCapabilitiesHooks(options: {
     options.invokeImpl ??
     (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
   const emitFn = options.emitImpl ?? ((event: string, payload?: unknown) => emit(event, payload));
+  const getLookupCtx = (): RivenWeaponLookupContext | undefined =>
+    options.getRivenLookupCtx?.() ?? options.rivenLookupCtx;
   const resolveRivenMonitorEngine = async (): Promise<RivenMonitorEngine> => {
     if (options.getRivenMonitorEngine) {
       return await options.getRivenMonitorEngine();
@@ -423,22 +429,30 @@ export function createAppCapabilitiesHooks(options: {
     },
 
     async updateAppPreference(patch: AppPreferencePatchInput) {
-      const updatedKeys: string[] = [];
-      const applied: Record<string, unknown> = {};
+      const SAFE_DIRECT_ORDIS_VOICE_KEYS = new Set<string>([
+        'ttsEnabled',
+        'ttsAutoReadReplies',
+        'ttsRate',
+        'ttsPitch',
+        'ttsVolume',
+        'ttsCephalonFilter',
+        'duckGameAudio',
+        'muteOnVoiceChat',
+        'fastReflexEnabled',
+        'bargeInEnabled',
+        'ttsVoiceName',
+      ]);
 
+      // Phase 1: Validate all patch fields atomically before mutating any persisted store.
+      let plannedTheme:
+        | { kind: 'reset' }
+        | { kind: 'preset'; canonical: ReturnType<typeof parseTheme> }
+        | null = null;
       if (typeof patch.theme === 'string' && patch.theme.trim()) {
         const raw = patch.theme.trim();
         const lower = raw.toLowerCase();
         if (lower === 'default' || lower === 'reset' || lower === 'none') {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem(themeKey);
-          }
-          dispatchBrowserEvent(themeKey);
-          if (isNative) {
-            void emit('theme-updated', null).catch(() => {});
-          }
-          updatedKeys.push('theme');
-          applied.theme = 'default';
+          plannedTheme = { kind: 'reset' };
         } else {
           const savedLibrary =
             typeof localStorage !== 'undefined'
@@ -461,16 +475,7 @@ export function createAppCapabilitiesHooks(options: {
               `Unknown theme "${raw}". Available presets: ${themePresets.map(t => `${t.id} (${t.name})`).join(', ')}`,
             );
           }
-          const canonical = parseTheme(matched);
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(themeKey, JSON.stringify(canonical));
-          }
-          dispatchBrowserEvent(themeKey);
-          if (isNative) {
-            void emit('theme-updated', canonical).catch(() => {});
-          }
-          updatedKeys.push('theme');
-          applied.theme = canonical.id;
+          plannedTheme = { kind: 'preset', canonical: parseTheme(matched) };
         }
       }
 
@@ -479,6 +484,88 @@ export function createAppCapabilitiesHooks(options: {
           throw new Error(
             `Invalid accent "${String(patch.accent)}". Expected one of: violet, mint, blue.`,
           );
+        }
+      }
+
+      let plannedLang: 'zh-CN' | 'en' | 'follow-warframe' | null = null;
+      if (typeof patch.language === 'string' && patch.language.trim()) {
+        const rawLang = patch.language.trim();
+        if (
+          rawLang !== 'zh' &&
+          rawLang !== 'zh-CN' &&
+          rawLang !== 'en' &&
+          rawLang !== 'follow-warframe'
+        ) {
+          throw new Error(
+            `Invalid language "${rawLang}". Expected "zh", "zh-CN", "en", or "follow-warframe".`,
+          );
+        }
+        plannedLang =
+          rawLang === 'zh' || rawLang === 'zh-CN'
+            ? 'zh-CN'
+            : rawLang === 'en'
+              ? 'en'
+              : 'follow-warframe';
+      }
+
+      let plannedVoicePatch: {
+        filtered: Record<string, unknown>;
+        blockedKeys: string[];
+      } | null = null;
+      if (isPlainRecord(patch.ordisVoice) && Object.keys(patch.ordisVoice).length > 0) {
+        const filteredVoicePatch: Record<string, unknown> = {};
+        const blockedVoiceKeys: string[] = [];
+        for (const [k, v] of Object.entries(patch.ordisVoice)) {
+          if (SAFE_DIRECT_ORDIS_VOICE_KEYS.has(k)) {
+            filteredVoicePatch[k] = v;
+          } else {
+            blockedVoiceKeys.push(k);
+          }
+        }
+        if (Object.keys(filteredVoicePatch).length === 0) {
+          return {
+            ok: false,
+            error: `Blocked restricted voice preference keys: ${blockedVoiceKeys.join(', ')}. Ask the Operator to change endpoint URLs, providers, or microphone capture settings manually in Voice Settings.`,
+            rejectedVoiceKeys: blockedVoiceKeys,
+          };
+        }
+        plannedVoicePatch = { filtered: filteredVoicePatch, blockedKeys: blockedVoiceKeys };
+      }
+
+      if (isPlainRecord(patch.appPrefs) && Object.keys(patch.appPrefs).length > 0) {
+        const disallowedKeys = Object.keys(patch.appPrefs).filter(k => !SAFE_APP_PREF_KEY_SET.has(k));
+        if (disallowedKeys.length > 0) {
+          throw new Error(
+            `Disallowed direct appPrefs keys: ${disallowedKeys.join(', ')}. Allowed keys: ${SAFE_DIRECT_APP_PREF_KEYS.join(', ')}.`,
+          );
+        }
+      }
+
+      // Phase 2: Apply validated mutations.
+      const updatedKeys: string[] = [];
+      const applied: Record<string, unknown> = {};
+
+      if (plannedTheme) {
+        if (plannedTheme.kind === 'reset') {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(themeKey);
+          }
+          dispatchBrowserEvent(themeKey);
+          if (isNative) {
+            void emit('theme-updated', null).catch(() => {});
+          }
+          updatedKeys.push('theme');
+          applied.theme = 'default';
+        } else {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(themeKey, JSON.stringify(plannedTheme.canonical));
+          }
+          dispatchBrowserEvent(themeKey);
+          if (isNative) {
+            void emit('theme-updated', plannedTheme.canonical).catch(() => {});
+          }
+          updatedKeys.push('theme');
+          applied.theme = plannedTheme.canonical.id;
         }
       }
 
@@ -520,41 +607,24 @@ export function createAppCapabilitiesHooks(options: {
         applied.uiZoom = normalized;
       }
 
-      if (typeof patch.language === 'string' && patch.language.trim()) {
-        const rawLang = patch.language.trim();
-        if (
-          rawLang !== 'zh' &&
-          rawLang !== 'zh-CN' &&
-          rawLang !== 'en' &&
-          rawLang !== 'follow-warframe'
-        ) {
-          throw new Error(
-            `Invalid language "${rawLang}". Expected "zh", "zh-CN", "en", or "follow-warframe".`,
-          );
-        }
-        const canonicalLang =
-          rawLang === 'zh' || rawLang === 'zh-CN'
-            ? 'zh-CN'
-            : rawLang === 'en'
-              ? 'en'
-              : 'follow-warframe';
+      if (plannedLang) {
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(languageKey, canonicalLang);
+          localStorage.setItem(languageKey, plannedLang);
         }
         try {
           if (typeof document !== 'undefined') {
             const mod = await import('../i18n.ts');
-            await mod.changeUiLanguage(canonicalLang);
+            await mod.changeUiLanguage(plannedLang);
           }
         } catch {
           // Non-DOM test environment: storage key and event already updated.
         }
-        dispatchBrowserEvent(languageKey, { language: canonicalLang });
+        dispatchBrowserEvent(languageKey, { language: plannedLang });
         if (isNative) {
-          void emit(APP_LANGUAGE_UPDATED_EVENT, { language: canonicalLang }).catch(() => {});
+          void emit(APP_LANGUAGE_UPDATED_EVENT, { language: plannedLang }).catch(() => {});
         }
         updatedKeys.push('language');
-        applied.language = canonicalLang;
+        applied.language = plannedLang;
       }
 
       if (typeof patch.perfMonitor === 'boolean') {
@@ -582,40 +652,13 @@ export function createAppCapabilitiesHooks(options: {
         applied.perfMonitor = patch.perfMonitor;
       }
 
-      if (isPlainRecord(patch.ordisVoice) && Object.keys(patch.ordisVoice).length > 0) {
-        const SAFE_DIRECT_ORDIS_VOICE_KEYS = new Set<string>([
-          'ttsEnabled',
-          'ttsAutoReadReplies',
-          'ttsRate',
-          'ttsPitch',
-          'ttsVolume',
-          'ttsCephalonFilter',
-          'duckGameAudio',
-          'muteOnVoiceChat',
-          'fastReflexEnabled',
-          'bargeInEnabled',
-          'ttsVoiceName',
-        ]);
-        const filteredVoicePatch: Record<string, unknown> = {};
-        const blockedVoiceKeys: string[] = [];
-        for (const [k, v] of Object.entries(patch.ordisVoice)) {
-          if (SAFE_DIRECT_ORDIS_VOICE_KEYS.has(k)) {
-            filteredVoicePatch[k] = v;
-          } else {
-            blockedVoiceKeys.push(k);
-          }
-        }
-        if (Object.keys(filteredVoicePatch).length === 0) {
-          return {
-            ok: false,
-            error: `Blocked restricted voice preference keys: ${blockedVoiceKeys.join(', ')}. Ask the Operator to change endpoint URLs, providers, or microphone capture settings manually in Voice Settings.`,
-            rejectedVoiceKeys: blockedVoiceKeys,
-          };
-        }
+      if (plannedVoicePatch) {
         const current = parseOrdisVoicePrefs(
           typeof localStorage !== 'undefined' ? localStorage.getItem(ORDIS_VOICE_PREFS_KEY) : null,
         );
-        const next = parseOrdisVoicePrefs(JSON.stringify({ ...current, ...filteredVoicePatch }));
+        const next = parseOrdisVoicePrefs(
+          JSON.stringify({ ...current, ...plannedVoicePatch.filtered }),
+        );
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(ORDIS_VOICE_PREFS_KEY, serializeOrdisVoicePrefs(next));
         }
@@ -625,8 +668,8 @@ export function createAppCapabilitiesHooks(options: {
         }
         updatedKeys.push('ordisVoice');
         applied.ordisVoice = next;
-        if (blockedVoiceKeys.length > 0) {
-          applied.rejectedVoiceKeys = blockedVoiceKeys;
+        if (plannedVoicePatch.blockedKeys.length > 0) {
+          applied.rejectedVoiceKeys = plannedVoicePatch.blockedKeys;
         }
       }
 
@@ -714,12 +757,6 @@ export function createAppCapabilitiesHooks(options: {
       }
 
       if (isPlainRecord(patch.appPrefs) && Object.keys(patch.appPrefs).length > 0) {
-        const disallowedKeys = Object.keys(patch.appPrefs).filter(k => !SAFE_APP_PREF_KEY_SET.has(k));
-        if (disallowedKeys.length > 0) {
-          throw new Error(
-            `Disallowed direct appPrefs keys: ${disallowedKeys.join(', ')}. Allowed keys: ${SAFE_DIRECT_APP_PREF_KEYS.join(', ')}.`,
-          );
-        }
         const currentRaw = isNative
           ? await invokeFn<AppPreferences>('app_preferences')
           : readAppPreferences(
@@ -916,8 +953,26 @@ export function createAppCapabilitiesHooks(options: {
       return invokeFn('market_analytics', { platform: platform ?? null });
     },
 
-    async readRivenComps({ weaponSlug, positiveStats, negativeStats }) {
+    resolveRivenWeaponSlug(weaponQuery) {
+      return resolveExtendedRivenWeaponSlug(weaponQuery, getLookupCtx());
+    },
+
+    async readRivenComps({ weaponSlug, weaponQuery, positiveStats, negativeStats }) {
       if (!isNative) return { available: false };
+      const trimmedSlug = typeof weaponSlug === 'string' ? weaponSlug.trim().toLowerCase() : '';
+      const effectiveSlug =
+        trimmedSlug && /^[a-z0-9_]+$/.test(trimmedSlug)
+          ? trimmedSlug
+          : weaponQuery
+            ? (resolveExtendedRivenWeaponSlug(weaponQuery, getLookupCtx())?.slug ?? '')
+            : '';
+      if (!effectiveSlug || !/^[a-z0-9_]+$/.test(effectiveSlug)) {
+        return {
+          ok: false,
+          available: false,
+          error: `Could not resolve a valid Riven weapon slug for "${weaponQuery || weaponSlug || ''}".`,
+        };
+      }
       const normalizedPos = (positiveStats ?? []).map(s => s.trim().toLowerCase()).filter(Boolean);
       const normalizedNeg = (negativeStats ?? []).map(s => s.trim().toLowerCase()).filter(Boolean);
       const isMelee = [...normalizedPos, ...normalizedNeg].some(slug => MELEE_ONLY_RIVEN_SLUGS.has(slug));
@@ -941,10 +996,10 @@ export function createAppCapabilitiesHooks(options: {
         negativeRequired: attrs.some(a => !a.positive),
       };
       const [similar, history] = await Promise.all([
-        invokeFn('riven_similar', { weaponSlug, attrs, filters }).catch(e => ({ error: String(e) })),
-        invokeFn('riven_history', { weaponSlug }).catch(e => ({ error: String(e) })),
+        invokeFn('riven_similar', { weaponSlug: effectiveSlug, attrs, filters }).catch(e => ({ error: String(e) })),
+        invokeFn('riven_history', { weaponSlug: effectiveSlug }).catch(e => ({ error: String(e) })),
       ]);
-      return { weaponSlug, similar, history };
+      return { weaponSlug: effectiveSlug, similar, history };
     },
 
     async arbitrationAction({ action, runId, node, note, query, limit }) {

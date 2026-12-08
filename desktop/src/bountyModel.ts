@@ -289,10 +289,35 @@ export type BountyJobOption={
 
 export const CETUS_SEARCH_AND_RESCUE_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc';
 export const CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache';
+export const DEIMOS_BRUTE_FORCE_JOB_TYPE='/Lotus/Types/Gameplay/InfestedMicroplanet/Jobs/DeimosGrnSurvivorBounty';
 export const VENUS_NETWORK_COLLAPSE_JOB_TYPE='/Lotus/Types/Gameplay/Venus/Jobs/VenusCullJobAssassinate';
 export const VENUS_HUNTER_KILLER_JOB_TYPE='/Lotus/Types/Gameplay/Venus/Jobs/VenusCullJobExterminate';
 export const AYA_FARM_TIERS=['tier5','steelPath'] as const;
 export const CETUS_AYA_FARM_TIERS=AYA_FARM_TIERS;
+
+export type BountyAyaHubMeta={
+ syndicate:string;
+ rateSummaryZh:string;
+ rateSummaryEn:string;
+};
+
+export const BOUNTY_AYA_HUB_ORDER:readonly BountyAyaHubMeta[]=[
+ {
+  syndicate:'CetusSyndicate',
+  rateSummaryZh:'5级 / 钢铁 · 33% / 终段 38.8% · 均 1.69/把',
+  rateSummaryEn:'T5 / SP · 33% / Final 38.8% · ~1.69/run',
+ },
+ {
+  syndicate:'EntratiSyndicate',
+  rateSummaryZh:'5级 / 钢铁 · 28.6% / 终段 43.5% · 均 1.66/把',
+  rateSummaryEn:'T5 / SP · 28.6% / Final 43.5% · ~1.66/run',
+ },
+ {
+  syndicate:'SolarisSyndicate',
+  rateSummaryZh:'5级 / 钢铁 · 20% / 终段 33.3% · 均 1.23/把',
+  rateSummaryEn:'T5 / SP · 20% / Final 33.3% · ~1.23/run',
+ },
+];
 
 export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation[]=[
  {
@@ -334,6 +359,26 @@ export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation
    rarity:'all',
    itemId:null,
    jobTypes:[CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE],
+  },
+ },
+ {
+  id:'entrati-aya-brute-force',
+  goal:'aya',
+  syndicate:'EntratiSyndicate',
+  jobType:DEIMOS_BRUTE_FORCE_JOB_TYPE,
+  tierKeys:AYA_FARM_TIERS,
+  titleZh:'蛮暴之力',
+  titleEn:'Brute Force',
+  playstyleZh:'单刷 / 组队',
+  playstyleEn:'Solo / Squad',
+  ayaRateLabelZh:'5级 / 钢铁 · 阿耶 28.6% / 终段 43.5%',
+  ayaRateLabelEn:'T5 / SP · Aya 28.6% / Final 43.5%',
+  target:{
+   syndicate:'EntratiSyndicate',
+   tierKeys:AYA_FARM_TIERS,
+   rarity:'all',
+   itemId:null,
+   jobTypes:[DEIMOS_BRUTE_FORCE_JOB_TYPE],
   },
  },
  {

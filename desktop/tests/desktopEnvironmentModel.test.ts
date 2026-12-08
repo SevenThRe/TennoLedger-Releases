@@ -102,6 +102,15 @@ test('evaluateAfkPresenceTransition enters calm doze at >=5m OS idle and trigger
   assert.equal(longReturn.isAfk, false);
   assert.equal(longReturn.shouldDoze, false);
   assert.equal(longReturn.returnedAfterMs, 20 * 60_000);
+
+  const delayedPollReturn = evaluateAfkPresenceTransition({
+    prevIsAfk: true,
+    prevAfkStartedAtMs: dozing.afkStartedAtMs,
+    osIdleMs: 16_000,
+    nowMs: t0 + 20 * 60_000,
+  });
+  assert.equal(delayedPollReturn.isAfk, false);
+  assert.equal(delayedPollReturn.returnedAfterMs, 20 * 60_000);
 });
 
 test('detectClipboardCompanionHint detects WFM whispers and build snippets while rejecting secrets', () => {

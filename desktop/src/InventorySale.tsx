@@ -8,6 +8,7 @@ import {createContext,useCallback,useContext,useEffect,useId,useMemo,useRef,useS
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
 import {useMarketSession} from './MarketAccount';
+import {useMarketPreferences} from './MarketPreferences';
 import {saleAvailability} from './saleAvailability';
 import {buildListedBySlug,countOverlisted,resolveListedForItem,type SaleFilterMode} from './saleFilter';
 import ThemeSelect from './ThemeSelect';
@@ -34,11 +35,14 @@ type Item={id:string;name:string;category:string;maxRank?:number};
 type Sources=Parameters<typeof saleAvailability>[3];
 export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;items:Item[];snapshot:DemandSnapshot|null;en:boolean}){
  const session=useMarketSession();
+ const {preferences:marketPrefs,update:updateMarketPrefs}=useMarketPreferences();
  const [data,setData]=useState<{recipes:SaleRecipe[];sources:Sources;ducats:Record<string,number>}|null>(null);
  const [account,setAccount]=useState<{key:string;revision:number;market:SaleMarketItem[];orders:SaleMarketOrder[]}|null>(null);
  const [saleMode,setSaleMode]=useState<SaleFilterMode>('all');
  const safeOnly=saleMode==='safe';
- const [onlyFavorites,setOnlyFavorites]=useState(false),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const onlyFavorites=marketPrefs.craftingReserveMode==='favorites';
+ const setOnlyFavorites=useCallback((favorites:boolean)=>updateMarketPrefs({craftingReserveMode:favorites?'favorites':'unowned'}),[updateMarketPrefs]);
+ const [revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const pricePlatform=session.platform??'pc';
  const publicPrices=useMarketPrices(pricePlatform);
  const [fixtureQuotes,setFixtureQuotes]=useState<{rows:MarketRankingRow[];fetchedAt:string}|null>(null);

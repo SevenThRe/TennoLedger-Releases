@@ -233,14 +233,28 @@ pub fn crop_bgra(bgra: &[u8], src_w: u32, src_h: u32, roi: RoiRect) -> Vec<u8> {
     if src_w == 0 || src_h == 0 || roi.w == 0 || roi.h == 0 {
         return Vec::new();
     }
-    let expected = (src_w as usize)
-        .saturating_mul(src_h as usize)
-        .saturating_mul(4);
-    if bgra.len() < expected || roi.x + roi.w > src_w || roi.y + roi.h > src_h {
+    let Some(expected) = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return Vec::new();
+    };
+    let Some(roi_right) = roi.x.checked_add(roi.w) else {
+        return Vec::new();
+    };
+    let Some(roi_bottom) = roi.y.checked_add(roi.h) else {
+        return Vec::new();
+    };
+    if bgra.len() < expected || roi_right > src_w || roi_bottom > src_h {
         return Vec::new();
     }
-    let row_bytes = (roi.w as usize) * 4;
-    let mut out = Vec::with_capacity(row_bytes * (roi.h as usize));
+    let Some(row_bytes) = (roi.w as usize).checked_mul(4) else {
+        return Vec::new();
+    };
+    let Some(out_cap) = row_bytes.checked_mul(roi.h as usize) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(out_cap);
     for dy in 0..roi.h {
         let sy = (roi.y + dy) as usize;
         let start = (sy * (src_w as usize) + (roi.x as usize)) * 4;
@@ -250,8 +264,9 @@ pub fn crop_bgra(bgra: &[u8], src_w: u32, src_h: u32, roi: RoiRect) -> Vec<u8> {
 }
 
 pub fn detect_ordis_portrait_signal(bgra: &[u8], w: u32, h: u32) -> PortraitSignal {
-    let total_pixels = (w as usize).saturating_mul(h as usize);
-    if total_pixels == 0 || bgra.len() < total_pixels * 4 {
+    let total_pixels = (w as usize).checked_mul(h as usize).unwrap_or(0);
+    let required_bytes = total_pixels.checked_mul(4);
+    if total_pixels == 0 || required_bytes.is_none_or(|req| bgra.len() < req) {
         return PortraitSignal {
             matched: false,
             cyan_ratio: 0.0,
@@ -309,7 +324,27 @@ fn contains_suspicious_injection(text: &str) -> bool {
         || text.contains("忘记你的设定")
 }
 
-fn has_foreign_speaker_prefix(trimmed: &str) -> bool {
+fn matches_ascii_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    if nlen == 0 || bytes.len() < nlen {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_idx = idx + nlen;
+        let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn has_foreign_speaker_prefix(trimmed: &str, expected_speaker: &str) -> bool {
     const FOREIGN_PREFIXES: &[&str] = &[
         "LOTUS",
         "莲",
@@ -342,25 +377,35 @@ fn has_foreign_speaker_prefix(trimmed: &str) -> bool {
         "FIBONACCI",
         "斐波那契",
     ];
-    let head = trimmed
-        .split([':', '：'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    if head.is_empty() || head.chars().count() > 24 || !trimmed.contains([':', '：']) {
+    let Some((raw_head, _)) = trimmed.split_once([':', '：']) else {
+        return false;
+    };
+    let head = raw_head.trim().to_ascii_uppercase();
+    if head.is_empty() || head.chars().count() > 24 {
         return false;
     }
-    FOREIGN_PREFIXES
-        .iter()
-        .any(|prefix| head == *prefix || head.contains(prefix))
+    let expected_upper = expected_speaker.trim().to_ascii_uppercase();
+    FOREIGN_PREFIXES.iter().any(|prefix| {
+        if !expected_upper.is_empty()
+            && (*prefix == expected_upper
+                || (expected_upper == "DAKLO" && *prefix == "达克罗")
+                || (expected_upper == "CY" && *prefix == "中枢 CY"))
+        {
+            return false;
+        }
+        if head == *prefix {
+            return true;
+        }
+        if prefix.is_ascii() {
+            matches_ascii_word(&head, prefix)
+        } else {
+            head.contains(prefix)
+        }
+    })
 }
 
 fn strip_expected_speaker_prefix<'a>(trimmed: &'a str, expected_speaker: &str) -> (bool, &'a str) {
-    let Some((head, rest)) = trimmed
-        .split_once(':')
-        .or_else(|| trimmed.split_once('：'))
-    else {
+    let Some((head, rest)) = trimmed.split_once([':', '：']) else {
         return (false, trimmed);
     };
     let head_clean = head.trim().to_ascii_lowercase();
@@ -370,6 +415,12 @@ fn strip_expected_speaker_prefix<'a>(trimmed: &'a str, expected_speaker: &str) -
             || head_clean == "奥迪斯"
             || head_clean == "中枢 ordis"
             || head_clean == "cephalon ordis"
+    } else if expected == "daklo" {
+        head_clean == "daklo"
+            || head_clean == "达克罗"
+            || head_clean == "中枢达克罗"
+            || head_clean == "中枢 达克罗"
+            || head_clean == "cephalon daklo"
     } else {
         !expected.is_empty() && head_clean.contains(&expected)
     };
@@ -509,11 +560,10 @@ pub fn parse_and_validate_observed_subtitle(
     if trimmed.chars().count() < 6 || contains_suspicious_injection(trimmed) {
         return None;
     }
-    if has_foreign_speaker_prefix(trimmed) {
+    let (explicit_speaker, body) = strip_expected_speaker_prefix(trimmed, expected_speaker);
+    if !explicit_speaker && has_foreign_speaker_prefix(trimmed, expected_speaker) {
         return None;
     }
-
-    let (explicit_speaker, body) = strip_expected_speaker_prefix(trimmed, expected_speaker);
     if !explicit_speaker && !portrait_matched {
         return None;
     }
@@ -1133,5 +1183,49 @@ mod tests {
             resolve_observer_scope_checked(None, Some("acct-v1-alpha")).unwrap_err(),
             crate::i18n_error::code("ACCOUNT_SCOPE_INVALID")
         );
+    }
+
+    #[test]
+    fn crop_bgra_and_portrait_signal_reject_overflow_without_panic() {
+        let frame = vec![0u8; 16 * 16 * 4];
+        assert!(crop_bgra(
+            &frame,
+            16,
+            16,
+            RoiRect {
+                x: u32::MAX,
+                y: 0,
+                w: 1,
+                h: 1
+            }
+        )
+        .is_empty());
+        assert!(!detect_ordis_portrait_signal(&[], 0x8000_0000, 0x8000_0000).matched);
+    }
+
+    #[test]
+    fn subtitle_parser_accepts_daklo_emergency_and_zh_timestamps() {
+        assert!(parse_and_validate_observed_subtitle(
+            "DAKLO: 指挥官，已为您整理好今日的轨道舱事务。",
+            "daklo",
+            false,
+            "orbiter"
+        )
+        .is_some());
+        assert!(parse_and_validate_observed_subtitle(
+            "Emergency: Operator, the Foundry is overflowing!",
+            "ordis",
+            true,
+            "orbiter"
+        )
+        .is_some());
+        let zh = parse_and_validate_observed_subtitle(
+            "ORDIS：任务计时 03:45，请务必平安归来。",
+            "ordis",
+            false,
+            "in_mission",
+        )
+        .unwrap();
+        assert_eq!(zh.clean_text, "任务计时 03:45，请务必平安归来。");
     }
 }

@@ -128,7 +128,9 @@ test('RelicRecommendationsOverlay, InventoryListing, and InventorySets have zero
 
  const recMod=loadTsx('../src/RelicRecommendationsOverlay.tsx',{
   './useMarketPrices':{useMarketPrices:()=>({snapshot:null,error:''})},
-  './relicPlannerFilters':{readPlannerOverlayFilters:()=>null,plannerOverlayKey:'k',plannerOverlayEvent:'e',matchesRelicTenCopies:()=>true},
+  './relicPlannerFilters':{readPlannerOverlayFilters:()=>null,plannerOverlayKey:'k',plannerOverlayEvent:'e',relicFamilyCount:()=>0,matchesRelicTenCopies:()=>true},
+  './ownedRelicRewards':{builtComponentIdsByReward:()=>new Map(),rewardOwnedCount:()=>null},
+  './itemNames':{craftingNames:()=>()=>'',exactItemName:()=>null},
   './AccountProvider':{useAccounts:()=>({scope:'default'})},
   './accountScopeModel':{accountStorageKey:(k:string)=>k},
   '@tauri-apps/api/event':{listen:async()=>()=>{}},

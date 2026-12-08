@@ -307,6 +307,12 @@
 .bountyTrackerStack{display:flex;flex-direction:column;gap:12px}
 .bountyTrackedPanel,.bountyRecPanel,.bountyExplorerPanel{padding:14px 16px;border-radius:11px;border:1px solid var(--ui-line,#353d50);background:var(--color-bg-1,#101522);min-width:0}
 .bountyRecHeadIcon{width:18px;height:18px;object-fit:contain;flex:none}
+.bountyRecGroups{display:flex;flex-direction:column;gap:12px}
+.bountyRecGroup{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid rgba(255,255,255,.06)}
+.bountyRecGroup:first-child{padding-top:0;border-top:0}
+.bountyRecGroupHead{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.bountyRecGroupHead strong{font-size:12px;font-weight:600;color:var(--color-text)}
+.bountyRecGroupRate{font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums;padding:1px 7px;border-radius:5px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)}
 .bountyRecGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .bountyRecCard{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--ui-line,#323a4e);background:var(--color-bg-2,#161c2c);min-width:0;transition:border-color .12s ease,background .12s ease}
 .bountyRecCard.tracked{border-color:color-mix(in srgb,var(--bounty-accent) 55%,var(--ui-line))}
@@ -318,8 +324,8 @@
 .bountyRecTitleRow strong{font-size:13px;font-weight:600;color:var(--color-text)}
 .bountyRecAlias{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:var(--bounty-muted);white-space:nowrap}
 .bountyRecPlaystyle{font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:rgba(152,184,255,.14);border:1px solid rgba(152,184,255,.3);color:#bcd4ff;white-space:nowrap}
-.bountyRecSub{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums;min-width:0}
-.bountyRecHubIcon{width:13px;height:13px;object-fit:contain;flex:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.55))}
+.bountyRecSub{font-size:11px;color:var(--bounty-muted);font-variant-numeric:tabular-nums}
+.bountyRecHubIcon{width:16px;height:16px;object-fit:contain;flex:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.55))}
 .bountyRecLiveBtn{font-family:inherit;cursor:pointer;flex:none}
 .bountyRecLiveBtn:hover{filter:brightness(1.08)}
 .bountyRecFoot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:6px;border-top:1px solid rgba(255,255,255,.06)}
@@ -451,3 +457,27 @@
 @media(max-width:960px){.bountyBoard{grid-template-columns:1fr}.bountyTierRail{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr))}.bountyFilterRow{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:860px){.bountyOverviewGrid,.bountyRecGrid{grid-template-columns:1fr}}
 @media(max-width:760px){.bountyLootGrid{grid-template-columns:1fr}}
+html[data-theme-scheme=light] .bountyWorkspace{--bounty-common:#7c4714;--bounty-uncommon:#334d6b;--bounty-rare:#855400}
+html[data-theme-scheme=light] .bountyHubCard,html[data-theme-scheme=light] .bountyNarmerBar{background:var(--color-card);background-image:none;border-color:var(--ui-line)}
+html[data-theme-scheme=light] .bountyNarmerBar{border-color:color-mix(in srgb,#945b00 35%,var(--ui-line))}
+html[data-theme-scheme=light] .bountyFeaturedLabel,html[data-theme-scheme=light] .bountyAyaBannerLabel{color:#7c4d00}
+html[data-theme-scheme=light] .bountyChipPrice,html[data-theme-scheme=light] .bountyAyaTag,html[data-theme-scheme=light] .bountyHitPill,html[data-theme-scheme=light] .bountyStatusBadge.hit,html[data-theme-scheme=light] .bountyWarnPill{color:#784a00;background:rgba(166,108,0,.13);border-color:rgba(150,96,0,.38)}
+html[data-theme-scheme=light] .bountyAyaBanner{background:rgba(166,108,0,.08);border-color:rgba(150,96,0,.3)}
+html[data-theme-scheme=light] .bountyAyaChip{background:var(--color-bg-1);color:#6e4300;border-color:rgba(150,96,0,.42)}
+html[data-theme-scheme=light] .bountyAyaChip:hover{background:rgba(166,108,0,.16);color:#4f2f00}
+html[data-theme-scheme=light] .bountyInlineLootChip{background:rgba(15,23,42,.04);color:var(--color-text)}
+html[data-theme-scheme=light] .bountyInlineLootChip:hover:not(:disabled){background:rgba(15,23,42,.08);border-color:var(--ui-line-strong)}
+html[data-theme-scheme=light] .bountyInlineLootChip.tracked{background:color-mix(in srgb,var(--color-tab-active) 14%,var(--color-bg-1));border-color:color-mix(in srgb,var(--color-tab-active) 48%,transparent);color:var(--color-text)}
+html[data-theme-scheme=light] .bountyInlineLootChip.hit{background:rgba(166,108,0,.14);border-color:rgba(150,96,0,.45);color:#693f00}
+html[data-theme-scheme=light] .bountyMiniJob{border-top-color:var(--ui-line)}
+html[data-theme-scheme=light] .bountyMiniJob:hover{background:rgba(15,23,42,.04)}
+html[data-theme-scheme=light] .bountyTierPill{background:color-mix(in srgb,var(--medal) 16%,var(--color-bg-1));color:color-mix(in srgb,var(--medal) 45%,#101828);border-color:color-mix(in srgb,var(--medal) 48%,transparent)}
+html[data-theme-scheme=light] .bountyLvPill.std{background:var(--color-bg-3);color:var(--color-text)}
+html[data-theme-scheme=light] .bountyMissionBadge{color:#1b5299}
+html[data-theme-scheme=light] .bountyChallengeName{color:var(--color-text)}
+html[data-theme-scheme=light] .bountyObjBranch{color:var(--color-navigation-hover)}
+html[data-theme-scheme=light] .bountyAllyTag,html[data-theme-scheme=light] .bountyRotBadge.vault,html[data-theme-scheme=light] .bountyStatusBadge.live{background:rgba(17,102,73,.12);border-color:rgba(17,102,73,.38);color:#0f5c41}
+html[data-theme-scheme=light] .bountyDrawerToggle:hover,html[data-theme-scheme=light] .bountyIconBtn:hover:not(:disabled),html[data-theme-scheme=light] .bountyHubTrigger:hover h2,html[data-theme-scheme=light] .bountyHubTrigger:hover .bountyChevron,html[data-theme-scheme=light] .bountyNarmerTitle:hover,html[data-theme-scheme=light] .bountyMiniHubBtn:hover,html[data-theme-scheme=light] .bountyMiniHubBtn.selected,html[data-theme-scheme=light] .bountyRotationTabs button.selected,html[data-theme-scheme=light] .bountySegGroup button:hover,html[data-theme-scheme=light] .bountySegGroup button.on,html[data-theme-scheme=light] .bountyModalChip:hover,html[data-theme-scheme=light] .bountyModalChip.on{color:var(--color-text)}
+html[data-theme-scheme=light] .bountyModalChip.excl{color:#9e1c30;background:rgba(180,35,54,.12);border-color:rgba(180,35,54,.4)}
+html[data-theme-scheme=light] .bountyImportStatus.ok{color:#0f5c41}
+html[data-theme-scheme=light] .bountyImportStatus.err{color:#a81c30}

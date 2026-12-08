@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {overlayKind,overlayDefaults,parseOverlayPreferences,formatRewardCopyText,nextRewardAutoCopy} from '../src/overlayModel.ts';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {overlayKind,overlayDefaults,parseOverlayPreferences,formatRewardCopyText,nextRewardAutoCopy,buildOverlayRewardVaultedMap,isOverlayRewardVaulted} from '../src/overlayModel.ts';
 test('overlay creation uses a finite allowlist and reference overlay defaults are enabled',()=>{assert.equal(overlayDefaults.enabled,true);assert.equal(overlayKind('relic-rewards'),'relic-rewards');assert.equal(overlayKind('../../main'),null);assert.equal(overlayKind('arbitration-live'),null);assert.deepEqual(parseOverlayPreferences({}),overlayDefaults);});
 test('overlay settings refuse malformed booleans and invalid scale',()=>{assert.throws(()=>parseOverlayPreferences({enabled:'true'}));assert.throws(()=>parseOverlayPreferences({scale:NaN}));assert.throws(()=>parseOverlayPreferences({scale:69}));assert.throws(()=>parseOverlayPreferences({scale:151}));assert.equal(parseOverlayPreferences({enabled:true,scale:120}).scale,120);});
 test('rivenChat and rivenReroll switches stay independent',()=>{
@@ -35,4 +35,13 @@ test('nextRewardAutoCopy does not re-copy on settlement when text did not change
  const settledSame=nextRewardAutoCopy(first.next,'session-forma','2× [Forma Blueprint]',true);
  assert.equal(settledSame.copy,false);
  assert.equal(settledSame.next?.settled,true);
+});
+test('buildOverlayRewardVaultedMap prefers authoritative relic-catalog drop status over stale catalog flags',()=>{
+ const vaultedMap=buildOverlayRewardVaultedMap([
+  {vaulted:true,rewards:[{id:'/part/cernos'},{id:'/part/kavasa'}]},
+  {vaulted:false,rewards:[{id:'/part/cernos'}]},
+ ]);
+ assert.equal(isOverlayRewardVaulted({id:'/part/cernos',vaulted:true},{vaulted:true},vaultedMap),false);
+ assert.equal(isOverlayRewardVaulted({id:'/part/kavasa',vaulted:null},{vaulted:null},vaultedMap),true);
+ assert.equal(isOverlayRewardVaulted({id:'/part/fallback',vaulted:true},null,vaultedMap),true);
 });

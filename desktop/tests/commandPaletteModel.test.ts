@@ -52,3 +52,33 @@ test('surfaces recent pages/items on empty query when recentIds are provided and
   const arbLiveAction = queryCommandPalette('置顶小窗', sampleCatalog);
   assert.ok(arbLiveAction.some((r) => r.kind === 'action' && r.id === 'open-arb-live'));
 });
+
+test('resolves up to 6 recents including trackers without splitting later sections', () => {
+  const recentIds = [
+    'page:foundry',
+    'page:market-orders',
+    'page:rivens',
+    'page:relic',
+    'open-notifications',
+    'tracker:todo:1',
+  ];
+  const entries = queryCommandPalette('', sampleCatalog, {
+    recentIds,
+    trackers: [
+      {
+        id: 'todo:1',
+        kind: 'todo',
+        zh: '买 Forma',
+        en: 'Buy Forma',
+        subtitleZh: '待办',
+        subtitleEn: 'Todo',
+        target: { page: 'routine' },
+      },
+    ],
+  });
+  assert.deepEqual(entries.slice(0, 6).map((e) => e.id), recentIds);
+  const tailIds = new Set(entries.slice(6).map((e) => e.id));
+  for (const id of recentIds) {
+    assert.equal(tailIds.has(id), false, `recent ${id} must not duplicate in tail sections`);
+  }
+});

@@ -283,6 +283,19 @@ pub fn load_from_dir(dir: &Path, scope: Option<&str>) -> Result<String, String> 
     Ok("[]".into())
 }
 
+pub fn save_to_dir_locked(dir: &Path, scope: Option<&str>, payload: &str) -> Result<String, String> {
+    let _guard = TODO_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    save_to_dir(dir, scope, payload)
+}
+
+pub fn check_save_target(dir: &Path, scope: Option<&str>) -> Result<(), String> {
+    let safe = sanitize_scope(scope);
+    let target = dir.join(format!("todos-{safe}.json"));
+    check_target_not_link(&target)
+}
+
 pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<String, String> {
     validate_payload(payload)?;
     std::fs::create_dir_all(dir).map_err(|e| crate::i18n_error::with_detail("TODO_DIR_CREATE_FAILED", e))?;

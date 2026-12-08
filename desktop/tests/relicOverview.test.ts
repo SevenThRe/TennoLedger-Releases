@@ -19,3 +19,10 @@ test('known zero-value rewards permit squad expected ducats but missing metadata
  const unknown={...relic,rewards:[relic.rewards[0],{id:'unknown',chance:50,ducats:null}]};
  assert.equal(expectedBest(unknown,relicDucatValues(unknown),4),null);
 });
+test('duplicate FormaBlueprint slots retain separate common and uncommon tiers on Radiant',()=>{
+ const forma='/Lotus/Types/Recipes/Components/FormaBlueprint';
+ const intact={base:'Meso D1',refinement:'Intact',rewards:[{id:'p1',chance:25.33},{id:forma,chance:11},{id:'p2',chance:11},{id:'p3',chance:2},{id:'p4',chance:25.33},{id:forma,chance:25.33}]} as Relic;
+ const radiant={base:'Meso D1',refinement:'Radiant',rewards:[{id:'p1',chance:16.67},{id:forma,chance:20},{id:'p2',chance:20},{id:'p3',chance:10},{id:'p4',chance:16.67},{id:forma,chance:16.67}]} as Relic;
+ const formaTiers=relicRewardTiers(radiant,[intact,radiant]).filter(r=>r.id===forma).map(r=>({chance:r.chance,tier:r.tier}));
+ assert.deepEqual(formaTiers,[{chance:16.67,tier:0},{chance:20,tier:1}]);
+});

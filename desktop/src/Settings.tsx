@@ -26,6 +26,7 @@ import AccountProfiles from './AccountProfiles';
 import ThemeSelect from './ThemeSelect';
 import SearchInput from './SearchInput';
 import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {AnimatePresence,m} from 'motion/react';
 import {modalBackdropProps,modalPanelProps,panelSwitchMotionProps,TabPill,useMotion} from './MotionProvider';
@@ -118,11 +119,17 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   return()=>{alive=false;};
  },[]);
  const updateSyncSafety=async(patch:Partial<{inventorySafeMode:boolean;allowMemoryScanFallback:boolean}>)=>{
-  const next={...syncSafety,...patch};
+  const prev=syncSafety;
+  const next={...prev,...patch};
   setSyncSafety(next);
   if(!native)return;
-  const saved=await invoke<{inventorySafeMode?:boolean;allowMemoryScanFallback?:boolean}>('inventory_sync_safety_set',{safety:next});
-  if(saved)setSyncSafety({inventorySafeMode:Boolean(saved.inventorySafeMode),allowMemoryScanFallback:Boolean(saved.allowMemoryScanFallback)});
+  try{
+   const saved=await invoke<{inventorySafeMode?:boolean;allowMemoryScanFallback?:boolean}>('inventory_sync_safety_set',{safety:next});
+   if(saved)setSyncSafety({inventorySafeMode:Boolean(saved.inventorySafeMode),allowMemoryScanFallback:Boolean(saved.allowMemoryScanFallback)});
+  }catch(e){
+   setSyncSafety(prev);
+   throw e;
+  }
  };
  useEffect(()=>{const next=parseInitialTab(initialTab);setTab(next.main);setOrdisSubTab(next.sub);},[initialTab]);
  const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
@@ -139,22 +146,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   onClose();
   return true;
  });
- useEffect(()=>{
-  const onKeyDown=(e:KeyboardEvent)=>{
-   if(e.key==='Tab'&&!e.defaultPrevented){
-    const node=panel.current;
-    if(!node)return;
-    const selector='a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
-    const items=Array.from(node.querySelectorAll<HTMLElement>(selector)).filter(el=>!el.hidden&&el.offsetParent!==null);
-    if(!items.length){e.preventDefault();node.focus();return;}
-    const first=items[0],last=items[items.length-1],active=document.activeElement as HTMLElement|null;
-    if(e.shiftKey){if(!active||active===first||!node.contains(active)){e.preventDefault();last.focus();}}
-    else if(!active||active===last||!node.contains(active)){e.preventDefault();first.focus();}
-   }
-  };
-  document.addEventListener('keydown',onKeyDown);
-  return()=>document.removeEventListener('keydown',onKeyDown);
- },[]);
+ useFocusTrap(true,panel,{autoFocus:false,restoreFocus:false});
  const tabLabels=useMemo<Record<string,string>>(()=>({
   general:L('通用','General'),
   overlays:L('覆盖层','Overlays'),
@@ -188,8 +180,8 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   });
  };
  async function run(action:()=>unknown|Promise<unknown>){setError('');setNotice('');setWorking(true);try{await action();}catch(e){const text=String(e);showErrorToast(text);}finally{setWorking(false);}}
- const row=(label:string,control:ReactNode,hint?:string)=><div className="settingRow"><div><span>{label}</span>{hint&&<small>{hint}</small>}</div>{control}</div>;
- const toggle=(label:string,checked:boolean,onChange:()=>unknown,disabled=false,hint?:string,badge?:ReactNode,denylist=false)=><label className="settingRow" data-ordis-denylist={denylist?'true':undefined}><div>{badge?<span className="settingRowHeading"><span>{label}</span>{badge}</span>:<span>{label}</span>}{hint&&<small>{hint}</small>}</div><input type="checkbox" role="switch" data-ordis-denylist={denylist?'true':undefined} checked={checked} disabled={disabled||working} onChange={()=>void run(onChange)}/></label>;
+ const row=(label:string,control:ReactNode,hint?:string,sectionId?:string)=><div className="settingRow" data-setting-section={sectionId}><div><span>{label}</span>{hint&&<small>{hint}</small>}</div>{control}</div>;
+ const toggle=(label:string,checked:boolean,onChange:()=>unknown,disabled=false,hint?:string,badge?:ReactNode,denylist=false,sectionId?:string)=><label className="settingRow" data-setting-section={sectionId} data-ordis-denylist={denylist?'true':undefined}><div>{badge?<span className="settingRowHeading"><span>{label}</span>{badge}</span>:<span>{label}</span>}{hint&&<small>{hint}</small>}</div><input type="checkbox" role="switch" data-ordis-denylist={denylist?'true':undefined} checked={checked} disabled={disabled||working} onChange={()=>void run(onChange)}/></label>;
  const group=(title:string,body:ReactNode,sectionId?:string)=><section className="settingGroup" data-setting-section={sectionId}><h2>{title}</h2>{body}</section>;
  return createPortal(<m.div className="settingsBackdrop" style={bounds} {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settingsPage" {...modalPanelProps(motion)}><div className="settingsDialogHeader"><h2 id="settings-title">{L('设置','Settings')}</h2><SearchInput className="settingsHeaderSearch" debounceMs={0} value={searchQuery} onChange={setSearchQuery} placeholder={L('搜索所有设置项…','Search all settings…')} ariaLabel={L('搜索设置','Search settings')} clearLabel={L('清空搜索','Clear search')}/><button autoFocus aria-label={L('关闭设置','Close settings')} onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button></div>
   <div className="settingsTabs" role="tablist" aria-label={L('设置分类','Settings categories')}>{(['general','overlays','notifications','ordis','themes','premium'] as const).map(id=><button key={id} id={'settings-tab-'+id} type="button" role="tab" className="motionTabBtn" tabIndex={tab===id?0:-1} onKeyDown={e=>{const ids=['general','overlays','notifications','ordis','themes','premium'];const index=ids.indexOf(id);const next=e.key==='ArrowRight'?ids[(index+1)%ids.length]:e.key==='ArrowLeft'?ids[(index+ids.length-1)%ids.length]:e.key==='Home'?ids[0]:e.key==='End'?ids.at(-1):null;if(next){e.preventDefault();setTab(next);setSearchQuery('');document.getElementById('settings-tab-'+next)?.focus();}}} aria-selected={tab===id} aria-controls={'settings-panel-'+id} onClick={()=>{setTab(id);setSearchQuery('');setError('');setNotice('');}}><span className="motionTabLabel">{tabLabels[id]}</span>{tab===id&&<TabPill layoutId="settings-tab-line" className="motionTabUnderline"/>}</button>)}</div>
@@ -214,10 +206,10 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   {tab==='general'&&<>
    {group(L('应用与启动','App & startup'),<>
    {row(L('了解天诺手账','Get to know TennoLedger'),<button onClick={()=>{onClose();replayWelcome();}}>{L('重播欢迎引导','Replay welcome tour')}</button>)}
-   {row(L('关闭窗口行为','When closing window'),<span title={L('选择最小化时，右键已最小化的任务栏图标关闭窗口仍会退出应用','When minimized, closing from the already-minimized taskbar button exits the app.')}><ThemeSelect label={L('关闭窗口行为','When closing window')} disabled={!preferenceReady||working} value={appPreferences.closeAction} options={[['ask',L('每次询问','Ask every time')],['minimize',L('最小化','Minimize')],['close',L('直接关闭','Close app')]]} onChange={v=>{const closeAction=v as CloseAction;void run(()=>setAppPreferences({...appPreferences,closeAction,warnOnClose:closeAction==='ask'}));}}/></span>)}
-   {toggle(L('启动时移到副屏','Open on secondary monitor'),appPreferences.launchOnSecondary,()=>setAppPreferences({...appPreferences,launchOnSecondary:!appPreferences.launchOnSecondary}))}
-   {toggle(L('仲裁开始时自动打开实时窗口','Open live Arbitration window when a run starts'),arbitration.status.autoOpen,async()=>{await invoke('arbitration_set_auto_live',{enabled:!arbitration.status.autoOpen});arbitration.refresh();},!arbitration.canEdit||arbitration.loading)}
-   {toggle(L('显示资产总览','Show Stats page'),appPreferences.statsTabEnabled,()=>setAppPreferences({...appPreferences,statsTabEnabled:!appPreferences.statsTabEnabled}),!preferenceReady)}
+   <div data-setting-section="close-action">{row(L('关闭窗口行为','When closing window'),<span title={L('选择最小化时，右键已最小化的任务栏图标关闭窗口仍会退出应用','When minimized, closing from the already-minimized taskbar button exits the app.')}><ThemeSelect label={L('关闭窗口行为','When closing window')} disabled={!preferenceReady||working} value={appPreferences.closeAction} options={[['ask',L('每次询问','Ask every time')],['minimize',L('最小化','Minimize')],['close',L('直接关闭','Close app')]]} onChange={v=>{const closeAction=v as CloseAction;void run(()=>setAppPreferences({...appPreferences,closeAction,warnOnClose:closeAction==='ask'}));}}/></span>)}</div>
+   <div data-setting-section="secondary-monitor">{toggle(L('启动时移到副屏','Open on secondary monitor'),appPreferences.launchOnSecondary,()=>setAppPreferences({...appPreferences,launchOnSecondary:!appPreferences.launchOnSecondary}),!preferenceReady)}</div>
+   <div data-setting-section="arb-auto-live">{toggle(L('仲裁开始时自动打开实时窗口','Open live Arbitration window when a run starts'),arbitration.status.autoOpen,async()=>{await invoke('arbitration_set_auto_live',{enabled:!arbitration.status.autoOpen});arbitration.refresh();},!arbitration.canEdit||arbitration.loading)}</div>
+   <div data-setting-section="stats-tab">{toggle(L('显示资产总览','Show Stats page'),appPreferences.statsTabEnabled,()=>setAppPreferences({...appPreferences,statsTabEnabled:!appPreferences.statsTabEnabled}),!preferenceReady)}</div>
    {preferenceError&&<p role="alert">{preferenceError}</p>}
    </>,'welcome')}
    {group(L('显示与动效','Display & motion'),<>
@@ -241,26 +233,26 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    </>,'zoom')}
    {group(L('库存与精通','Inventory & mastery'),<>
     {toggle(L('铸造厂、库存和遗物默认显示全部物品','Show all items by default in the Foundry, Inventory and Relic tabs'),appPreferences.fullInventoryExperienceEnabled,()=>setAppPreferences({...appPreferences,fullInventoryExperienceEnabled:!appPreferences.fullInventoryExperienceEnabled}),!preferenceReady)}
-    {toggle(L('铸造厂正在制造项目显示进度','Show build progress on crafting Foundry cards'),craftProgressStyle!=='off',()=>setCraftProgressStyle(craftProgressStyle==='off'?'bar':'off'),false,L('开启后，铸造厂中正在锻造或待领取的装备将按实时制造进度展示，支持进度条或整卡百分比填充两种样式。','When enabled, actively crafting or claimable Foundry cards visualize real-time build progress as either a progress bar or a full-card percentage fill.'))}
+    <div data-setting-section="craft-progress">{toggle(L('铸造厂正在制造项目显示进度','Show build progress on crafting Foundry cards'),craftProgressStyle!=='off',()=>setCraftProgressStyle(craftProgressStyle==='off'?'bar':'off'),false,L('开启后，铸造厂中正在锻造或待领取的装备将按实时制造进度展示，支持进度条或整卡百分比填充两种样式。','When enabled, actively crafting or claimable Foundry cards visualize real-time build progress as either a progress bar or a full-card percentage fill.'))}</div>
     {craftProgressStyle!=='off'&&row(L('制造进度渲染样式','Build progress display style'),<ThemeSelect label={L('制造进度渲染样式','Build progress display style')} value={craftProgressStyle} options={[['bar',L('进度条','Progress bar')],['card_fill',L('整卡百分比填充','Full-card percentage fill')]]} onChange={v=>setCraftProgressStyle(v as FoundryCraftProgressStyle)}/>)}
-    {toggle(L('隐藏创始人装备','Hide Founders items'),mastery.hideFounders,()=>setMastery({...mastery,hideFounders:!mastery.hideFounders}))}
+    <div data-setting-section="mastery-prefs">{toggle(L('隐藏创始人装备','Hide Founders items'),mastery.hideFounders,()=>setMastery({...mastery,hideFounders:!mastery.hideFounders}))}</div>
     {toggle(L('计入需要 Forma 的等级经验','Include levels requiring Forma'),mastery.includeForma,()=>setMastery({...mastery,includeForma:!mastery.includeForma}))}
     {toggle(L('精通助手启用多重预段位进度条','Show multi-layer projected Mastery Rank bar'),mastery.showProjectedRank,()=>setMastery({...mastery,showProjectedRank:!mastery.showProjectedRank}))}
    </>,'full-inventory')}
-   <MarketPreferences/>
+   <div data-setting-section="market-prefs"><MarketPreferences/></div>
    {group(L('语言','Language'),row(L('界面语言','Interface language'),<ThemeSelect label={L('界面语言','Interface language')} value={currentLanguagePreference()} disabled={working} options={[['auto',L('跟随 Warframe','Follow Warframe')],...languages.map(l=>[l.id,l.name] as const)]} onChange={v=>void run(()=>onLanguageChange(v))}/>),'language')}
   </>}
   {tab==='overlays'&&<OverlaySettings/>}
-  {tab==='notifications'&&<div data-ordis-denylist="true"><NotificationPreferences/></div>}
+  {tab==='notifications'&&<div data-setting-section="notif-delivery" data-ordis-denylist="true"><NotificationPreferences/></div>}
   {tab==='ordis'&&<OrdisReactionSettings initialSubTab={ordisSubTab} subTabSeq={ordisSubTabSeq}/>}
   {tab==='themes'&&<ThemeSettings/>}
   {tab==='premium'&&<>
    {group(L('数据采集与同步','Data collection & sync'),<>
     {toggle(L('自动同步游戏数据','Automatically sync game data'),collector.status.enabled,async()=>{collector.setStatus(await invoke('collector_set_enabled',{enabled:!collector.status.enabled}));},!native||collector.status.code==='preview',L('游玩 Warframe 时自动同步库存、铸造厂队列与段位进度。','Automatically sync inventory, Foundry queue, and Mastery progress while playing Warframe.'))}
     {row(L('账户同步','Account sync'),<button className="motionOrokinSheen" disabled={!native||working||!collector.status.enabled||collector.status.scanCode==='helper-fetching'} onClick={()=>void run(async()=>{if(!await invoke<boolean>('collector_request_refresh'))throw Error(L('请先开启自动同步','Enable automatic sync first'));showSuccessToast(L('已请求同步','Sync requested'));})}>{L('立即同步','Sync now')}</button>)}
-    {toggle(L('记录资产统计','Record asset statistics'),appPreferences.recordStats,()=>setAppPreferences({...appPreferences,recordStats:!appPreferences.recordStats}))}
-    {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>void run(()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback})),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'),undefined,true)}
-    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>void run(()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback})),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'),undefined,true)}
+    {toggle(L('记录资产统计','Record asset statistics'),appPreferences.recordStats,()=>setAppPreferences({...appPreferences,recordStats:!appPreferences.recordStats}),!preferenceReady)}
+    {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback}),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'),undefined,true)}
+    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback}),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'),undefined,true)}
    </>,'auto-sync')}
    <div data-setting-section="account-profiles" data-ordis-denylist="true"><AccountProfiles/></div>
    {group(L('数据导出','Data export'),<div className="settingsPremiumFeature"><div><strong>{L('导出所有数据','Export all my data')}</strong><p className="settingsHint">{L('保存一份已记录的数据到桌面','Save a copy of your recorded data to your desktop')}</p></div><button disabled={!onExport||exportBusy} onClick={()=>void run(async()=>{const result=await onExport?.();if(result!==false&&result!==undefined){const text=L('数据导出已完成','Data export completed');showSuccessToast(text);}})}>{L('导出到桌面','Export to desktop')}</button></div>,'data-export-import')}

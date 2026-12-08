@@ -1,4 +1,5 @@
 import {invoke,isTauri} from '@tauri-apps/api/core';
+import {emit,listen} from '@tauri-apps/api/event';
 import {registerUiLangResolver} from './api.ts';
 import {localizeBackendError,type BackendErrorLang} from './backendErrorModel.ts';
 import {registerTauriCoreLangResolver} from './tauriCoreLocalized.ts';
@@ -16,19 +17,52 @@ export function currentLanguagePreference(){
 async function launcherLanguage(){
  try{return isTauri()?launcherUiLanguage(await invoke('warframe_launcher_language')):'en';}catch{return 'en';}
 }
-export async function changeUiLanguage(preference:string){
+function registerLanguagePacks(list:ReturnType<typeof readLanguagePacks>){
+ for(const pack of list){
+  i18n.addResourceBundle(pack.id,'translation',pack.messages,true,true);
+ }
+}
+async function applyLanguagePreference(preference:string,persist:boolean,broadcast:boolean){
  try{packs=readLanguagePacks(localStorage.getItem(packsKey));}catch{}
+ registerLanguagePacks(packs);
  const valid=languagePreference(preference,[...builtinLanguages,...packs]);
  const language=valid===followWarframeLanguage?await launcherLanguage():valid;
- try{localStorage.setItem(languageKey,valid);}catch{}
- await i18n.changeLanguage(language);
- document.documentElement.lang=language;
+ if(persist){
+  try{localStorage.setItem(languageKey,valid);}catch{}
+ }
+ if(i18n.language!==language||!i18n.hasResourceBundle(language,'translation')){
+  await i18n.changeLanguage(language);
+ }
+ if(typeof document!=='undefined'&&document.documentElement){
+  document.documentElement.lang=language;
+ }
+ if(broadcast&&isTauri()){
+  void emit('language-updated',{language:valid}).catch(()=>{});
+ }
+}
+export async function changeUiLanguage(preference:string){
+ await applyLanguagePreference(preference,true,true);
 }
 export const i18nReady=(async()=>{
  const preference=currentLanguagePreference();
  const language=preference===followWarframeLanguage?await launcherLanguage():preference;
  await i18n.use(initReactI18next).init({lng:language,fallbackLng:'en',resources:{'zh-CN':{translation:zh},en:{translation:en},...Object.fromEntries(packs.map(p=>[p.id,{translation:p.messages}]))},interpolation:{escapeValue:false}});
- document.documentElement.lang=language;
+ if(typeof document!=='undefined'&&document.documentElement){
+  document.documentElement.lang=language;
+ }
+ if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+  window.addEventListener('storage',(e:StorageEvent)=>{
+   if(e.key===languageKey||e.key===packsKey||e.key===null){
+    void applyLanguagePreference(currentLanguagePreference(),false,false);
+   }
+  });
+ }
+ if(isTauri()){
+  void listen<{language?:string}>('language-updated',event=>{
+   const next=typeof event.payload?.language==='string'?event.payload.language.trim():'';
+   if(next)void applyLanguagePreference(next,false,false);
+  }).catch(()=>{});
+ }
 })();
 export function currentUiLang():BackendErrorLang{
  const lang=String(i18n.resolvedLanguage||i18n.language||'').toLowerCase();

@@ -215,11 +215,10 @@ pub fn probe_all() -> Result<NetworkCheckReport, String> {
 }
 
 pub fn probe_all_with_timeout(timeout: Duration) -> Result<NetworkCheckReport, String> {
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(timeout)
-        .timeout(timeout)
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("MIRROR_CLIENT_INIT_FAILED", e))?;
+    let client = crate::assistant_proxy::build_system_blocking_client(|b| {
+        b.connect_timeout(timeout).timeout(timeout)
+    })
+    .map_err(|e| crate::i18n_error::with_detail("MIRROR_CLIENT_INIT_FAILED", e))?;
 
     let probes = std::thread::scope(|scope| {
         let handles: Vec<_> = MirrorId::ALL

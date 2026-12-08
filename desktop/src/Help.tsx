@@ -3,7 +3,7 @@ import {mirrorLabel,mirrorProbeSummary,networkCheckSummary,safeUpdateError,type 
 import DiagnosticTools from './DiagnosticTools';
 import {connectionChecks,inventoryFailureText} from './connectionDiagnostics';
 import LocalGuide,{type GuideTopic} from './LocalGuide';
-import {useState,useEffect,useRef,type RefObject} from 'react';
+import {useState,useEffect,useRef} from 'react';
 import {createPortal} from 'react-dom';
 import {AnimatePresence,m} from 'motion/react';
 import {useTranslation} from 'react-i18next';
@@ -20,14 +20,15 @@ import {freshAccount} from './dataFreshness';
 import MarketIcon from './MarketIcon';
 import ChangelogModal from './ChangelogModal';
 import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import metadata from '../package.json';
 import {communityThemes} from './themeCatalog';
-import {appearanceKey,languageKey,readAppearance} from './settingsModel';
+import {languageKey} from './settingsModel';
 import {useTheme} from './useTheme';
+import {useMotionPreferences} from './useMotionPreferences';
 import {currentLanguagePreference} from './i18n';
 import './help.css';
 
-const APPEARANCE_STORAGE_KEY=appearanceKey;
 const LANGUAGE_STORAGE_KEY=languageKey;
 
 type WelcomeThemeOption={
@@ -37,28 +38,6 @@ type WelcomeThemeOption={
  accent:string;
  raw:unknown;
 };
-
-function useDialogFocusTrap(containerRef:RefObject<HTMLElement|null>){
- useEffect(()=>{
-  const prev=document.activeElement as HTMLElement|null;
-  const node=containerRef.current;
-  if(!node)return;
-  const selector='a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
-  const focusables=()=>Array.from(node.querySelectorAll<HTMLElement>(selector)).filter(el=>!el.hidden&&el.offsetParent!==null);
-  (focusables()[0]??node).focus();
-  const onKeyDown=(e:KeyboardEvent)=>{
-   if(e.key==='Tab'&&!e.defaultPrevented){
-    const items=focusables();
-    if(!items.length){e.preventDefault();node.focus();return;}
-    const first=items[0],last=items[items.length-1],active=document.activeElement as HTMLElement|null;
-    if(e.shiftKey){if(!active||active===first||!node.contains(active)){e.preventDefault();last.focus();}}
-    else if(!active||active===last||!node.contains(active)){e.preventDefault();first.focus();}
-   }
-  };
-  document.addEventListener('keydown',onKeyDown);
-  return()=>{document.removeEventListener('keydown',onKeyDown);if(prev&&prev.isConnected)prev.focus();};
- },[containerRef]);
-}
 
 const tourKey='myframe.welcome.seen.v1';
 export function replayWelcome(){window.dispatchEvent(new Event('myframe-welcome'));}
@@ -89,15 +68,16 @@ function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number
  const ref=useRef<HTMLElement>(null),body=useRef<HTMLDivElement>(null);
  const collector=useCollector();
  const [activeTheme,setActiveTheme]=useTheme();
+ const {preferences:motionPreferences,setMode:setMotionMode}=useMotionPreferences();
  const [langPref,setLangPref]=useState(()=>{try{return currentLanguagePreference();}catch{return 'auto';}});
  const selectedThemeName=activeTheme?.name??null;
- const [reducedMotionPref,setReducedMotionPref]=useState<boolean>(()=>{try{return readAppearance(localStorage.getItem(APPEARANCE_STORAGE_KEY)).reducedMotion;}catch{return false;}});
+ const reducedMotionPref=motionPreferences.mode==='reduced';
  const [quickThemes]=useState<WelcomeThemeOption[]>(()=>communityThemes.filter(t=>['Midnight Abyss','Orokin','High Contrast','WFMarket Light','Discord Light'].includes(t.name)).slice(0,5).map(t=>({name:t.name,author:t.author,bg:t.palette['color-bg-1'],accent:t.palette['color-tab-active'],raw:t})));
  const [syncBusy,setSyncBusy]=useState(false);
  const [syncMsg,setSyncMsg]=useState('');
 
  useEscapeHandler(true,onClose);
- useDialogFocusTrap(ref);
+ useFocusTrap(true,ref);
  useEffect(()=>{body.current?.scrollTo({top:0});},[step]);
 
  const ready=freshAccount(collector.status,Date.now());
@@ -120,14 +100,7 @@ function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number
  };
 
  const toggleReducedMotion=()=>{
-  const next=!reducedMotionPref;
-  setReducedMotionPref(next);
-  try{
-   const raw=localStorage.getItem(APPEARANCE_STORAGE_KEY);
-   const prev=raw?JSON.parse(raw) as Record<string,unknown>:{accent:'violet'};
-   localStorage.setItem(APPEARANCE_STORAGE_KEY,JSON.stringify({...prev,reducedMotion:next}));
-   window.dispatchEvent(new Event(APPEARANCE_STORAGE_KEY));
-  }catch{}
+  setMotionMode(reducedMotionPref?'follow-theme':'reduced');
  };
 
  const handleEnableSync=async()=>{
@@ -312,7 +285,7 @@ function ConnectionHelp({onClose,onGuide}:{onClose:()=>void;onGuide:()=>void}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a; const motion = useMotion(), { reduced } = motion;
  const {status}=useCollector(),ref=useRef<HTMLElement>(null),[diagnostics,setDiagnostics]=useState<Record<string,unknown>|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  useEscapeHandler(true,onClose);
- useDialogFocusTrap(ref);
+ useFocusTrap(true,ref);
  const alive=useRef(true);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  async function retrySync(){if(!native||busy)return;setBusy(true);setError('');try{await requestGameSync(invoke);const data=await invoke<Record<string,unknown>>('app_diagnostics');if(alive.current)setDiagnostics(data);}catch(e){if(alive.current)setError(String(e));}finally{if(alive.current)setBusy(false);}}
  async function inspect(){if(!native)return;setBusy(true);setError('');try{const data=await invoke<Record<string,unknown>>('app_diagnostics');if(alive.current)setDiagnostics(data);}catch(e){if(alive.current)setError(String(e));}finally{if(alive.current)setBusy(false);}}useEffect(()=>{void inspect();},[]);

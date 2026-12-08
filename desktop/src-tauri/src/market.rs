@@ -9,11 +9,29 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[derive(Clone, Copy)]
+struct WriteGuard {
+    id: u64,
+    in_flight: bool,
+    updated_at: Instant,
+}
+impl WriteGuard {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            in_flight: true,
+            updated_at: Instant::now(),
+        }
+    }
+    fn blocks(&self) -> bool {
+        self.in_flight || self.updated_at.elapsed() < Duration::from_secs(30)
+    }
+}
 struct Gateway {
     client: reqwest::blocking::Client,
     cache: HashMap<String, (Instant, Value)>,
     session: Option<Session>,
-    writes: HashMap<String, Instant>,
+    writes: HashMap<String, WriteGuard>,
     credential_path: Option<PathBuf>,
     restore_attempt: Option<Instant>,
     restore_allowed: bool,
@@ -32,6 +50,7 @@ static CRED_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static SESSION_STOP: OnceLock<Mutex<Option<mpsc::SyncSender<()>>>> = OnceLock::new();
 static SESSION_EPOCH: AtomicU64 = AtomicU64::new(1);
+static NEXT_WRITE_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 fn invalidate_presence_on(epoch_counter: &AtomicU64, notify_presence: bool) {
     epoch_counter.fetch_add(1, Ordering::SeqCst);
@@ -57,6 +76,17 @@ fn segment(s: &str) -> Result<&str, String> {
         || !s
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
+    }
+    Ok(s)
+}
+fn weapon_slug(s: &str) -> Result<&str, String> {
+    if s.is_empty()
+        || s.len() > 100
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'(' | b')'))
     {
         return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
     }
@@ -327,6 +357,20 @@ struct Session {
     platform: String,
     profile: Value,
 }
+static MARKET_CLIENT_CACHE: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> =
+    OnceLock::new();
+
+fn market_http_client(fallback: &reqwest::blocking::Client) -> reqwest::blocking::Client {
+    let cache = MARKET_CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+        builder
+            .timeout(Duration::from_secs(25))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("MyFrame/0.5.0 (desktop companion)")
+    })
+    .unwrap_or_else(|_| fallback.clone())
+}
+
 fn new_gateway()->Gateway {
     Gateway {
             client: reqwest::blocking::Client::builder()
@@ -465,14 +509,16 @@ fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> u64 {
         .unwrap_or(10)
 }
 fn clear_opposite_group_write(
-    writes: &mut HashMap<String, Instant>,
+    writes: &mut HashMap<String, WriteGuard>,
     key: &str,
     platform: &str,
     body: &Value,
 ) {
     if let Some(vis) = body.get("visible").and_then(Value::as_bool) {
         let opposite = format!("update_group:{key}:{platform}:{}", json!({"visible": !vis}));
-        writes.remove(&opposite);
+        if writes.get(&opposite).is_some_and(|w| !w.in_flight) {
+            writes.remove(&opposite);
+        }
     }
 }
 fn should_release_write_fingerprint(status: u16, result: &Result<Value, String>) -> bool {
@@ -893,6 +939,7 @@ pub(crate) fn diagnostic_state()->Value {
 fn session_status(g: &Gateway) -> Value {
     let mut view = session_view(g.session.as_ref());
     view["remembered"] = json!(g.remembered);
+    view["restoring"] = json!(g.restore_in_flight);
     view["sessionError"] = json!(g.session_error);
     if g.session.is_none() && g.remembered {
         if let Some(platform) = &g.remembered_platform {
@@ -1066,7 +1113,8 @@ fn restore_session_with_gate(
             epoch_counter.load(Ordering::SeqCst),
         )
     };
-    let (client, cred_path, expected_epoch) = snapshot;
+    let (fallback_client, cred_path, expected_epoch) = snapshot;
+    let client = market_http_client(&fallback_client);
     let in_flight = InFlightFlag::Restore(target_gate);
 
     let loaded = {
@@ -1074,7 +1122,15 @@ fn restore_session_with_gate(
         crate::market_credentials::load(&cred_path)
     };
     let saved = match loaded {
-        Ok(Some(saved)) => saved,
+        Ok(Some(saved)) => {
+            if let Ok(mut g) = target_gate.lock() {
+                if epoch_counter.load(Ordering::SeqCst) == expected_epoch {
+                    g.remembered = true;
+                    g.remembered_platform = Some(saved.platform.clone());
+                }
+            }
+            saved
+        }
         Ok(None) => {
             if let Ok(mut g) = target_gate.lock() {
                 g.restore_in_flight = false;
@@ -1215,6 +1271,7 @@ fn prepare_session_update(g:&Gateway,path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 pub(crate) fn prepare_update(path:&std::path::Path)->Result<(),String>{
+    let _io = cred_io_lock();
     let g=gate().lock().map_err(|_|crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
     prepare_session_update(&g,path)
 }
@@ -1331,7 +1388,8 @@ fn refresh_connected_session_with_gate(
         g.refresh_in_flight = true;
         snap
     };
-    let (client, token, platform, expected, expected_epoch) = snapshot;
+    let (fallback_client, token, platform, expected, expected_epoch) = snapshot;
+    let client = market_http_client(&fallback_client);
     let in_flight = InFlightFlag::Refresh(target_gate);
 
     let outcome = fetch(&client, &token, &platform);
@@ -1568,10 +1626,11 @@ pub async fn market_login(
         {
             return Err(crate::i18n_error::code("MARKET_LOGIN_INPUT_INVALID"));
         }
-        let (client, login_epoch) = {
+        let (fallback_client, login_epoch) = {
             let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
             (g.client.clone(), SESSION_EPOCH.load(Ordering::SeqCst))
         };
+        let client = market_http_client(&fallback_client);
         pace(false)?;
         let mut trace = crate::diagnostics::RequestTrace::begin(
             "signin",
@@ -1814,7 +1873,7 @@ fn validate_auction(action: &str, b: &Value) -> Result<(), String> {
         }) {
             return Err(crate::i18n_error::code("MARKET_AUCTION_RIVEN_FIELD_UNKNOWN"));
         }
-        segment(
+        weapon_slug(
             b["item"]["weapon_url_name"]
                 .as_str()
                 .ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_WEAPON_MISSING"))?,
@@ -1876,7 +1935,7 @@ fn validate_auction(action: &str, b: &Value) -> Result<(), String> {
 }
 fn search_path(key: &str, b: &Value) -> Result<String, String> {
     let weapon = b["weapon"].as_str().unwrap_or(key);
-    segment(weapon)?;
+    weapon_slug(weapon)?;
     let mut url = reqwest::Url::parse("https://api.warframe.market/v1/auctions/search").unwrap();
     {
         let mut q = url.query_pairs_mut();
@@ -2033,10 +2092,24 @@ fn listing_inventory_guard_matches(current: &Value, expected: &Value) -> bool {
     true
 }
 
-fn release_write_fingerprint(write: bool, fingerprint: &str) {
+fn release_write_fingerprint(write: bool, fingerprint: &str, write_id: u64) {
     if write {
         if let Ok(mut g) = gate().lock() {
-            g.writes.remove(fingerprint);
+            if g.writes.get(fingerprint).is_some_and(|w| w.id == write_id) {
+                g.writes.remove(fingerprint);
+            }
+        }
+    }
+}
+fn finish_write_in_flight(write: bool, fingerprint: &str, write_id: u64) {
+    if write {
+        if let Ok(mut g) = gate().lock() {
+            if let Some(entry) = g.writes.get_mut(fingerprint) {
+                if entry.id == write_id {
+                    entry.in_flight = false;
+                    entry.updated_at = Instant::now();
+                }
+            }
         }
     }
 }
@@ -2086,7 +2159,7 @@ fn request_scoped(
     let write = method != "GET";
     let fingerprint = format!("{action}:{key}:{platform}:{body}");
 
-    let (client, mut token, session_epoch, has_session, verification_state, ck) = {
+    let (fallback_client, mut token, session_epoch, has_session, verification_state, ck, write_id) = {
         let mut g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         let session_epoch = SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
         // Compare while holding the same lock as login/logout before snapshotting credentials.
@@ -2118,18 +2191,19 @@ fn request_scoped(
                 }
             }
         }
+        let mut write_id = 0u64;
         if write {
             if g.writes
                 .get(&fingerprint)
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+                .is_some_and(WriteGuard::blocks)
             {
                 return Err(crate::i18n_error::code("MARKET_WRITE_DUPLICATE"));
             }
             if g.writes.len() > 200 {
-                g.writes
-                    .retain(|_, at| at.elapsed() < Duration::from_secs(30));
+                g.writes.retain(|_, guard| guard.blocks());
             }
-            g.writes.insert(fingerprint.clone(), Instant::now());
+            write_id = NEXT_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+            g.writes.insert(fingerprint.clone(), WriteGuard::new(write_id));
         }
         (
             g.client.clone(),
@@ -2138,8 +2212,10 @@ fn request_scoped(
             g.session.is_some(),
             g.session.as_ref().and_then(|s| verification(&s.profile)),
             ck,
+            write_id,
         )
     };
+    let client = market_http_client(&fallback_client);
 
     if let Some((app, expected_inventory, expected_orders)) = guards.as_ref() {
         let guard_result: Result<(), String> = (|| {
@@ -2149,18 +2225,53 @@ fn request_scoped(
                 return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
             }
             let guard_token = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
-            let response = client
+            let pre_res = client
                 .get("https://api.warframe.market/v2/orders/my")
                 .header("Platform", &platform)
+                .header("Accept", "application/json")
+                .header("Language", "en")
+                .header("auth_type", "header")
                 .bearer_auth(guard_token)
                 .send()
                 .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_FAILED"))?;
-            if !response.status().is_success() {
-                return Err(crate::i18n_error::code("MARKET_PRECHECK_REJECTED"));
+            let pre_status = pre_res.status().as_u16();
+            let pre_html = is_html_response(&pre_res);
+            let pre_retry = (pre_status == 429).then(|| retry_after_seconds(pre_res.headers()));
+            let rotated_guard = if (200..300).contains(&pre_status) {
+                extract_rotated_token(pre_res.headers())
+            } else {
+                None
+            };
+            let pre_parsed = response(pre_res);
+            if let Some(seconds) = pre_retry {
+                crate::wm_rate::backoff(seconds);
             }
-            let rotated_guard = extract_rotated_token(response.headers());
-            let value = read_bounded_json(response)
-                .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_DATA_INVALID"))?;
+            let value = match pre_parsed {
+                Ok(v) => v,
+                Err(_) => {
+                    if pre_status == 401 && !pre_html {
+                        let (clear_path, expired) = {
+                            let Ok(mut g) = gate().lock() else {
+                                return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
+                            };
+                            if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
+                                && g.session.is_some()
+                            {
+                                (expire_session_memory(&mut g), true)
+                            } else {
+                                (None, false)
+                            }
+                        };
+                        if let Some(p) = clear_path {
+                            clear_expired_credentials_outside_gate(p);
+                        }
+                        if expired {
+                            emit_session_changed();
+                        }
+                    }
+                    return Err(crate::i18n_error::code("MARKET_PRECHECK_REJECTED"));
+                }
+            };
             if let Some(new_token) = rotated_guard {
                 let should_persist = {
                     let Ok(mut g) = gate().lock() else {
@@ -2191,19 +2302,19 @@ fn request_scoped(
             Ok(())
         })();
         if let Err(error) = guard_result {
-            release_write_fingerprint(write, &fingerprint);
+            release_write_fingerprint(write, &fingerprint, write_id);
             return Err(error);
         }
     }
 
     if let Err(error) = pace(action == "rivens") {
-        release_write_fingerprint(write, &fingerprint);
+        release_write_fingerprint(write, &fingerprint, write_id);
         return Err(error);
     }
     if (auth || expected.is_some())
         && SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch
     {
-        release_write_fingerprint(write, &fingerprint);
+        release_write_fingerprint(write, &fingerprint, write_id);
         return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
     }
 
@@ -2226,7 +2337,10 @@ fn request_scoped(
         .header("Language", if action == "items" { "zh-hans" } else { "en" })
         .header("auth_type", "header");
     if auth {
-        let t = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
+        let Some(t) = token.as_deref() else {
+            release_write_fingerprint(write, &fingerprint, write_id);
+            return Err(crate::i18n_error::code("MARKET_LOGIN_REQUIRED"));
+        };
         req = req.header(
             "Authorization",
             format!(
@@ -2243,6 +2357,7 @@ fn request_scoped(
         req = req.json(&body);
     }
     let r = req.send().map_err(|e| {
+        finish_write_in_flight(write, &fingerprint, write_id);
         trace.network(&e);
         let err_code = if write {
             "MARKET_WRITE_CONNECT_FAILED"
@@ -2351,8 +2466,17 @@ fn request_scoped(
             }
         }
 
-        if write && should_release_write_fingerprint(status, &result) {
-            g.writes.remove(&fingerprint);
+        if write {
+            if should_release_write_fingerprint(status, &result) {
+                if g.writes.get(&fingerprint).is_some_and(|w| w.id == write_id) {
+                    g.writes.remove(&fingerprint);
+                }
+            } else if let Some(entry) = g.writes.get_mut(&fingerprint) {
+                if entry.id == write_id {
+                    entry.in_flight = false;
+                    entry.updated_at = Instant::now();
+                }
+            }
         }
 
         if !auth {
@@ -2539,9 +2663,9 @@ mod bulk_context_tests {
         let hide_fp = "update_group:all:pc:{\"visible\":false}".to_string();
         let show_fp = "update_group:all:pc:{\"visible\":true}".to_string();
         let other_fp = "update:o1:pc:{\"visible\":false}".to_string();
-        writes.insert(hide_fp.clone(), Instant::now());
-        writes.insert(show_fp.clone(), Instant::now());
-        writes.insert(other_fp.clone(), Instant::now());
+        writes.insert(hide_fp.clone(), WriteGuard { id: 1, in_flight: false, updated_at: Instant::now() });
+        writes.insert(show_fp.clone(), WriteGuard { id: 2, in_flight: false, updated_at: Instant::now() });
+        writes.insert(other_fp.clone(), WriteGuard { id: 3, in_flight: false, updated_at: Instant::now() });
 
         clear_opposite_group_write(&mut writes, "all", "pc", &json!({"visible": true}));
         assert!(!writes.contains_key(&hide_fp));
@@ -3059,10 +3183,10 @@ mod async_session_tests {
         http_response_with(status,"application/json",None,body)
     }
     #[test] fn real_http_refusal_releases_dedup_but_server_failure_keeps_the_guard(){
-        let mut g=new_gateway();let key="synthetic-order";g.writes.insert(key.into(),Instant::now());
+        let mut g=new_gateway();let key="synthetic-order";g.writes.insert(key.into(),WriteGuard::new(1));
         let refused=http_response(403,r#"{"data":null,"error":{"request":["app.errors.forbidden"]}}"#);
         assert!(handle_market_response(&mut g,true,true,true,key,refused).unwrap_err().contains("app.errors.forbidden"));assert!(!g.writes.contains_key(key));
-        g.writes.insert(key.into(),Instant::now());let unknown=http_response(503,"{}");
+        g.writes.insert(key.into(),WriteGuard::new(2));let unknown=http_response(503,"{}");
         assert!(handle_market_response(&mut g,true,true,true,key,unknown).is_err());assert!(g.writes.contains_key(key));
     }
     #[test] fn successful_write_clears_dedup_while_uncertain_outcome_retains_it(){
@@ -3070,13 +3194,13 @@ mod async_session_tests {
         let key = "create:item:pc:{}";
 
         // 2xx success releases the write fingerprint immediately.
-        g.writes.insert(key.into(), Instant::now());
+        g.writes.insert(key.into(), WriteGuard::new(1));
         let ok = http_response(200, r#"{"data":{"id":"order-1"}}"#);
         assert!(handle_market_response(&mut g, false, true, true, key, ok).is_ok());
         assert!(!g.writes.contains_key(key));
 
         // 2xx business rejection (`ERR::MARKET_BUSINESS_REJECTED`) also releases the write fingerprint.
-        g.writes.insert(key.into(), Instant::now());
+        g.writes.insert(key.into(), WriteGuard::new(2));
         let biz_err = http_response(200, r#"{"error":{"request":["app.errors.orderLimit"]}}"#);
         assert!(handle_market_response(&mut g, false, true, true, key, biz_err)
             .unwrap_err()
@@ -3084,16 +3208,44 @@ mod async_session_tests {
         assert!(!g.writes.contains_key(key));
 
         // 2xx with unreadable/malformed body is uncertain -> retains 30s dedup guard.
-        g.writes.insert(key.into(), Instant::now());
+        g.writes.insert(key.into(), WriteGuard::new(3));
         let malformed_200 = http_response(200, "not-json");
         assert!(handle_market_response(&mut g, false, true, true, key, malformed_200).is_err());
         assert!(g.writes.contains_key(key));
 
         // 500 server error is uncertain -> retains 30s dedup guard.
-        g.writes.insert(key.into(), Instant::now());
+        g.writes.insert(key.into(), WriteGuard::new(4));
         let server_err = http_response(500, "{}");
         assert!(handle_market_response(&mut g, false, true, true, key, server_err).is_err());
         assert!(g.writes.contains_key(key));
+    }
+    #[test] fn session_status_exposes_restoring_and_weapon_slug_allows_parentheses() {
+        let mut g = new_gateway();
+        g.restore_in_flight = true;
+        assert_eq!(session_status(&g)["restoring"], json!(true));
+        assert!(weapon_slug("dark_split_sword_(dual_swords)").is_ok());
+        assert!(weapon_slug("../escape").is_err());
+        assert!(weapon_slug("bad/path").is_err());
+        let p = search_path("dark_split_sword_(dual_swords)", &json!({})).unwrap();
+        assert!(p.contains("weapon_url_name=dark_split_sword"));
+    }
+    #[test] fn write_guard_blocks_while_in_flight_past_ttl_and_preserves_newer_id() {
+        let mut g = new_gateway();
+        let fp = "create::pc:{\"itemId\":\"a\"}".to_string();
+        g.writes.insert(
+            fp.clone(),
+            WriteGuard {
+                id: 1,
+                in_flight: true,
+                updated_at: Instant::now() - Duration::from_secs(31),
+            },
+        );
+        assert!(g.writes.get(&fp).is_some_and(WriteGuard::blocks));
+        g.writes.insert(fp.clone(), WriteGuard::new(2));
+        if g.writes.get(&fp).is_some_and(|w| w.id == 1) {
+            g.writes.remove(&fp);
+        }
+        assert_eq!(g.writes.get(&fp).map(|w| w.id), Some(2));
     }
     #[test] fn write_evicts_only_matching_platform_order_book_cache_entries(){
         let mut cache = HashMap::new();

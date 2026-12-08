@@ -192,11 +192,14 @@ def reward_screen_closed(line):
     ))
 
 
-def reward_screen_visible(lines, height):
+def reward_screen_visible(lines, height, menu_scale=None):
     # Explicit screen title is required for recovery without a log event.
     # Prime names alone also occur in inventory, chat and relic selection.
+    scale = _effective_menu_scale(height, menu_scale)
+    min_y = max(0.0, _scale_hud_coord(0.0, scale) * height - 1.0)
+    max_y = _scale_hud_coord(0.22, scale) * height
     title = ''.join(normalize(line['text']) for line in lines
-                    if line['y'] < .18 * height and line.get('confidence', 0) >= .85)
+                    if min_y <= line['y'] <= max_y and line.get('confidence', 0) >= .85)
     return (('虚空裂缝' in title or '虛空裂縫' in title) and
             any(word in title for word in ('奖励', '獎勵', '报酬', '報酬'))) or (
                 'voidfissure' in title and 'reward' in title)
@@ -377,18 +380,34 @@ def reward_scale_settings(path):
     return json.loads(raw.decode('utf-8-sig'))
 
 
+def reward_ocr_bands(width, height, settings):
+    top, bottom = reward_scale_bounds(height, settings)
+    _, top_vp, _, vh = hud_viewport(width, height)
+    scale = _effective_menu_scale(height, settings)
+    b0_start = min(height, top_vp + int(_scale_hud_coord(0.0, scale) * vh))
+    b0_end = max(b0_start, min(height, top_vp + max(1, int(_scale_hud_coord(.22, scale) * vh))))
+    b1_start = min(height, int(max(top, bottom - .12) * height))
+    b1_end = max(b1_start, min(height, int(min(.6, bottom + .04) * height)))
+    if b0_end >= b1_start:
+        return [(min(b0_start, b1_start), max(b0_end, b1_end))]
+    return [(b0_start, b0_end), (b1_start, b1_end)]
+
+
 def reward_ocr(engine, image, settings):
     """Read title + reward strip together, preserving original coordinates."""
     from PIL import Image
     import numpy as np
-    top, bottom = reward_scale_bounds(image.height, settings)
-    bands = [(int(.035*image.height), int(.15*image.height)),
-             (int(max(top,bottom-.12)*image.height), int(min(.6,bottom+.04)*image.height))]
-    canvas = Image.new('RGB', (image.width, sum(b-a for a,b in bands)))
+    bands = reward_ocr_bands(image.width, image.height, settings)
+    total_h = sum(b - a for a, b in bands)
+    if total_h <= 0:
+        return []
+    canvas = Image.new('RGB', (image.width, total_h))
     offset, mapping = 0, []
-    for a,b in bands:
-        canvas.paste(image.crop((0,a,image.width,b)), (0,offset))
-        mapping.append((offset,offset+b-a,a));offset+=b-a
+    for a, b in bands:
+        if b > a:
+            canvas.paste(image.crop((0, a, image.width, b)), (0, offset))
+            mapping.append((offset, offset + b - a, a))
+            offset += b - a
     result,_ = engine(np.asarray(canvas)[:,:,::-1].copy())
     lines=lines_from_ocr(result)
     for line in lines:
@@ -1161,21 +1180,21 @@ def main():
                             scheduler.record_reward_result(False, time.monotonic(), dark=True)
                             status('watching' if args.log.exists() else 'waiting-log')
                             continue
-                        lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
-                        matched = bool(cards and relic_selection_era(lines, *image.size, menu_scale=settings) is None)
+                        lines, cards, used_scale = recognize_reward_frame(engine, image, aliases, settings)
+                        matched = bool(cards and relic_selection_era(lines, *image.size, menu_scale=used_scale) is None)
                         if matched:
                             capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                         if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
                             capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
                     elif action == 'selection':
                         lines = selection_title_ocr(engine, image, menu_scale=settings)
-                        reward_visible = reward_screen_visible(lines, image.height) and not signals.requiem
+                        reward_visible = reward_screen_visible(lines, image.height, menu_scale=settings) and not signals.requiem
                         if reward_visible:
                             if scheduler.reward_session is None:
                                 scheduler.open_reward(time.monotonic(), immediate=True)
                             if not is_dark_frame(image):
-                                reward_lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
-                                matched = bool(cards and relic_selection_era(reward_lines, *image.size, menu_scale=settings) is None)
+                                reward_lines, cards, used_scale = recognize_reward_frame(engine, image, aliases, settings)
+                                matched = bool(cards and relic_selection_era(reward_lines, *image.size, menu_scale=used_scale) is None)
                                 if matched:
                                     capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                                 if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
@@ -1195,18 +1214,18 @@ def main():
                             lines = full_ocr(engine, image)
                             found = emit_riven_events(capture, lines, image.size, scheduler.riven_mode)
                         scheduler.record_riven_result(found, time.monotonic())
-                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                        for candidate in candidates('\n'.join(line['text'] for line in lines)):
                             capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
                     elif action == 'inventory':
                         lines = full_ocr(engine, image)
                         observations = inventory_observations(lines, aliases, *image.size)
                         if confirm.accept(observations):
                             capture.emit('inventory', capturedAt=timestamp(), source='screen-ocr', observations=observations)
-                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                        for candidate in candidates('\n'.join(line['text'] for line in lines)):
                             capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
                     elif action == 'once':
                         lines = reward_ocr(engine, image, settings)
-                        title_visible = reward_screen_visible(lines, image.height)
+                        title_visible = reward_screen_visible(lines, image.height, menu_scale=settings)
                         cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
                         if not title_visible and not cards:
                             lines = full_ocr(engine, image)
@@ -1216,7 +1235,7 @@ def main():
                             kind, fields = selection
                             capture.emit(kind, capturedAt=timestamp(), evidence='synthetic-ocr', **fields)
                         emit_riven_events(capture, lines, image.size, None)
-                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                        for candidate in candidates('\n'.join(line['text'] for line in lines)):
                             capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
                         if cards and relic_selection_era(lines, *image.size, menu_scale=settings) is None:
                             capture.emit('relic', rewardSession=f'{os.getpid()}-{time.monotonic_ns()}', capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)

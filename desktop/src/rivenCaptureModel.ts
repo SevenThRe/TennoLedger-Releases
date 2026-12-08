@@ -89,7 +89,7 @@ export function captureSimilarRequest(card:CapturedRiven|null,weapons:readonly C
   const lowerName=card.weaponName.trim().toLowerCase();
   const entry=weapons.find(w=>w.id===card.weaponId)??weapons.find(w=>w.name.trim().toLowerCase()===lowerName);
   const weaponSlug=entry?.slug??'';
-  if(!/^[a-z0-9_]{1,100}$/.test(weaponSlug)) return null;
+  if(!/^[a-z0-9_()]{1,100}$/.test(weaponSlug)) return null;
   const melee=['melee','zaw'].includes((entry?.category??'').toLowerCase());
   const attrs:{name:string;positive:boolean;required:boolean}[]=[];
   const seen=new Set<string>();

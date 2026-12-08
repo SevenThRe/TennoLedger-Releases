@@ -357,7 +357,9 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
             let anchor_cap = offline_anchor_cap(offline_median);
             let near_offline =
                 values[0].unit_price <= (offline_median * 1.6).max(offline_median + 5.0);
-            let deep_offline_wall = offline_total >= 10;
+            let liquid_tight_active =
+                values.len() >= 4 && values[3].unit_price <= values[0].unit_price * 1.5;
+            let deep_offline_wall = offline_total >= 10 && !liquid_tight_active;
             if values.len() <= 3 || near_offline || deep_offline_wall {
                 values.retain(|v| v.unit_price <= anchor_cap);
             }
@@ -383,6 +385,22 @@ mod tests {
     fn order_status(user: &str, p: f64, qty: u64, status: &str) -> Value {
         json!({"id":format!("{user}-{p}-{qty}-{status}"),"type":"sell","visible":true,"quantity":qty,"perTrade":1,"platinum":p,"user":{"id":user,"status":status}})
     }
+    #[test]
+    fn liquid_vaulted_market_with_ten_offline_sellers_must_not_collapse_to_null() {
+        let mut orders = vec![
+            order("v1", 40.),
+            order("v2", 42.),
+            order("v3", 45.),
+            order("v4", 48.),
+            order("v5", 50.),
+        ];
+        for (i, p) in [6., 7., 7., 7., 7., 7., 7., 8., 8., 8.].into_iter().enumerate() {
+            orders.push(order_status(&format!("off-{i}"), p, 1, "offline"));
+        }
+        let q = calculate(&json!(orders)).unwrap();
+        assert_eq!(q["price"], 42.);
+    }
+
     #[test]
     fn steflos_reference_tracks_competitive_depth_and_normalizes_per_trade() {
         for pack in [1, 2] {
@@ -2241,12 +2259,25 @@ impl PriceEngine {
         self.bump_revision();
         Ok(())
     }
+    fn http_client(&self) -> reqwest::blocking::Client {
+        static PRICE_CLIENT_CACHE: std::sync::OnceLock<
+            Mutex<Option<(String, reqwest::blocking::Client)>>,
+        > = std::sync::OnceLock::new();
+        let cache = PRICE_CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+        crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
+            builder
+                .timeout(Duration::from_secs(8))
+                .connect_timeout(Duration::from_secs(3))
+                .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
+        })
+        .unwrap_or_else(|_| self.client.clone())
+    }
     fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
             return Err("Price engine stopped".into());
         }
         let response = self
-            .client
+            .http_client()
             .get(format!("https://api.warframe.market/v2/orders/item/{slug}"))
             .header("Platform", platform)
             .header("Language", "en")
@@ -2345,7 +2376,7 @@ impl PriceEngine {
             return Err("Price engine stopped".into());
         }
         let response = self
-            .client
+            .http_client()
             .get("https://api.warframe.market/v2/items")
             .header("Language", "zh-hans")
             .send()

@@ -395,12 +395,41 @@ fn parse_open_world_syndicate(
     })
 }
 
+fn normalize_mission_code<'a>(raw: &'a str) -> &'a str {
+    match raw {
+        "MT_EXTERMINATION" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
+        "MT_SURVIVAL" => "Survival",
+        "MT_DEFENSE" => "Defense",
+        "MT_MOBILE_DEFENSE" => "Mobile Defense",
+        "MT_CAPTURE" | "MT_ENDLESS_CAPTURE" => "Capture",
+        "MT_RESCUE" => "Rescue",
+        "MT_SABOTAGE" => "Sabotage",
+        "MT_EXCAVATE" => "Excavation",
+        "MT_TERRITORY" => "Interception",
+        "MT_ASSASSINATION" => "Assassination",
+        "MT_RETRIEVAL" => "Hijack",
+        "MT_HIVE" => "Hive",
+        "MT_INTEL" => "Spy",
+        "MT_DISRUPTION" | "MT_ARTIFACT" => "Disruption",
+        "MT_PURIFY" => "Infested Salvage",
+        "MT_EVACUATION" => "Defection",
+        "MT_ALCHEMY" => "Alchemy",
+        "MT_CORRUPTION" | "MT_VOID_FLOOD" => "Void Flood",
+        "MT_ARMAGEDDON" | "MT_VOID_ARMAGEDDON" => "Void Armageddon",
+        "MT_VOID_CASCADE" => "Void Cascade",
+        "MT_ARENA" => "Arena",
+        "MT_ASSAULT" => "Assault",
+        "MT_CROSSFIRE" => "Crossfire",
+        _ => raw,
+    }
+}
+
 fn resolve_mission_type<'a>(raw_mission: Option<&'a str>, node_id: Option<&str>) -> Option<&'a str> {
     if let Some(trimmed) = raw_mission
         .map(str::trim)
         .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("Unknown"))
     {
-        return Some(trimmed);
+        return Some(normalize_mission_code(trimmed));
     }
     match node_id {
         Some("SolNode850") => Some("Capture"),

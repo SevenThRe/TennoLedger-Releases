@@ -75,4 +75,7 @@ test('captureSimilarRequest resolves weapon slug, melee category, and signed att
  assert.equal(captureAttributePositive({slug:'damage_vs_grineer',name:'Damage to Grineer',nameZh:null,value:1.4,signedValue:1.4,printedSign:'×',unit:'x',rawText:'×1.4 Damage to Grineer',confidence:.95}),true);
  assert.equal(captureAttributePositive({slug:'damage_vs_grineer',name:'Damage to Grineer',nameZh:null,value:0.8,signedValue:0.8,printedSign:'×',unit:'x',rawText:'×0.8 Damage to Grineer',confidence:.95}),false);
  assert.equal(captureSimilarRequest(primary,[]),null);
+ const dssReq=captureSimilarRequest({...primary!,weaponId:'/Lotus/Weapons/Tenno/Melee/Swords/DarkSplitSword',weaponName:'Dark Split-Sword'},[{id:'/Lotus/Weapons/Tenno/Melee/Swords/DarkSplitSword',slug:'dark_split_sword_(dual_swords)',name:'Dark Split-Sword',category:'melee'}]);
+ assert.equal(dssReq?.weaponSlug,'dark_split_sword_(dual_swords)');
+ assert.equal(dssReq?.melee,true);
 });

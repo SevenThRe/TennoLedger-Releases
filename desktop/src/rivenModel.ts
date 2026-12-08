@@ -36,4 +36,22 @@ export function listingFromInventory(selected:Riven,owned:Riven[],form:ListingFo
 export function sampleStats(auctions:Auction[]){const prices=auctions.filter(a=>!a.closed&&a.visible&&Number.isFinite(a.buyout_price)&&a.buyout_price!>0).map(a=>a.buyout_price!).sort((a,b)=>a-b);const n=prices.length;return n?{count:n,min:prices[0],median:n%2?prices[(n-1)/2]:(prices[n/2-1]+prices[n/2])/2}:null;}
 export function auctionId(input:string){if(/^[a-zA-Z0-9_-]{1,100}$/.test(input))return input;try{const u=new URL(input);if(u.protocol!=='https:'||u.hostname!=='warframe.market')throw Error();const id=u.pathname.match(/^\/auction\/([a-zA-Z0-9_-]{1,100})\/?$/)?.[1];if(id)return id;}catch{}throw Error('请输入有效 Warframe Market 紫卡链接或 ID');}
 
-export function formatAttribute(a:RivenAttribute,unit=''){if(unit==='x')return `×${a.value}`;const v=(['weapon_recoil','recoil'].includes(a.slug)?!a.positive:a.positive)?Math.abs(a.value):-Math.abs(a.value);return `${v>=0?'+':'−'}${Math.abs(v)}${unit}`;}
+const RIVEN_MULTIPLIER_SLUGS=new Set(['damage_vs_corpus','damage_vs_grineer','damage_vs_infested','damage_to_orokin','damage_to_scaldra','damage_to_techrot']);
+const RIVEN_PERCENT_SLUGS=new Set([
+ 'slash_damage','impact_damage','puncture_damage','toxin_damage','heat_damage','cold_damage','electric_damage',
+ 'blast','corrosive','gas','magnetic','radiation','viral',
+ 'base_damage_/_melee_damage','critical_chance','critical_damage','critical_chance_on_slide_attack',
+ 'multishot','fire_rate_/_attack_speed','reload_speed','projectile_speed','magazine_capacity','ammo_maximum',
+ 'status_chance','status_duration','status_damage','finisher_damage','zoom','recoil','weapon_recoil',
+ 'channeling_efficiency','chance_to_gain_combo_count','chance_to_gain_extra_combo_count',
+ 'ammo_efficiency','heavy_attack_wind_up_speed','magazine_reloaded_s_when_holstered',
+ 'melee_damage_on_heavy_attack','slam_attack_damage','weak_point_critical_chance','weak_point_damage',
+]);
+export function rivenAttributeUnit(slug:string,unit=''):string{
+ if(unit)return unit;
+ if(RIVEN_MULTIPLIER_SLUGS.has(slug))return 'x';
+ if(RIVEN_PERCENT_SLUGS.has(slug))return '%';
+ if(slug==='combo_duration')return 's';
+ return '';
+}
+export function formatAttribute(a:RivenAttribute,unit=''){const resolved=rivenAttributeUnit(a.slug,unit);if(resolved==='x')return `×${a.value}`;const v=(['weapon_recoil','recoil'].includes(a.slug)?!a.positive:a.positive)?Math.abs(a.value):-Math.abs(a.value);return `${v>=0?'+':'−'}${Math.abs(v)}${resolved}`;}

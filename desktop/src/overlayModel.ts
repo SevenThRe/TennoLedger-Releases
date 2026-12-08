@@ -20,7 +20,26 @@ export function nextRewardAutoCopy(previous:RewardAutoCopyState|null,sessionKey:
  if(!previous.settled&&pricesReady)return {copy:text!==previous.text,next:{session:sessionKey,text,settled:true}};
  return {copy:false,next:previous};
 }
-export function isOverlayRewardVaulted(item?:{vaulted?:boolean|null}|null,parent?:{vaulted?:boolean|null}|null):boolean{
+export function buildOverlayRewardVaultedMap(relics:readonly {vaulted?:boolean|null;rewards:readonly {id:string}[]}[]):Record<string,boolean>{
+ const stats=new Map<string,{vaulted:number;unvaulted:number}>();
+ for(const relic of relics){
+  if(relic.vaulted!==true&&relic.vaulted!==false)continue;
+  for(const reward of relic.rewards){
+   const entry=stats.get(reward.id)??{vaulted:0,unvaulted:0};
+   if(relic.vaulted)entry.vaulted+=1;else entry.unvaulted+=1;
+   stats.set(reward.id,entry);
+  }
+ }
+ const result:Record<string,boolean>={};
+ for(const [id,s] of stats){
+  if(s.unvaulted>0)result[id]=false;
+  else if(s.vaulted>0)result[id]=true;
+ }
+ return result;
+}
+export function isOverlayRewardVaulted(item?:{id?:string;vaulted?:boolean|null}|null,parent?:{vaulted?:boolean|null}|null,vaultedByRewardId?:Readonly<Record<string,boolean>>|null,itemId?:string|null):boolean{
+ const id=itemId??item?.id;
+ if(id&&vaultedByRewardId&&Object.prototype.hasOwnProperty.call(vaultedByRewardId,id))return vaultedByRewardId[id];
  return item?.vaulted===true||parent?.vaulted===true;
 }
 export function isOverlayItemFavorited(favorites:readonly string[]|null|undefined,itemId:string|null|undefined,parentId?:string|null):boolean{

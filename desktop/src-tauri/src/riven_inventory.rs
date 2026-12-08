@@ -71,6 +71,59 @@ struct RivenCatalog {
     weapons_by_variant_key: HashMap<String, Vec<usize>>,
 }
 
+fn canonical_riven_family(name: &str) -> String {
+    match name {
+        "Pangolin Prime" => return "Pangolin Sword".into(),
+        "Prisma Dual Decurions" => return "Dual Decurion".into(),
+        _ => {}
+    }
+    const PREFIXES: &[&str] = &[
+        "Tenet ", "Kuva ", "Coda ", "Prisma ", "Dex ", "Mara ", "Carmine ", "Sancti ",
+        "Secura ", "Telos ", "Rakta ", "Synoid ", "Vaykor ", "Ceti ", "Mk1-", "MK1-", "Prime ",
+    ];
+    const SUFFIXES: &[&str] = &[" Prime", " Wraith", " Vandal", " Prisma", " Umbra"];
+    let mut s = name.trim();
+    loop {
+        let mut changed = false;
+        for p in PREFIXES {
+            if let Some(rest) = s.strip_prefix(p) {
+                s = rest.trim();
+                changed = true;
+            }
+        }
+        for suf in SUFFIXES {
+            if let Some(rest) = s.strip_suffix(suf) {
+                s = rest.trim();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    s.to_owned()
+}
+
+fn resolved_weapon_category(
+    compat: &str,
+    catalog_category: Option<&str>,
+    current: Option<&str>,
+) -> Option<String> {
+    if compat.contains("/Archwing/") || current == Some("arch") {
+        return Some("arch".into());
+    }
+    if compat.contains("/SentinelWeapons/")
+        || compat.contains("/MoaPetComponents/")
+        || compat.contains("/ZanukaPets/")
+        || current == Some("companion weapon")
+    {
+        return Some("companion weapon".into());
+    }
+    catalog_category
+        .map(str::to_lowercase)
+        .or_else(|| current.map(str::to_owned))
+}
+
 fn riven_catalog() -> &'static RivenCatalog {
     static CATALOG: OnceLock<RivenCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -95,12 +148,12 @@ fn riven_catalog() -> &'static RivenCatalog {
                     if exact.last() != Some(&idx) {
                         exact.push(idx);
                     }
-                    if !name.contains("Garuda") && !name.contains("Valkyr") {
-                        for part in name.split(' ') {
-                            let by_part =
-                                weapons_by_variant_key.entry(part.to_owned()).or_default();
-                            if by_part.last() != Some(&idx) {
-                                by_part.push(idx);
+                    if w.slug.is_none() {
+                        let family = canonical_riven_family(name);
+                        if family != name && !family.is_empty() {
+                            let by_family = weapons_by_variant_key.entry(family).or_default();
+                            if by_family.last() != Some(&idx) {
+                                by_family.push(idx);
                             }
                         }
                     }
@@ -352,9 +405,7 @@ fn decode_base(
         .map(|&idx| &cat.weapons[idx])
         .ok_or_else(|| crate::i18n_error::code("RIVEN_WEAPON_NOT_IN_CATALOG"))?;
     r.weapon_name = w.name.clone();
-    if let Some(category) = w.category.as_deref() {
-        r.category = Some(category.to_lowercase());
-    }
+    r.category = resolved_weapon_category(compat, w.category.as_deref(), r.category.as_deref());
     r.weapon_slug = w.slug.clone();
     let buffs = fp["buffs"].as_array().ok_or_else(|| crate::i18n_error::code("RIVEN_BUFFS_MISSING"))?;
     let curses = fp["curses"].as_array().cloned().unwrap_or_default();
@@ -811,5 +862,58 @@ mod tests {
             r.iter().filter(|r| r.tradeable).count(),
             blocked
         );
+    }
+
+    #[test]
+    fn riven_variant_previews_match_multiword_variants_and_exclude_separate_riven_families() {
+        let cat: Value =
+            serde_json::from_str(include_str!("../../public/riven-catalog.json")).unwrap();
+        let weapons = cat["weapons"].as_array().unwrap();
+
+        let arca = weapons.iter().find(|w| w["name"] == "Arca Plasmor").unwrap();
+        let fp_arca = serde_json::json!({
+            "compat": arca["id"], "lvlReq": 12, "lvl": 8, "rerolls": 0, "pol": "AP_ATTACK",
+            "buffs": [{"Tag": "WeaponCritChanceMod", "Value": 536870910}, {"Tag": "WeaponCritDamageMod", "Value": 536870910}],
+            "curses": []
+        });
+        let r_arca = normalize(&serde_json::json!({"Upgrades":[{"ItemType":arca["rivenUID"],"ItemId":"a","UpgradeFingerprint":fp_arca.to_string()}]}));
+        assert!(r_arca[0].weapon_previews.iter().any(|p| p.weapon_name == "Tenet Arca Plasmor"));
+
+        let cernos = weapons.iter().find(|w| w["name"] == "Cernos").unwrap();
+        let fp_cernos = serde_json::json!({
+            "compat": cernos["id"], "lvlReq": 12, "lvl": 8, "rerolls": 0, "pol": "AP_ATTACK",
+            "buffs": [{"Tag": "WeaponCritChanceMod", "Value": 536870910}, {"Tag": "WeaponCritDamageMod", "Value": 536870910}],
+            "curses": []
+        });
+        let r_cernos = normalize(&serde_json::json!({"Upgrades":[{"ItemType":cernos["rivenUID"],"ItemId":"c","UpgradeFingerprint":fp_cernos.to_string()}]}));
+        assert!(r_cernos[0].weapon_previews.iter().any(|p| p.weapon_name == "Cernos Prime"));
+        assert!(!r_cernos[0].weapon_previews.iter().any(|p| p.weapon_name == "Proboscis Cernos" || p.weapon_name == "Mutalist Cernos"));
+    }
+
+    #[test]
+    fn unveiled_archwing_and_companion_rivens_preserve_category() {
+        let cat: Value =
+            serde_json::from_str(include_str!("../../public/riven-catalog.json")).unwrap();
+        let weapons = cat["weapons"].as_array().unwrap();
+
+        let larkspur = weapons.iter().find(|w| w["name"] == "Larkspur").unwrap();
+        let fp_arch = serde_json::json!({
+            "compat": larkspur["id"], "lvlReq": 12, "lvl": 8, "rerolls": 0, "pol": "AP_ATTACK",
+            "buffs": [{"Tag": "WeaponCritChanceMod", "Value": 536870910}, {"Tag": "WeaponCritDamageMod", "Value": 536870910}],
+            "curses": []
+        });
+        let r_arch = normalize(&serde_json::json!({"Upgrades":[{"ItemType":larkspur["rivenUID"],"ItemId":"arch1","UpgradeFingerprint":fp_arch.to_string()}]}));
+        assert_eq!(r_arch[0].category.as_deref(), Some("arch"));
+        assert!(validate(&r_arch).is_ok());
+
+        let verglas = weapons.iter().find(|w| w["name"] == "Verglas").unwrap();
+        let fp_comp = serde_json::json!({
+            "compat": verglas["id"], "lvlReq": 12, "lvl": 8, "rerolls": 0, "pol": "AP_ATTACK",
+            "buffs": [{"Tag": "WeaponCritChanceMod", "Value": 536870910}, {"Tag": "WeaponCritDamageMod", "Value": 536870910}],
+            "curses": []
+        });
+        let r_comp = normalize(&serde_json::json!({"Upgrades":[{"ItemType":verglas["rivenUID"],"ItemId":"comp1","UpgradeFingerprint":fp_comp.to_string()}]}));
+        assert_eq!(r_comp[0].category.as_deref(), Some("companion weapon"));
+        assert!(validate(&r_comp).is_ok());
     }
 }

@@ -47,8 +47,16 @@ fn validate(m:&Manifest)->Result<(),String>{
 fn changed_files(manifest:&Manifest,root:&Path)->Result<Vec<FileEntry>,String>{
  let mut changed=vec![];for file in &manifest.files{if hash(&target(root,&file.path)?)?.as_deref()!=Some(file.sha256.as_str()){changed.push(file.clone());}}Ok(changed)
 }
-fn client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300)).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
-fn chunk_client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45)).pool_max_idle_per_host(PARALLEL_WORKERS+2).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
+fn client()->Result<reqwest::blocking::Client,String>{
+ let start=Instant::now();
+ crate::assistant_proxy::build_system_blocking_client(|b|b.connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300)))
+  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))
+}
+fn chunk_client()->Result<reqwest::blocking::Client,String>{
+ let start=Instant::now();
+ crate::assistant_proxy::build_system_blocking_client(|b|b.connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45)).pool_max_idle_per_host(PARALLEL_WORKERS+2))
+  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))
+}
 fn bounded(mut response:reqwest::blocking::Response,max:u64,stage:&str,start:Instant)->Result<Vec<u8>,String>{
  if !response.status().is_success(){return Err(diagnostics::failure(stage,"http",start,Some(response.status().as_u16()),vec![]));}
  if response.content_length().is_some_and(|n|n>max){return Err(diagnostics::failure(stage,"size",start,None,vec![]));}

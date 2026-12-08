@@ -51,9 +51,13 @@ function loadPaletteCatalog(): Promise<FullCatalogItem[]> {
   if (cachedCatalog) return Promise.resolve(cachedCatalog);
   if (!catalogPromise) {
     catalogPromise = fetch('/catalog.json')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r.ok) throw Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => {
-        const list = Array.isArray(data?.items) ? (data.items as FullCatalogItem[]) : [];
+        if (!Array.isArray(data?.items)) throw Error('Invalid catalog format');
+        const list = data.items as FullCatalogItem[];
         cachedCatalog = list;
         return list;
       })
@@ -206,7 +210,6 @@ export default function CommandPalette({
       }));
   }, [todoStore.todos]);
 
-  const recentSet = useMemo(() => new Set(recentIds), [recentIds]);
   const parsedQuery = useMemo(() => parsePaletteQuery(query), [query]);
 
   const customToolActions = useMemo<Extract<PaletteEntry, { kind: 'action' }>[]>(() => {
@@ -240,12 +243,26 @@ export default function CommandPalette({
   const clampedIndex = results.length ? Math.min(activeIndex, results.length - 1) : -1;
   const activeOptionId = clampedIndex >= 0 ? `cmd-palette-opt-${clampedIndex}` : undefined;
 
+  const recentIdsPrefixSet = useMemo(() => {
+    if (query.trim()) return new Set<string>();
+    const allowed = new Set(recentIds);
+    const leading = new Set<string>();
+    for (const entry of results) {
+      if (allowed.has(entry.id) && leading.size < 6) {
+        leading.add(entry.id);
+      } else {
+        break;
+      }
+    }
+    return leading;
+  }, [query, recentIds, results]);
+
   const sectionForEntry = useCallback(
     (entry: PaletteEntry): SectionKey => {
-      if (!query.trim() && recentSet.has(entry.id)) return 'recent';
+      if (!query.trim() && recentIdsPrefixSet.has(entry.id)) return 'recent';
       return entry.kind;
     },
-    [query, recentSet],
+    [query, recentIdsPrefixSet],
   );
 
   const sectionTitle = (key: SectionKey): string => {
@@ -522,7 +539,7 @@ export default function CommandPalette({
                         : en
                           ? entry.subtitleEn
                           : entry.subtitleZh;
-                  const isRecent = !query.trim() && recentSet.has(entry.id);
+                  const isRecent = !query.trim() && recentIdsPrefixSet.has(entry.id);
                   const badge = isRecent
                     ? L('最近', 'Recent')
                     : entry.kind === 'item'

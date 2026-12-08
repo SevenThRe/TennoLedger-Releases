@@ -53,9 +53,49 @@ static PERCHED_REL_WIN_Y: AtomicI32 = AtomicI32::new(-96);
 static PERCHED_PET_WIDTH: AtomicI32 = AtomicI32::new(116);
 static PERCHED_LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
 static ORDIS_FLOAT_HWND: AtomicIsize = AtomicIsize::new(0);
-static CURRENT_IGNORE_CURSOR: AtomicBool = AtomicBool::new(false);
-static IGNORE_CURSOR_INITIALIZED: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, Debug, Default)]
+struct ClickThroughState {
+    initialized: bool,
+    ignore: bool,
+    applied_gen: u64,
+}
+static CLICK_THROUGH_STATE: std::sync::Mutex<ClickThroughState> =
+    std::sync::Mutex::new(ClickThroughState {
+        initialized: false,
+        ignore: false,
+        applied_gen: 0,
+    });
 static HIT_TEST_GEN: AtomicU64 = AtomicU64::new(1);
+
+fn reset_click_through_state() {
+    {
+        let mut st = CLICK_THROUGH_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.initialized = false;
+        st.applied_gen = 0;
+    }
+    bump_hit_test_gen(&HIT_TEST_GEN);
+}
+
+fn try_commit_click_through(
+    state: &mut ClickThroughState,
+    should_ignore: bool,
+    snapshot_gen: u64,
+    current_gen: u64,
+) -> Option<bool> {
+    if snapshot_gen < current_gen || snapshot_gen < state.applied_gen {
+        return None;
+    }
+    if state.initialized && state.ignore == should_ignore && state.applied_gen == snapshot_gen {
+        return None;
+    }
+    let emit_leave = state.initialized && !state.ignore && should_ignore;
+    state.initialized = true;
+    state.ignore = should_ignore;
+    state.applied_gen = snapshot_gen;
+    Some(emit_leave)
+}
 static HIT_TEST_STATE: std::sync::OnceLock<std::sync::Mutex<HitTestState>> =
     std::sync::OnceLock::new();
 
@@ -169,7 +209,7 @@ fn notify_click_through_timer_sync() {
 
 pub fn clear_float_hwnd() {
     ORDIS_FLOAT_HWND.store(0, Ordering::SeqCst);
-    IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+    reset_click_through_state();
     #[cfg(windows)]
     notify_click_through_timer_sync();
 }
@@ -243,28 +283,51 @@ fn should_ignore_cursor_at(
     !point_in_hit_regions(local_x, local_y, state)
 }
 
-fn apply_ordis_click_through(app: &tauri::AppHandle, should_ignore: bool) {
+fn apply_ordis_click_through(
+    app: &tauri::AppHandle,
+    should_ignore: bool,
+    snapshot_gen: u64,
+) -> bool {
     if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
-    let was_init = IGNORE_CURSOR_INITIALIZED.swap(true, Ordering::SeqCst);
-    let prev = CURRENT_IGNORE_CURSOR.swap(should_ignore, Ordering::SeqCst);
-    if was_init && prev == should_ignore {
-        return;
-    }
-    let emit_leave = was_init && !prev && should_ignore;
+    let emit_leave = {
+        let mut st = CLICK_THROUGH_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let current_gen = HIT_TEST_GEN.load(Ordering::Acquire);
+        if snapshot_gen < current_gen {
+            return false;
+        }
+        let Some(emit_leave) =
+            try_commit_click_through(&mut st, should_ignore, snapshot_gen, current_gen)
+        else {
+            return true;
+        };
+        emit_leave
+    };
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
             return;
         }
+        let authoritative_ignore = {
+            let st = CLICK_THROUGH_STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !st.initialized || st.applied_gen < snapshot_gen {
+                return;
+            }
+            st.ignore
+        };
         if let Some(window) = app_main.get_webview_window(ORDIS_WINDOW_LABEL) {
-            let _ = window.set_ignore_cursor_events(should_ignore);
+            let _ = window.set_ignore_cursor_events(authoritative_ignore);
         }
-        if emit_leave {
+        if emit_leave && authoritative_ignore {
             let _ = app_main.emit_to(ORDIS_WINDOW_LABEL, "ordis-float-pointer-leave", ());
         }
     });
+    true
 }
 
 #[cfg(windows)]
@@ -287,22 +350,10 @@ fn sync_ordis_click_through(app: &tauri::AppHandle) {
             return;
         }
     }
-    let snapshot = HitTestSnapshot {
-        cursor_x: pt.x,
-        cursor_y: pt.y,
-        win_left: rect.left,
-        win_top: rect.top,
-        win_right: rect.right,
-        win_bottom: rect.bottom,
-        gen: HIT_TEST_GEN.load(Ordering::Acquire),
-    };
-    let dirty = LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow().is_dirty(snapshot));
-    if !dirty {
-        return;
-    }
-    let should_ignore = {
+    let (should_ignore, gen) = {
         let guard = hit_test_store().lock().unwrap_or_else(|e| e.into_inner());
-        if guard.capture_all {
+        let gen = HIT_TEST_GEN.load(Ordering::Acquire);
+        let ignore = if guard.capture_all {
             false
         } else {
             should_ignore_cursor_at(
@@ -314,10 +365,25 @@ fn sync_ordis_click_through(app: &tauri::AppHandle) {
                 rect.bottom,
                 &guard,
             )
-        }
+        };
+        (ignore, gen)
     };
-    LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow_mut().record(snapshot));
-    apply_ordis_click_through(app, should_ignore);
+    let snapshot = HitTestSnapshot {
+        cursor_x: pt.x,
+        cursor_y: pt.y,
+        win_left: rect.left,
+        win_top: rect.top,
+        win_right: rect.right,
+        win_bottom: rect.bottom,
+        gen,
+    };
+    let dirty = LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow().is_dirty(snapshot));
+    if !dirty {
+        return;
+    }
+    if apply_ordis_click_through(app, should_ignore, snapshot.gen) {
+        LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow_mut().record(snapshot));
+    }
 }
 
 #[cfg(not(windows))]
@@ -1601,7 +1667,7 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
             ORDIS_FLOAT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
             notify_click_through_timer_sync();
         }
-        IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+        reset_click_through_state();
         sync_ordis_click_through(app);
         emit_state(app, false);
         return Ok(());
@@ -1636,7 +1702,7 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
         ORDIS_FLOAT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         notify_click_through_timer_sync();
     }
-    IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+    reset_click_through_state();
     sync_ordis_click_through(app);
     emit_state(app, false);
     Ok(())
@@ -1775,9 +1841,9 @@ pub fn ordis_float_set_hit_regions(
             }
         }
         guard.regions = regions.into_iter().take(24).collect();
+        bump_hit_test_gen(&HIT_TEST_GEN);
+        CAPTURE_ALL_ACTIVE.store(capture_all, Ordering::SeqCst);
     }
-    bump_hit_test_gen(&HIT_TEST_GEN);
-    CAPTURE_ALL_ACTIVE.store(capture_all, Ordering::SeqCst);
     sync_ordis_click_through(&app);
     #[cfg(windows)]
     notify_click_through_timer_sync();
@@ -3407,5 +3473,14 @@ mod tests {
         assert!(!should_dispatch_quick_ask_shortcut(true, 0));
         assert!(!should_dispatch_quick_ask_shortcut(false, 0));
         assert!(should_dispatch_quick_ask_shortcut(false, 12345));
+    }
+
+    #[test]
+    fn stale_click_through_gen_does_not_override_newer_capture_all() {
+        let mut st = ClickThroughState::default();
+        assert_eq!(try_commit_click_through(&mut st, false, 2, 2), Some(false));
+        assert_eq!(try_commit_click_through(&mut st, true, 1, 2), None);
+        assert!(!st.ignore);
+        assert_eq!(st.applied_gen, 2);
     }
 }

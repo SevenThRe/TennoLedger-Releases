@@ -181,8 +181,10 @@ test('Bounties.tsx obeys UI hygiene, Current copy replacement, and renders SSR c
  assert.ok(zhSubs.includes('搜索并救援'));
  assert.ok(zhSubs.includes('找出遗失的器物'));
  assert.ok(zhSubs.includes('寻找隐藏的神器'));
+ assert.ok(zhSubs.includes('蛮暴之力'));
  assert.ok(zhSubs.includes('网络崩溃'));
  assert.ok(zhSubs.includes('猎人杀手'));
+ assert.equal(zhSubs.includes('一键全追'),false);
  assert.equal(zhSubs.includes('bountyRecDesc'),false);
  assert.ok(zhSubs.includes('导入'));
  assert.ok(zhSubs.includes('分享'));
@@ -195,8 +197,10 @@ test('Bounties.tsx obeys UI hygiene, Current copy replacement, and renders SSR c
  assert.ok(enSubs.includes('Aya Fast Farm Picks'));
  assert.ok(enSubs.includes('Search and Rescue'));
  assert.ok(enSubs.includes('Find the Hidden Artifact'));
+ assert.ok(enSubs.includes('Brute Force'));
  assert.ok(enSubs.includes('Network Collapse'));
  assert.ok(enSubs.includes('Hunter-Killer'));
+ assert.equal(enSubs.includes('Track all'),false);
  assert.equal(enSubs.includes('bountyRecDesc'),false);
  assert.ok(enSubs.includes('Import'));
  assert.ok(enSubs.includes('Share'));

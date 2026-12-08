@@ -6,20 +6,51 @@ use tauri::Manager;
 const MAX_FILES:usize=50;
 const MAX_BYTES:u64=65536;
 const SLOTS:&[&str]=&["color-bg-1","color-bg-2","color-bg-3","color-card","color-card-hover","color-card-active","color-tab","color-tab-hover","color-tab-active","color-buy","color-buy-hover","color-buy-active","color-sell","color-sell-hover","color-sell-active","color-navigation","color-navigation-hover","color-navigation-active","color-text","color-text-bg","color-icons","color-icons-bg"];
-#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
+#[derive(Clone,Debug,PartialEq,Serialize)]#[serde(rename_all="camelCase")]
 pub struct ThemeMotionPreset{
  pub profile:String,
- #[serde(default="default_motion_speed")]pub speed:f64,
- #[serde(default="default_true")]pub hover_lift:bool,
- #[serde(default="default_true")]pub rolling_numbers:bool,
- #[serde(default="default_true")]pub page_transitions:bool,
- #[serde(default="default_true")]pub ambient_effects:bool,
- #[serde(default="default_true")]pub chart_animations:bool,
+ pub speed:f64,
+ pub hover_lift:bool,
+ pub rolling_numbers:bool,
+ pub page_transitions:bool,
+ pub ambient_effects:bool,
+ pub chart_animations:bool,
 }
-fn default_motion_speed()->f64{1.0}
-fn default_true()->bool{true}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]
+struct RawThemeMotionPreset{
+ profile:String,
+ #[serde(default)]speed:Option<f64>,
+ #[serde(default)]hover_lift:Option<bool>,
+ #[serde(default)]rolling_numbers:Option<bool>,
+ #[serde(default)]page_transitions:Option<bool>,
+ #[serde(default)]ambient_effects:Option<bool>,
+ #[serde(default)]chart_animations:Option<bool>,
+}
+fn motion_profile_defaults(profile:&str)->(f64,bool,bool,bool,bool,bool){
+ match profile{
+  "fluid"=>(1.15,true,true,true,true,true),
+  "snappy"=>(0.75,true,false,true,false,true),
+  "reduced"=>(0.8,false,false,false,false,false),
+  _=>(1.0,true,true,true,true,true),
+ }
+}
+impl<'de> Deserialize<'de> for ThemeMotionPreset{
+ fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->Result<Self,D::Error>{
+  let raw=RawThemeMotionPreset::deserialize(deserializer)?;
+  let (def_speed,def_hover,def_rolling,def_page,def_ambient,def_chart)=motion_profile_defaults(&raw.profile);
+  Ok(Self{
+   profile:raw.profile,
+   speed:raw.speed.unwrap_or(def_speed),
+   hover_lift:raw.hover_lift.unwrap_or(def_hover),
+   rolling_numbers:raw.rolling_numbers.unwrap_or(def_rolling),
+   page_transitions:raw.page_transitions.unwrap_or(def_page),
+   ambient_effects:raw.ambient_effects.unwrap_or(def_ambient),
+   chart_animations:raw.chart_animations.unwrap_or(def_chart),
+  })
+ }
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
-pub struct ThemePreset{pub name:String,pub author:String,#[serde(default)]pub icon_base64:String,pub color_data:String,#[serde(default)]pub creation_date:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]pub motion:Option<ThemeMotionPreset>}
+pub struct ThemePreset{pub name:String,pub author:String,#[serde(default)]pub icon_base64:String,pub color_data:String,#[serde(default)]pub creation_date:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]pub apply_to_overlays:Option<bool>,#[serde(default,skip_serializing_if="Option::is_none")]pub motion:Option<ThemeMotionPreset>}
 #[derive(Clone,Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeFile{pub file_name:String,pub content:String}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeError{pub file_name:String,pub error:String}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeLibrary{pub files:Vec<ThemeFile>,pub errors:Vec<ThemeError>}
@@ -38,7 +69,7 @@ fn icon_bytes(value:&str)->Result<Vec<u8>,String>{
  let mut bytes=vec![];for (index,chunk)in value.as_bytes().chunks_exact(4).enumerate(){let a=digit(chunk[0]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?;let b=digit(chunk[1]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?;let last=(index+1)*4==value.len();if chunk[2]==b'='&&!last||chunk[3]==b'='&&!last||chunk[2]==b'='&&chunk[3]!=b'='{return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}let c=if chunk[2]==b'='{0}else{digit(chunk[2]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?};let d=if chunk[3]==b'='{0}else{digit(chunk[3]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?};let n=a<<18|b<<12|c<<6|d;bytes.push((n>>16)as u8);if chunk[2]!=b'='{bytes.push((n>>8)as u8);}if chunk[3]!=b'='{bytes.push(n as u8);}}
  if bytes.len()>15000||bytes.len()<24||&bytes[..8]!=b"\x89PNG\r\n\x1a\n"||&bytes[12..16]!=b"IHDR"{return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}let w=u32::from_be_bytes(bytes[16..20].try_into().unwrap());let h=u32::from_be_bytes(bytes[20..24].try_into().unwrap());if !(1..=1024).contains(&w)||!(1..=1024).contains(&h){return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}Ok(bytes)
 }
-fn validated(mut preset:ThemePreset)->Result<ThemePreset,String>{
+pub(crate) fn validated(mut preset:ThemePreset)->Result<ThemePreset,String>{
  if preset.name.trim().is_empty()||preset.name.encode_utf16().count()>64||preset.author.encode_utf16().count()>64||preset.name.chars().any(char::is_control)||preset.author.chars().any(char::is_control){return Err(crate::i18n_error::code("THEME_META_INVALID"));}preset.name=preset.name.trim().into();preset.author=preset.author.trim().into();
  if preset.color_data.len()>16384{return Err(crate::i18n_error::code("THEME_COLORS_TOO_LARGE"));}let mut seen=std::collections::BTreeSet::new();let mut colors=vec![];
  for line in preset.color_data.lines().map(str::trim).filter(|s|!s.is_empty()){let(key,value)=line.split_once(':').ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;let key=key.trim().strip_prefix("--").ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;if !SLOTS.contains(&key)||!seen.insert(key.to_owned()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}let value=value.trim().strip_suffix(';').unwrap_or(value.trim()).trim();if !matches!(value.len(),7|9)||!value.starts_with('#')||!value[1..].bytes().all(|b|b.is_ascii_hexdigit()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}colors.push(format!("--{key}: {};",value.to_ascii_lowercase()));}
@@ -63,7 +94,34 @@ pub(crate) fn save_at(base:&Path,preset:ThemePreset)->Result<ThemeFile,String>{l
  let content=serde_json::to_string_pretty(&preset).map_err(|_|crate::i18n_error::code("THEME_SERIALIZE_FAILED"))?;if content.len()>MAX_BYTES as usize{return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}let temp=dir.join(format!(".theme-{}-{}.tmp",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
  let result:Result<(),String>=(||{let mut file=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;file.write_all(content.as_bytes()).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;file.sync_all().map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;drop(file);fs::rename(&temp,&target).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;Ok(())})();if result.is_err(){let _=fs::remove_file(temp);}result?;Ok(ThemeFile{file_name:name,content})
 }
-fn delete_at(base:&Path,name:&str)->Result<(),String>{let dir=directory(base)?;read_file(&dir,name)?;fs::remove_file(dir.join(name)).map_err(|_|crate::i18n_error::code("THEME_DELETE_FAILED"))}
+pub(crate) fn check_save_capacity(base:&Path,presets:&[ThemePreset])->Result<(),String>{
+ if presets.is_empty(){return Ok(());}
+ let dir=directory(base)?;
+ let entries=fs::read_dir(&dir).map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?.take(501).collect::<Result<Vec<_>,_>>().map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?;
+ if entries.len()>500{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}
+ let mut existing:std::collections::BTreeSet<String>=entries.iter().filter_map(|e|e.file_name().to_str().map(str::to_owned)).filter(|n|n.ends_with(".alecatheme")).collect();
+ for preset in presets{
+  let valid=validated(preset.clone())?;
+  let content=serde_json::to_string_pretty(&valid).map_err(|_|crate::i18n_error::code("THEME_SERIALIZE_FAILED"))?;
+  if content.len()>MAX_BYTES as usize{return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}
+  let name=format!("{:x}.alecatheme",Sha256::digest(format!("{}\0{}",valid.name,valid.author).as_bytes()));
+  let target=dir.join(&name);
+  if let Ok(meta)=fs::symlink_metadata(&target){
+   if is_link(&meta)||!meta.is_file(){return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}
+  }
+  existing.insert(name);
+  if existing.len()>MAX_FILES{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}
+ }
+ Ok(())
+}
+fn delete_at(base:&Path,name:&str)->Result<(),String>{
+ if !safe_name(name){return Err(crate::i18n_error::code("THEME_FILENAME_INVALID"));}
+ let dir=directory(base)?;
+ let path=dir.join(name);
+ let meta=fs::symlink_metadata(&path).map_err(|_|crate::i18n_error::code("THEME_DELETE_FAILED"))?;
+ if is_link(&meta)||!meta.is_file(){return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}
+ fs::remove_file(path).map_err(|_|crate::i18n_error::code("THEME_DELETE_FAILED"))
+}
 fn app_base(app:&tauri::AppHandle)->Result<PathBuf,String>{app.path().app_data_dir().map_err(|_|crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))}
 #[tauri::command]
 pub async fn theme_presets_list(app:tauri::AppHandle)->Result<ThemeLibrary,String>{
@@ -101,7 +159,7 @@ pub async fn theme_presets_open(app:tauri::AppHandle)->Result<(),String>{
   assert!(validated(alpha_preset).unwrap().color_data.contains("#efd948bd"));
  }
  fn root()->PathBuf{let dir=std::env::temp_dir().join(format!("myframe-theme-test-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));fs::create_dir_all(&dir).unwrap();dir}
- fn preset()->ThemePreset{ThemePreset{name:"Synthetic theme".into(),author:"Fixture".into(),icon_base64:String::new(),color_data:SLOTS.iter().map(|key|format!("--{key}: #123456;")).collect::<Vec<_>>().join("\n"),creation_date:None,motion:None}}
+ fn preset()->ThemePreset{ThemePreset{name:"Synthetic theme".into(),author:"Fixture".into(),icon_base64:String::new(),color_data:SLOTS.iter().map(|key|format!("--{key}: #123456;")).collect::<Vec<_>>().join("\n"),creation_date:None,apply_to_overlays:None,motion:None}}
  #[test]fn motion_preset_roundtrips_and_rejects_invalid_profile(){
   let base=root();
   let mut p=preset();
@@ -124,4 +182,31 @@ pub async fn theme_presets_open(app:tauri::AppHandle)->Result<(),String>{
  #[test]fn bounds_and_css_rejection_preserve_prior_theme(){let base=root();let a=save_at(&base,preset()).unwrap();for color in ["--color-buy: url(https://example.com);","--unknown: #abcdef;","--color-buy: #abcdef;\n--color-buy: #123456;"]{let mut p=preset();p.color_data=color.into();assert!(save_at(&base,p).is_err());}let mut p=preset();p.icon_base64="x".repeat(22001);assert!(save_at(&base,p).is_err());assert_eq!(list_at(&base).unwrap().files.len(),1);assert_eq!(read_file(&directory(&base).unwrap(),&a.file_name).unwrap().file_name,a.file_name);let dir=directory(&base).unwrap();fs::write(dir.join("huge.alecatheme"),vec![b' ';MAX_BYTES as usize+1]).unwrap();assert_eq!(list_at(&base).unwrap().errors.len(),1);fs::remove_dir_all(base).unwrap();}
  #[test]fn file_count_is_bounded(){let base=root();let dir=directory(&base).unwrap();for i in 0..51{fs::write(dir.join(format!("{i}.alecatheme")),"{}").unwrap();}assert!(list_at(&base).is_err());assert!(save_at(&base,preset()).is_err());fs::remove_dir_all(base).unwrap();}
  #[test]fn linked_theme_files_never_read_or_modify_external_target(){let base=root();let dir=directory(&base).unwrap();let outside=base.join("outside.json");fs::write(&outside,serde_json::to_string(&preset()).unwrap()).unwrap();let link=dir.join("linked.alecatheme");#[cfg(windows)]let result=std::os::windows::fs::symlink_file(&outside,&link);#[cfg(unix)]let result=std::os::unix::fs::symlink(&outside,&link);if result.is_err(){eprintln!("symlink creation unavailable; link-specific OS case NOT_RUN");}if result.is_ok(){assert!(read_file(&dir,"linked.alecatheme").is_err());assert!(delete_at(&base,"linked.alecatheme").is_err());assert!(outside.is_file());fs::remove_file(link).unwrap();}fs::remove_dir_all(base).unwrap();}
+ #[test]fn reduced_motion_omitted_flags_default_false_and_apply_to_overlays_roundtrips(){
+  let base=root();
+  let json=serde_json::json!({
+   "name":"Reduced Theme",
+   "author":"Tenno",
+   "colorData":"--color-bg-1: #112233;",
+   "applyToOverlays":false,
+   "motion":{"profile":"reduced"}
+  });
+  let parsed:ThemePreset=serde_json::from_value(json).unwrap();
+  let m=parsed.motion.as_ref().unwrap();
+  assert_eq!(m.speed,0.8);
+  assert!(!m.hover_lift&&!m.rolling_numbers&&!m.page_transitions&&!m.ambient_effects&&!m.chart_animations);
+  let saved=save_at(&base,parsed).unwrap();
+  let reloaded:ThemePreset=serde_json::from_str(&saved.content).unwrap();
+  assert_eq!(reloaded.apply_to_overlays,Some(false));
+  assert!(!reloaded.motion.unwrap().hover_lift);
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test]fn delete_at_removes_corrupted_theme_files_without_requiring_valid_json(){
+  let base=root();
+  let dir=directory(&base).unwrap();
+  fs::write(dir.join("corrupted.alecatheme"),b"{bad json").unwrap();
+  assert!(delete_at(&base,"corrupted.alecatheme").is_ok());
+  assert!(!dir.join("corrupted.alecatheme").exists());
+  fs::remove_dir_all(base).unwrap();
+ }
 }

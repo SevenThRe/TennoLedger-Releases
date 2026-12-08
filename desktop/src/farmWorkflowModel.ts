@@ -454,6 +454,7 @@ export function buildWorkflowSourceIndex(input: {
 
     const isBasicResource = resourceIds.has(id);
     for (const drop of bridgedDrops) {
+      if (/\brelic\b/i.test(drop.location)) continue;
       if (isBasicResource && hasPlanetPool) continue;
       if (CACHE_PATTERN.test(drop.location) && hasPlanetPool) continue;
       const parsed = parseDropPlanetAndNode(drop.location);

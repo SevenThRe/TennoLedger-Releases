@@ -43,7 +43,68 @@ export type WorkflowItemDetail = {
   drops?: readonly WorkflowDetailDrop[];
 };
 
-export type WorkflowStationKind = 'prep' | 'planet' | 'relic' | 'activity';
+export type WorkflowStationKind = 'prep' | 'planet' | 'relic' | 'resurgence' | 'vaulted' | 'activity';
+
+export type WorkflowRelicEra = 'Lith' | 'Meso' | 'Neo' | 'Axi' | 'Requiem' | 'Vanguard';
+
+export type WorkflowLiveKind = 'fissure' | 'invasion' | 'bounty' | 'baro' | 'resurgence';
+
+export type WorkflowLiveMeta = {
+  nodeRaw?: string;
+  progressPercent?: number | null;
+  expiry?: string | null;
+  steelPath?: boolean;
+  tier?: string | null;
+  faction?: string;
+};
+
+export type WorkflowBountyDeck = {
+  syndicate: string;
+  tierLabelZh?: string;
+  tierLabelEn?: string;
+  rotation?: string | null;
+  rewards?: readonly { itemId?: string; chance?: number | null }[];
+};
+
+export type WorkflowBountyCatalogLike = {
+  decks?: Readonly<Record<string, WorkflowBountyDeck>>;
+};
+
+export type WorkflowLiveFissure = {
+  node: string;
+  planet: string;
+  missionType: string;
+  tier: string;
+  steelPath: boolean;
+  voidStorm?: boolean;
+  expiry: string;
+};
+
+export type WorkflowLiveInvasion = {
+  node: string;
+  planet: string;
+  missionType: string;
+  faction: string;
+  progressPercent: number | null;
+  rewardItemIds: readonly string[];
+};
+
+export type WorkflowLiveBountyReward = {
+  syndicate: string;
+  planetKey: string;
+  tierLabelEn: string;
+  tierLabelZh: string;
+  rotation?: string | null;
+  expiry?: string | null;
+};
+
+export type WorkflowLiveWorldInput = {
+  resurgenceRelicPrices?: ReadonlyMap<string, number>;
+  activeFissures?: readonly WorkflowLiveFissure[];
+  activeInvasions?: readonly WorkflowLiveInvasion[];
+  activeBountyRewards?: ReadonlyMap<string, readonly WorkflowLiveBountyReward[]>;
+  baroManifestItemIds?: ReadonlySet<string>;
+};
 
 export type WorkflowSourceOption = {
   stationKey: string;
@@ -57,7 +118,11 @@ export type WorkflowSourceOption = {
   chance: number | null;
   isPlanetPool: boolean;
   relicName: string | null;
+  relicEra?: WorkflowRelicEra | null;
   relicOwnedCount: number | null;
+  ayaPrice?: number | null;
+  liveKind?: WorkflowLiveKind | null;
+  liveMeta?: WorkflowLiveMeta | null;
 };
 
 export type WorkflowTargetFilter =
@@ -94,7 +159,11 @@ export type WorkflowStopMission = {
   itemIds: string[];
   bestChance: number | null;
   relicName: string | null;
+  relicEra?: WorkflowRelicEra | null;
   relicOwnedCount: number | null;
+  ayaPrice?: number | null;
+  liveKind?: WorkflowLiveKind | null;
+  liveMeta?: WorkflowLiveMeta | null;
 };
 
 export type WorkflowStopNode = {
@@ -223,7 +292,7 @@ export const PLANET_DEFS: readonly PlanetDef[] = [
   { key: 'Kuva Fortress', en: 'Kuva Fortress', zh: '赤毒要塞', aliases: ['kuva fortress', '赤毒要塞'] },
   { key: 'Zariman', en: 'Zariman', zh: '扎里曼', aliases: ['zariman', '扎里曼'] },
   { key: 'Entrati Labs', en: 'Entrati Labs', zh: '英择谛实验室', aliases: ['entrati labs', '英择谛实验室', 'sanctum anatomica', '解剖圣所', 'albrecht'] },
-  { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程'] },
+  { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程', "kullervo's hold", 'kullervo', 'archarbor', 'orowyrm', '库勒沃', '阿克港'] },
   { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', '霍瓦尼亚', '1999'] },
   { key: 'Veil', en: 'Veil Proxima', zh: '面纱比邻星', aliases: ['veil', 'veil proxima', '面纱比邻星', 'railjack', '九重天'] },
 ];
@@ -338,15 +407,38 @@ export type WorkflowSourceIndex = {
   blueprintParentMap: Map<string, string[]>;
 };
 
+const BOUNTY_SYNDICATE_HUB: Record<string, { planetKey: string; en: string; zh: string }> = {
+  CetusSyndicate: { planetKey: 'Earth', en: 'Earth/Cetus Bounty', zh: '地球 / 希图斯赏金' },
+  SolarisSyndicate: { planetKey: 'Venus', en: 'Venus/Orb Vallis Bounty', zh: '金星 / 福尔图娜赏金' },
+  EntratiSyndicate: { planetKey: 'Deimos', en: 'Deimos/Cambion Drift Bounty', zh: '火卫二 / 魔胎之境赏金' },
+  ZarimanSyndicate: { planetKey: 'Zariman', en: 'Zariman/Chrysalith Bounty', zh: '扎里曼 / 羽化之穹赏金' },
+  EntratiLabSyndicate: { planetKey: 'Entrati Labs', en: 'Entrati Labs/Sanctum Bounty', zh: '英择谛实验室 / 解剖圣所赏金' },
+  HexSyndicate: { planetKey: 'Hollvania', en: 'Höllvania/1999 Bounty', zh: '1999 / 霍瓦尼亚赏金' },
+};
+
+export function extractRelicEra(raw: string | null | undefined): WorkflowRelicEra | null {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('lith')) return 'Lith';
+  if (lower.startsWith('meso')) return 'Meso';
+  if (lower.startsWith('neo')) return 'Neo';
+  if (lower.startsWith('axi')) return 'Axi';
+  if (lower.startsWith('requiem')) return 'Requiem';
+  if (lower.startsWith('vanguard')) return 'Vanguard';
+  return null;
+}
+
 export function buildWorkflowSourceIndex(input: {
   resourceCatalog: DemandCatalog | null;
   itemDetails: Readonly<Record<string, WorkflowItemDetail>>;
   mods: readonly PlannerMod[];
   relics: readonly Relic[];
   snapshot: WorkflowSnapshot | null;
+  bountyCatalog?: WorkflowBountyCatalogLike | null;
+  liveWorld?: WorkflowLiveWorldInput | null;
   translateLocation?: (raw: string) => string;
 }): WorkflowSourceIndex {
-  const { resourceCatalog, itemDetails, mods, relics, snapshot, translateLocation } = input;
+  const { resourceCatalog, itemDetails, mods, relics, snapshot, bountyCatalog, liveWorld, translateLocation } = input;
   const toZhLocation = (raw: string) => {
     const translated = translateLocation ? translateLocation(raw) : raw;
     return translated !== raw ? translated : translateStaticDropLocationZh(raw);
@@ -385,6 +477,41 @@ export function buildWorkflowSourceIndex(input: {
     for (const src of mod.sources ?? []) addRawDrop(mod.id, src.location, src.chance, src.rotation);
   }
 
+  // Index static Open-World & 1999 Bounty decks from bounty-catalog.json
+  const bountyOptionsById = new Map<
+    string,
+    { planetKey: string; nodeRaw: string; nodeRawZh: string; rotation: string | null; chance: number | null }[]
+  >();
+  for (const deck of Object.values(bountyCatalog?.decks ?? {})) {
+    const hub = BOUNTY_SYNDICATE_HUB[deck.syndicate];
+    if (!hub) continue;
+    const tierEn = deck.tierLabelEn ? `${hub.en} (${deck.tierLabelEn})` : hub.en;
+    const tierZh = deck.tierLabelZh ? `${hub.zh} · ${deck.tierLabelZh}` : hub.zh;
+    const rot = deck.rotation ? deck.rotation.trim().toUpperCase() : null;
+    for (const rw of deck.rewards ?? []) {
+      if (!rw.itemId) continue;
+      const list = bountyOptionsById.get(rw.itemId) ?? [];
+      list.push({
+        planetKey: hub.planetKey,
+        nodeRaw: tierEn,
+        nodeRawZh: tierZh,
+        rotation: rot,
+        chance: sanitizeChance(rw.chance),
+      });
+      bountyOptionsById.set(rw.itemId, list);
+    }
+  }
+
+  // Index live Invasions by reward itemId
+  const liveInvasionsById = new Map<string, WorkflowLiveInvasion[]>();
+  for (const inv of liveWorld?.activeInvasions ?? []) {
+    for (const rwId of inv.rewardItemIds) {
+      const list = liveInvasionsById.get(rwId) ?? [];
+      list.push(inv);
+      liveInvasionsById.set(rwId, list);
+    }
+  }
+
   const mergedRelics = mergeRelicAliases(relics);
   const relicsByReward = new Map<string, Relic[]>();
   for (const relic of mergedRelics) {
@@ -397,6 +524,10 @@ export function buildWorkflowSourceIndex(input: {
 
   const allCandidateIds = new Set<string>([
     ...rawDropsById.keys(),
+    ...bountyOptionsById.keys(),
+    ...liveInvasionsById.keys(),
+    ...(liveWorld?.activeBountyRewards?.keys() ?? []),
+    ...(liveWorld?.baroManifestItemIds ?? []),
     ...blueprintParentMap.keys(),
     ...Object.keys(resourceCatalog?.descriptionsZh ?? {}),
     ...Object.keys(itemDetails),
@@ -411,6 +542,13 @@ export function buildWorkflowSourceIndex(input: {
       const prev = byStation.get(opt.stationKey);
       if (!prev) {
         byStation.set(opt.stationKey, opt);
+        return;
+      }
+      // Prefer live world events (active invasion / active bounty / live fissure / Baro) over static entries
+      const optLive = Boolean(opt.liveKind);
+      const prevLive = Boolean(prev.liveKind);
+      if (optLive !== prevLive) {
+        if (optLive) byStation.set(opt.stationKey, opt);
         return;
       }
       // Prefer concrete mission drop over generic planet pool on the same planet
@@ -436,6 +574,82 @@ export function buildWorkflowSourceIndex(input: {
       }
     };
 
+    const relatedIds = [id, ...(blueprintParentMap.get(id) ?? [])];
+
+    // 0a. Live Invasions (high-priority real-time planet nodes)
+    for (const checkId of relatedIds) {
+      for (const inv of liveInvasionsById.get(checkId) ?? []) {
+        const parsedPlanet = parseDropPlanetAndNode(inv.planet).planetKey;
+        const def = parsedPlanet ? PLANET_BY_KEY.get(parsedPlanet) : null;
+        if (!def) continue;
+        const nodeLabel = `${inv.planet}/${inv.node} (${inv.missionType})`;
+        upsertOption({
+          stationKey: `planet:${def.key}`,
+          stationKind: 'planet',
+          planetKey: def.key,
+          stationNameEn: def.en,
+          stationNameZh: def.zh,
+          nodeRaw: nodeLabel,
+          nodeRawZh: `${def.zh} / ${inv.node}`,
+          rotation: null,
+          chance: 100,
+          isPlanetPool: false,
+          relicName: null,
+          relicOwnedCount: null,
+          liveKind: 'invasion',
+          liveMeta: {
+            nodeRaw: nodeLabel,
+            progressPercent: inv.progressPercent,
+            faction: inv.faction,
+          },
+        });
+      }
+    }
+
+    // 0b. Live Open-World Bounties (active rotation right now)
+    for (const checkId of relatedIds) {
+      for (const b of liveWorld?.activeBountyRewards?.get(checkId) ?? []) {
+        const def = PLANET_BY_KEY.get(b.planetKey);
+        if (!def) continue;
+        const hub = BOUNTY_SYNDICATE_HUB[b.syndicate];
+        upsertOption({
+          stationKey: `planet:${def.key}`,
+          stationKind: 'planet',
+          planetKey: def.key,
+          stationNameEn: def.en,
+          stationNameZh: def.zh,
+          nodeRaw: hub ? `${hub.en} (${b.tierLabelEn})` : `${def.en} (${b.tierLabelEn})`,
+          nodeRawZh: hub ? `${hub.zh} · ${b.tierLabelZh}` : `${def.zh} · ${b.tierLabelZh}`,
+          rotation: b.rotation ?? null,
+          chance: null,
+          isPlanetPool: false,
+          relicName: null,
+          relicOwnedCount: null,
+          liveKind: 'bounty',
+          liveMeta: { expiry: b.expiry ?? null },
+        });
+      }
+    }
+
+    // 0c. Live Baro Ki'Teer manifest
+    if (relatedIds.some(cid => liveWorld?.baroManifestItemIds?.has(cid))) {
+      upsertOption({
+        stationKey: 'prep:baro',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: "Baro Ki'Teer",
+        stationNameZh: '虚空商人',
+        nodeRaw: "Baro Ki'Teer (In Stock)",
+        nodeRawZh: '虚空商人 · 当期在售',
+        rotation: null,
+        chance: 100,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+        liveKind: 'baro',
+      });
+    }
+
     // 1. Planet resource pools from descriptions
     const planetPools = parseLocationPlanets(
       resourceCatalog?.descriptionsZh?.[id],
@@ -460,7 +674,7 @@ export function buildWorkflowSourceIndex(input: {
       });
     }
 
-    // 2. Direct drops + bridged parent component drops for blueprints
+    // 2. Direct drops + bridged parent component drops for blueprints + static bounty decks
     const directDrops = rawDropsById.get(id) ?? [];
     const bridgedDrops: { location: string; chance: number | null; rotation?: string | null }[] = [...directDrops];
     if (bridgedDrops.length === 0) {
@@ -494,6 +708,7 @@ export function buildWorkflowSourceIndex(input: {
           relicOwnedCount: null,
         });
       } else {
+        if (/^in-game missions\s*\/\s*vendor offerings$/i.test(parsed.nodeRaw)) continue;
         const actKey = `activity:${parsed.nodeRaw.toLowerCase()}`;
         upsertOption({
           stationKey: actKey,
@@ -511,10 +726,46 @@ export function buildWorkflowSourceIndex(input: {
       }
     }
 
-    // 3. Relics (check both itemId and parent components for Prime blueprints)
-    const rewardCheckIds = new Set<string>([id, ...(blueprintParentMap.get(id) ?? [])]);
-    const familySeen = new Map<string, { base: string; owned: number; chance: number | null; vaulted: boolean | null; drops: readonly { location: string; chance: number }[] }>();
+    // 2b. Static Bounty Catalog fallback (covers 1999 Antivirus MODs, Zariman, Sanctum, Cetus/Fortuna/Deimos)
+    if (!isBasicResource || !hasPlanetPool) {
+      for (const checkId of relatedIds) {
+        for (const bo of bountyOptionsById.get(checkId) ?? []) {
+          const def = PLANET_BY_KEY.get(bo.planetKey);
+          if (!def) continue;
+          upsertOption({
+            stationKey: `planet:${def.key}`,
+            stationKind: 'planet',
+            planetKey: def.key,
+            stationNameEn: def.en,
+            stationNameZh: def.zh,
+            nodeRaw: bo.nodeRaw,
+            nodeRawZh: bo.nodeRawZh,
+            rotation: bo.rotation,
+            chance: bo.chance,
+            isPlanetPool: false,
+            relicName: null,
+            relicOwnedCount: null,
+          });
+        }
+      }
+    }
+
+    // 3. Relics (Owned + Live Fissure -> Unvaulted Planets -> Prime Resurgence Aya -> Vaulted Prime)
+    const rewardCheckIds = new Set<string>(relatedIds);
+    const familySeen = new Map<
+      string,
+      {
+        base: string;
+        era: WorkflowRelicEra | null;
+        owned: number;
+        chance: number | null;
+        vaulted: boolean | null;
+        ayaPrice: number | null;
+        drops: readonly { location: string; chance: number }[];
+      }
+    >();
     const countedRelics = new Set<string>();
+    const resurgencePrices = liveWorld?.resurgenceRelicPrices;
     for (const checkId of rewardCheckIds) {
       for (const relic of relicsByReward.get(checkId) ?? []) {
         const alreadyCounted = countedRelics.has(relic.id);
@@ -525,19 +776,32 @@ export function buildWorkflowSourceIndex(input: {
             ? relicOwned({ counts: snapshot.counts, complete: Boolean(snapshot.complete) }, relic) ?? 0
             : 0;
         const rwChance = relic.rewards.find(r => r.id === checkId)?.chance ?? null;
+        const ayaMatch =
+          resurgencePrices?.get(relic.id) ??
+          resurgencePrices?.get(relic.base.toLowerCase()) ??
+          null;
+        const era = extractRelicEra(relic.era || relic.base);
         const prev = familySeen.get(relic.base);
         if (!prev) {
           familySeen.set(relic.base, {
             base: relic.base,
+            era,
             owned: ownedVal,
             chance: relic.refinement === 'Intact' ? sanitizeChance(rwChance) : null,
             vaulted: relic.vaulted,
+            ayaPrice: ayaMatch,
             drops: relic.drops ?? [],
           });
         } else {
           prev.owned += ownedVal;
           if (relic.refinement === 'Intact' && rwChance != null) {
             prev.chance = sanitizeChance(rwChance);
+          }
+          if (ayaMatch !== null && (prev.ayaPrice === null || ayaMatch < prev.ayaPrice)) {
+            prev.ayaPrice = ayaMatch;
+          }
+          if (prev.vaulted !== false && relic.vaulted === false) {
+            prev.vaulted = false;
           }
           if (!prev.drops.length && relic.drops?.length) {
             prev.drops = relic.drops;
@@ -557,17 +821,23 @@ export function buildWorkflowSourceIndex(input: {
       return a.base.localeCompare(b.base) < 0;
     };
 
-    let bestOwnedRelic: { base: string; owned: number; chance: number | null } | null = null;
+    let bestOwnedRelic: { base: string; era: WorkflowRelicEra | null; owned: number; chance: number | null } | null = null;
+    let bestResurgenceRelic: { base: string; era: WorkflowRelicEra | null; ayaPrice: number; chance: number | null } | null = null;
+    let bestVaultedRelic: { base: string; era: WorkflowRelicEra | null; chance: number | null } | null = null;
+    let hasUnvaultedDrop = false;
+
     for (const fam of familySeen.values()) {
       if (fam.owned > 0) {
         if (!bestOwnedRelic || isBetterOwnedRelic(fam, bestOwnedRelic)) {
           bestOwnedRelic = fam;
         }
-      } else if (fam.vaulted !== true) {
+      }
+      if (fam.vaulted === false && fam.drops.length > 0) {
         for (const d of fam.drops) {
           if (CONCLAVE_PATTERN.test(d.location)) continue;
           const parsed = parseDropPlanetAndNode(d.location);
           if (parsed.planetKey) {
+            hasUnvaultedDrop = true;
             const def = PLANET_BY_KEY.get(parsed.planetKey)!;
             upsertOption({
               stationKey: `planet:${def.key}`,
@@ -580,18 +850,46 @@ export function buildWorkflowSourceIndex(input: {
               chance: sanitizeChance(d.chance),
               isPlanetPool: false,
               relicName: `${fam.base} Relic`,
-              relicOwnedCount: 0,
+              relicEra: fam.era,
+              relicOwnedCount: fam.owned,
             });
           }
+        }
+      } else if (fam.ayaPrice !== null) {
+        if (
+          !bestResurgenceRelic ||
+          (fam.chance ?? -1) > (bestResurgenceRelic.chance ?? -1) ||
+          ((fam.chance ?? -1) === (bestResurgenceRelic.chance ?? -1) && fam.ayaPrice < bestResurgenceRelic.ayaPrice)
+        ) {
+          bestResurgenceRelic = {
+            base: fam.base,
+            era: fam.era,
+            ayaPrice: fam.ayaPrice,
+            chance: fam.chance,
+          };
+        }
+      } else if (fam.vaulted === true) {
+        if (!bestVaultedRelic || (fam.chance ?? -1) > (bestVaultedRelic.chance ?? -1)) {
+          bestVaultedRelic = { base: fam.base, era: fam.era, chance: fam.chance };
         }
       }
     }
 
     if (bestOwnedRelic) {
+      const matchedFissure = bestOwnedRelic.era
+        ? (liveWorld?.activeFissures ?? []).find(
+            f =>
+              !f.voidStorm &&
+              f.tier.toLowerCase() === bestOwnedRelic!.era!.toLowerCase(),
+          ) ??
+          (liveWorld?.activeFissures ?? []).find(
+            f => f.tier.toLowerCase() === bestOwnedRelic!.era!.toLowerCase(),
+          )
+        : undefined;
       upsertOption({
         stationKey: 'relic:owned',
         stationKind: 'relic',
-        planetKey: null,
+        planetKey: matchedFissure ? parseDropPlanetAndNode(matchedFissure.planet).planetKey : null,
         stationNameEn: 'Void Fissure (Owned Relics)',
         stationNameZh: '虚空裂缝 (已有遗物)',
         nodeRaw: `${bestOwnedRelic.base} Relic`,
@@ -599,15 +897,72 @@ export function buildWorkflowSourceIndex(input: {
         chance: bestOwnedRelic.chance,
         isPlanetPool: false,
         relicName: `${bestOwnedRelic.base} Relic`,
+        relicEra: bestOwnedRelic.era,
         relicOwnedCount: bestOwnedRelic.owned,
+        liveKind: matchedFissure ? 'fissure' : null,
+        liveMeta: matchedFissure
+          ? {
+              nodeRaw: `${matchedFissure.planet}/${matchedFissure.node} (${matchedFissure.missionType})`,
+              tier: matchedFissure.tier,
+              steelPath: matchedFissure.steelPath,
+              expiry: matchedFissure.expiry,
+            }
+          : null,
+      });
+    }
+
+    if (bestResurgenceRelic) {
+      const relicRaw = `${bestResurgenceRelic.base} Relic`;
+      upsertOption({
+        stationKey: 'resurgence:aya',
+        stationKind: 'resurgence',
+        planetKey: null,
+        stationNameEn: 'Prime Resurgence (Varzia)',
+        stationNameZh: 'Prime 重生 · 瓦奇娅',
+        nodeRaw: relicRaw,
+        nodeRawZh: toZhLocation(relicRaw),
+        rotation: null,
+        chance: bestResurgenceRelic.chance,
+        isPlanetPool: false,
+        relicName: relicRaw,
+        relicEra: bestResurgenceRelic.era,
+        relicOwnedCount: 0,
+        ayaPrice: bestResurgenceRelic.ayaPrice,
+        liveKind: 'resurgence',
+      });
+    }
+
+    if (!bestOwnedRelic && !hasUnvaultedDrop && !bestResurgenceRelic && bestVaultedRelic && byStation.size === 0) {
+      const relicRaw = `${bestVaultedRelic.base} Relic`;
+      upsertOption({
+        stationKey: 'vaulted:prime',
+        stationKind: 'vaulted',
+        planetKey: null,
+        stationNameEn: 'Vaulted Prime',
+        stationNameZh: '已入库 Prime',
+        nodeRaw: 'Player Trade / Prime Resurgence',
+        nodeRawZh: '交易 / 等待重生',
+        rotation: null,
+        chance: bestVaultedRelic.chance,
+        isPlanetPool: false,
+        relicName: relicRaw,
+        relicEra: bestVaultedRelic.era,
+        relicOwnedCount: 0,
       });
     }
 
     if (byStation.size > 0) {
       const sorted = [...byStation.values()].sort((a, b) => {
-        if (a.stationKind === 'relic' && b.stationKind !== 'relic') return -1;
-        if (b.stationKind === 'relic' && a.stationKind !== 'relic') return 1;
-        if (a.isPlanetPool !== b.isPlanetPool) return Number(a.isPlanetPool) - Number(b.isPlanetPool);
+        const rank = (o: WorkflowSourceOption): number => {
+          if (o.stationKind === 'relic') return 0;
+          if (o.stationKind === 'resurgence') return 1;
+          if (o.liveKind === 'invasion' || o.liveKind === 'bounty' || o.liveKind === 'baro') return 2;
+          if (o.stationKind === 'vaulted') return 5;
+          return o.isPlanetPool ? 4 : 3;
+        };
+        const ra = rank(a);
+        const rb = rank(b);
+        if (ra !== rb) return ra - rb;
         return (b.chance ?? -1) - (a.chance ?? -1) || a.stationNameEn.localeCompare(b.stationNameEn);
       });
       optionsByItemId.set(id, sorted);
@@ -617,7 +972,17 @@ export function buildWorkflowSourceIndex(input: {
   return { optionsByItemId, blueprintParentMap };
 }
 
-const DOJO_TENNO_LAB_PREFIXES = ['Banshee', 'Nezha', 'VOLT', 'Volt', 'Wukong', 'Tengu'];
+const DOJO_TENNO_LAB_PREFIXES = [
+  'Banshee',
+  'Nezha',
+  'VOLT',
+  'Volt',
+  'Wukong',
+  'Tengu',
+  'DemolitionArchwing',
+  'StealthArchwing',
+  'SupportArchwing',
+];
 const DOJO_DAGATH_PREFIXES = ['Dagath'];
 const DOJO_VENTKIDS_PART_RE = /^Yareli(Helmet|Chassis|Systems)(Blueprint|Component)$/i;
 
@@ -659,7 +1024,8 @@ const QUEST_SIMARIS_PATTERNS: readonly { re: RegExp; en: string; zh: string }[] 
   { re: /^Magician(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: 'The Limbo Theorem Quest / Simaris', zh: 'Limbo 定理任务 / 中枢西玛里斯' },
   { re: /^Harlequin(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: 'Hidden Messages Quest / Simaris', zh: '隐藏的信息任务 / 中枢西玛里斯' },
   { re: /^NidusBlueprint$/i, en: 'The Glast Gambit Quest / Simaris', zh: 'Glast 的千钧一发任务 / 中枢西玛里斯' },
-  { re: /^(OctaviaBlueprint|BardQuestSequencerItem)$/i, en: "Octavia's Anthem Quest / Simaris", zh: 'Octavia 的赞歌任务 / 中枢西玛里斯' },
+  { re: /^(OctaviaBlueprint|BardQuestSequencer)/i, en: "Octavia's Anthem Quest / Simaris", zh: 'Octavia 的赞歌任务 / 中枢西玛里斯' },
+  { re: /^StandardArchwing/i, en: 'The Archwing Quest / Simaris', zh: 'Archwing 任务 / 中枢西玛里斯' },
   { re: /^ProteaBlueprint$/i, en: 'The Deadlock Protocol / Simaris', zh: '僵局协议任务 / 中枢西玛里斯' },
   { re: /^RevenantBlueprint$/i, en: 'Mask of the Revenant / Simaris', zh: 'Revenant 的面具任务 / 中枢西玛里斯' },
   { re: /^WraithBlueprint$/i, en: 'Call of the Tempestarii / Simaris', zh: '风暴的呼唤任务 / 中枢西玛里斯' },
@@ -673,7 +1039,6 @@ const VENDOR_PATTERNS: readonly { re: RegExp; en: string; zh: string }[] = [
   { re: /^IronframeBlueprint$/i, en: 'Fortuna · Vox Solaris (Little Duck)', zh: '福尔图娜 · 索拉里斯之声 (小鸭)' },
   { re: /^Trapper(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: 'Nightwave Cred Offerings', zh: '午夜电波声望商店' },
   { re: /^Styanax(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: "Kahl's Garrison (Chipper)", zh: '卡尔驻军 (奇普)' },
-  { re: /^(PaxDuviricus|DuviriDragonDropItem)/i, en: 'Duviri · Acrithis', zh: '双衍王境 · 亚克里斯' },
   { re: /^(ThanotechBlueprint|NecromechBlueprint)$/i, en: 'Deimos · Necraloid', zh: '火卫二 · 殁世械灵' },
   { re: /^ConcreteFrameBlueprint$/i, en: 'Deimos · Cavia (Bird 3) / Quest', zh: '火卫二 · 科维兽 (鸟三) / 任务' },
   { re: /^Cyte09Blueprint$/i, en: 'Höllvania · The Hex (Amir) / Quest', zh: '霍瓦尼亚 · 六人组 (阿米尔) / 任务' },
@@ -776,7 +1141,95 @@ export function classifyNonDropSource(
     };
   }
 
-  // 4. Syndicate / Hub Vendors (Vox Solaris, Nightwave, Kahl, Acrithis, Necraloid, Cavia, Hex)
+  // 3b. Duviri Spiral-gated equipment & resources (Kullervo/Rauta, Cinta, Pathos Clamps, Duviri flora)
+  if (/^PaxDuviricus/i.test(leaf) || /^DuviriKullervoDropItem$/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: "Duviri · Kullervo's Hold (Acrithis)",
+      nodeRawZh: '双衍王境 · 库勒沃的牢房 (亚克里斯)',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (/^DaxDuviriAsymmetricalLongBow/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Enigma Puzzles (Archarbor)',
+      nodeRawZh: '双衍王境 · 奥理谜题 (阿克港)',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (/^DuviriDragonDropItem$/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Orowyrm',
+      nodeRawZh: '双衍王境 · 奥罗金巨龙',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (
+    itemId.includes('/Gameplay/Duviri/') ||
+    /^DaxDuviri(MaceShield|TwoHandedKatana|Polearm|Hammer|Katana)/i.test(leaf) ||
+    /^DuviriDualSwords/i.test(leaf)
+  ) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Landscape / Acrithis',
+      nodeRawZh: '双衍王境 · 探索 / 亚克里斯',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+
+  // 3c. Invasion rotation weapon blueprints & parts (Dera Vandal, Karak/Latron/Strun/Twin Vipers Wraith, Snipetron Vandal, Sheev)
+  if (/^(DeraVandal|KarakWraith|LatronWraith|StrunWraith|SnipetronVandal|TwinVipersWraith|Sheev|MacheteWraith)/i.test(leaf)) {
+    return {
+      stationKey: 'prep:invasion',
+      stationKind: 'prep',
+      planetKey: null,
+      stationNameEn: 'Invasion Rotation',
+      stationNameZh: '入侵轮换',
+      nodeRaw: 'Invasion Missions',
+      nodeRawZh: '入侵任务轮换',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+
+  // 4. Syndicate / Hub Vendors (Vox Solaris, Nightwave, Kahl, Necraloid, Cavia, Hex)
   for (const vp of VENDOR_PATTERNS) {
     if (vp.re.test(leaf)) {
       return {
@@ -874,7 +1327,7 @@ export function classifyNonDropSource(
     };
   }
 
-  // 7.5 MODs without Star Chart drop tables (Legacy/Flawed, Syndicate Augments, Baro/Primed)
+  // 7.5 MODs without Star Chart drop tables (PvP, Legacy/Flawed, Galvanized, Railjack, Syndicate Augments, Baro/Primed, Companions)
   if (kind === 'mod') {
     const modVariant = classifyModVariant({ id: itemId, name: meta?.name, rarity: meta?.rarity });
     if (modVariant === 'flawed') {
@@ -882,10 +1335,10 @@ export function classifyNonDropSource(
         stationKey: 'prep:legacy',
         stationKind: 'prep',
         planetKey: null,
-        stationNameEn: 'Flawed / Retired MODs (Untradable)',
-        stationNameZh: '瑕 / 旧版 MOD（不可刷取/交易）',
-        nodeRaw: 'Iron Wake Dumpster (5,000 Credits · Retired)',
-        nodeRawZh: '钢铁防线铁醒杂货堆（5,000 星币 · 旧版）',
+        stationNameEn: 'Flawed / Retired MODs',
+        stationNameZh: '瑕 / 旧版 MOD',
+        nodeRaw: 'Iron Wake (Retired)',
+        nodeRawZh: '铁醒（旧版）',
         rotation: null,
         chance: null,
         isPlanetPool: false,
@@ -898,10 +1351,58 @@ export function classifyNonDropSource(
         stationKey: 'prep:legacy',
         stationKind: 'prep',
         planetKey: null,
-        stationNameEn: 'Legacy / Unobtainable MOD Variant',
-        stationNameZh: '旧版内部变体（已绝版 / 无法获取）',
-        nodeRaw: 'Unobtainable Legacy Variant',
-        nodeRawZh: '旧版内部变体 · 无法常规获取',
+        stationNameEn: 'Legacy MOD Variant',
+        stationNameZh: '旧版内部变体',
+        nodeRaw: 'Retired Variant',
+        nodeRawZh: '已绝版变体',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/PvP/i.test(itemId)) {
+      return {
+        stationKey: 'prep:pvp',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Conclave',
+        stationNameZh: '武形秘仪',
+        nodeRaw: 'Conclave Offerings',
+        nodeRawZh: '武形秘仪声望',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/SPMod$/i.test(leaf) || /Galvanized/i.test(itemId)) {
+      return {
+        stationKey: 'prep:arbitration',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Arbitration Honors',
+        stationNameZh: '仲裁商店',
+        nodeRaw: 'Arbitration Honors (20 Vitus Essence)',
+        nodeRawZh: '仲裁商店 · 20 生息精华',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/Railjack|CrewShip/i.test(itemId)) {
+      return {
+        stationKey: 'planet:Veil',
+        stationKind: 'planet',
+        planetKey: 'Veil',
+        stationNameEn: 'Veil Proxima',
+        stationNameZh: '面纱比邻星',
+        nodeRaw: 'Railjack · Proxima Missions',
+        nodeRawZh: '九重天 · 比邻星任务',
         rotation: null,
         chance: null,
         isPlanetPool: false,
@@ -911,13 +1412,13 @@ export function classifyNonDropSource(
     }
     if (/(?:Augment|DisablePassiveMod)/i.test(leaf)) {
       return {
-        stationKey: 'prep:vendor',
+        stationKey: 'prep:syndicate',
         stationKind: 'prep',
         planetKey: null,
-        stationNameEn: 'Syndicate / Hub Vendors',
-        stationNameZh: '集团 / 专属商店',
+        stationNameEn: 'Pledge Syndicates',
+        stationNameZh: '集团声望',
         nodeRaw: 'Syndicate Offerings (25,000 Standing)',
-        nodeRawZh: '集团声望兑换 (25,000 声望)',
+        nodeRawZh: '集团声望兑换 · 25,000',
         rotation: null,
         chance: null,
         isPlanetPool: false,
@@ -927,13 +1428,29 @@ export function classifyNonDropSource(
     }
     if (/\/Expert\/|Primed/i.test(itemId)) {
       return {
-        stationKey: 'prep:vendor',
+        stationKey: 'prep:baro',
         stationKind: 'prep',
         planetKey: null,
-        stationNameEn: 'Syndicate / Hub Vendors',
-        stationNameZh: '集团 / 专属商店',
+        stationNameEn: "Baro Ki'Teer",
+        stationNameZh: '虚空商人',
         nodeRaw: "Baro Ki'Teer / Player Trade",
-        nodeRawZh: '虚空商人奸商 / 玩家交易',
+        nodeRawZh: '虚空商人 / 交易',
+        rotation: null,
+        chance: null,
+        isPlanetPool: false,
+        relicName: null,
+        relicOwnedCount: null,
+      };
+    }
+    if (/\/Pets\//i.test(itemId)) {
+      return {
+        stationKey: 'prep:companion',
+        stationKind: 'prep',
+        planetKey: null,
+        stationNameEn: 'Conservation / Companion',
+        stationNameZh: '保育兑换 / 同伴孵化',
+        nodeRaw: 'Conservation Vendor / Incubator',
+        nodeRawZh: '保育商人 / 孵化器',
         rotation: null,
         chance: null,
         isPlanetPool: false,
@@ -1068,13 +1585,22 @@ export function buildWorkflowCatalog(input: {
     });
   }
 
-  // 3. Obtainable Mods with known drop locations (exclude Flawed / Legacy / Unobtainable variants)
+  // 3. Obtainable Mods with known drop locations or actionable non-drop sources
   for (const mod of mods) {
     if (seen.has(mod.id)) continue;
     const meta = items.get(mod.id);
     if (!isObtainableMod({ id: mod.id, name: meta?.name, rarity: mod.rarity, hidden: mod.hidden })) continue;
     const opts = sourceIndex.optionsByItemId.get(mod.id);
-    if (!opts?.length) continue;
+    const classified = opts?.length ? null : classifyNonDropSource(mod.id, 'mod');
+    if (
+      !opts?.length &&
+      (!classified ||
+        classified.stationKey === 'prep:special' ||
+        classified.stationKey === 'prep:legacy' ||
+        classified.stationKey === 'prep:pvp')
+    ) {
+      continue;
+    }
     seen.add(mod.id);
     const rankMap = snapshot?.upgradeCountsByRank?.[mod.id];
     let modCount: number | null = null;
@@ -1101,7 +1627,7 @@ export function buildWorkflowCatalog(input: {
       favorite: favorites.has(mod.id),
       known: modCount !== null,
       ownedCount: modCount,
-      hasStarChartDrops: opts.some(o => o.stationKind === 'planet'),
+      hasStarChartDrops: Boolean(opts?.some(o => o.stationKind === 'planet') || classified?.stationKind === 'planet'),
     });
   }
 
@@ -1503,7 +2029,7 @@ export function buildFarmWorkflow(input: {
 
     const missionKey = src.isPlanetPool
       ? 'planet-pool'
-      : `${src.nodeRaw.toLowerCase()}|${src.rotation ?? ''}|${src.relicName ?? ''}`;
+      : `${src.nodeRaw.toLowerCase()}|${src.rotation ?? ''}|${src.relicName ?? ''}|${src.liveKind ?? ''}`;
     let mission = stop.missions.get(missionKey);
     if (!mission) {
       mission = {
@@ -1515,7 +2041,11 @@ export function buildFarmWorkflow(input: {
         itemIds: [],
         bestChance: src.chance,
         relicName: src.relicName,
+        relicEra: src.relicEra ?? null,
         relicOwnedCount: src.relicOwnedCount,
+        ayaPrice: src.ayaPrice ?? null,
+        liveKind: src.liveKind ?? null,
+        liveMeta: src.liveMeta ?? null,
       };
       stop.missions.set(missionKey, mission);
     }
@@ -1527,20 +2057,27 @@ export function buildFarmWorkflow(input: {
 
   const orderIndex = new Map(stopOrder.map((k, i) => [k, i]));
   const kindRank: Record<WorkflowStationKind, number> = {
-    prep: 0,
-    planet: 1,
-    relic: 2,
-    activity: 3,
+    resurgence: 0,
+    relic: 1,
+    planet: 2,
+    prep: 3,
+    activity: 4,
+    vaulted: 5,
   };
   const prepRank: Record<string, number> = {
     'prep:market': 0,
     'prep:dojo': 1,
-    'prep:vendor': 2,
-    'prep:quest': 3,
-    'prep:arbitration': 4,
-    'prep:weapon-bp': 5,
-    'prep:special': 6,
-    'prep:legacy': 7,
+    'prep:arbitration': 2,
+    'prep:baro': 3,
+    'prep:syndicate': 4,
+    'prep:vendor': 5,
+    'prep:invasion': 6,
+    'prep:quest': 7,
+    'prep:companion': 8,
+    'prep:weapon-bp': 9,
+    'prep:special': 10,
+    'prep:pvp': 11,
+    'prep:legacy': 12,
   };
 
   const stops: WorkflowStopNode[] = [...stopMap.values()]

@@ -68,7 +68,7 @@ test('R2-FNDRY-01: buildFarmWorkflow routes real Legendary Primed mods to Baro/T
 
   for (const need of wf.needs) {
     assert.notEqual(need.assignedStationKey, 'prep:legacy');
-    assert.equal(need.assignedStationKey, 'prep:vendor');
+    assert.equal(need.assignedStationKey, 'prep:baro');
     assert.match(need.assignedSource.nodeRaw, /Baro/i);
   }
 });

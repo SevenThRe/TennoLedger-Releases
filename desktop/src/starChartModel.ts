@@ -32,6 +32,7 @@ export type StarChartExternalRealmDef = {
   shortEn: string;
   shortZh: string;
   iconUrl: string;
+  cardArtUrl: string;
 };
 
 // 3D Origin System geometry constants (Sol at world origin 0, 0, 0)
@@ -373,8 +374,9 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     en: 'Duviri',
     zh: '双衍王境',
     shortEn: 'Duviri',
-    shortZh: '双衍',
+    shortZh: '双衍王境',
     iconUrl: '/starchart/planets/duviri.webp',
+    cardArtUrl: '/starchart/nav-duviri.webp',
   },
   {
     key: 'Veil',
@@ -382,7 +384,8 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     zh: '九重天 · 比邻星',
     shortEn: 'Railjack',
     shortZh: '九重天',
-    iconUrl: '/reference/ui/fissure.webp',
+    iconUrl: '/starchart/planets/veil.webp',
+    cardArtUrl: '/starchart/nav-railjack.webp',
   },
   {
     key: 'Hollvania',
@@ -391,6 +394,7 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     shortEn: '1999',
     shortZh: '1999',
     iconUrl: '/syndicates/HexSyndicate.png',
+    cardArtUrl: '/syndicates/HexSyndicate.png',
   },
 ];
 
@@ -462,6 +466,98 @@ export function computePlanetFocusPose3D(
   };
 }
 
+export const STAR_CHART_PAN_LIMIT_X = 38;
+export const STAR_CHART_PAN_LIMIT_Z = 28;
+
+export function computeCursorZoomPan(input: {
+  currentPanX: number;
+  currentPanZ: number;
+  worldBeforeX: number;
+  worldBeforeZ: number;
+  worldAfterX: number;
+  worldAfterZ: number;
+  nextZoom: number;
+  zoomingOut: boolean;
+}): { panX: number; panZ: number } {
+  let panX = input.currentPanX + (input.worldBeforeX - input.worldAfterX);
+  let panZ = input.currentPanZ + (input.worldBeforeZ - input.worldAfterZ);
+
+  if (input.zoomingOut && input.nextZoom >= 1.02) {
+    const recenter = Math.min(1, (input.nextZoom - 1.02) / 0.34);
+    const keep = 1 - recenter * 0.55;
+    panX *= keep;
+    panZ *= keep;
+  }
+
+  return {
+    panX: Math.max(-STAR_CHART_PAN_LIMIT_X, Math.min(STAR_CHART_PAN_LIMIT_X, panX)),
+    panZ: Math.max(-STAR_CHART_PAN_LIMIT_Z, Math.min(STAR_CHART_PAN_LIMIT_Z, panZ)),
+  };
+}
+
+export function planetLevelRange(
+  planetKey: string,
+  worldNodes: LocationData | null,
+): { minLevel: number; maxLevel: number } | null {
+  if (!worldNodes?.nodes) return null;
+  const regularMins: number[] = [];
+  const regularMaxes: number[] = [];
+  const allMins: number[] = [];
+  const allMaxes: number[] = [];
+
+  for (const [nodeId, entry] of Object.entries(worldNodes.nodes)) {
+    if (
+      nodeId.startsWith('CrewBattleNode') ||
+      nodeId.startsWith('PvpNode') ||
+      nodeId.startsWith('ClanNode')
+    ) {
+      continue;
+    }
+    const p = entry.planet || '';
+    const matches =
+      p === planetKey ||
+      (planetKey === 'Zariman' && p === 'Zariman Ten Zero') ||
+      (planetKey === 'Deimos' && p === 'Entrati Labs');
+    if (!matches) continue;
+    const mType = entry.missionType ?? '';
+    if (
+      mType === 'MT_JUNCTION' ||
+      mType === 'MT_PVP' ||
+      mType === 'MT_HUB' ||
+      mType === 'Junction' ||
+      mType === 'Relay' ||
+      mType === 'Free Roam' ||
+      mType === 'Skirmish' ||
+      mType === 'Ancient Retribution'
+    ) {
+      continue;
+    }
+    const lo = entry.minLevel;
+    const hi = entry.maxLevel;
+    if (typeof lo !== 'number' || typeof hi !== 'number' || lo <= 0 || hi < lo) continue;
+    allMins.push(lo);
+    allMaxes.push(hi);
+    if (lo <= 65 && hi <= 80) {
+      regularMins.push(lo);
+      regularMaxes.push(hi);
+    }
+  }
+
+  if (regularMins.length > 0) {
+    return {
+      minLevel: Math.min(...regularMins),
+      maxLevel: Math.max(...regularMaxes),
+    };
+  }
+  if (allMins.length > 0) {
+    return {
+      minLevel: Math.min(...allMins),
+      maxLevel: Math.max(...allMaxes),
+    };
+  }
+  return null;
+}
+
 export type PlanetNodeKind =
   | 'assassination'
   | 'bounty'
@@ -479,6 +575,20 @@ export type NodeMissionDetail = {
   rotation: string | null;
   chance: number | null;
   itemIds: string[];
+};
+
+export type PlanetLiveFissureMeta = {
+  tier: string;
+  missionType: string;
+  steelPath: boolean;
+  expiry: string;
+  relicNames: string[];
+  itemIds: string[];
+};
+
+export type PlanetLiveInvasionMeta = {
+  faction: string;
+  progressPercent: number | null;
 };
 
 export type PlanetMapNode3D = {
@@ -503,6 +613,9 @@ export type PlanetMapNode3D = {
   itemIds: string[];
   checkedCount: number;
   allChecked: boolean;
+  relicNames?: string[];
+  liveFissure?: PlanetLiveFissureMeta | null;
+  liveInvasion?: PlanetLiveInvasionMeta | null;
 };
 
 export type DamageTipIcon = {
@@ -687,6 +800,202 @@ export function factionVisualProfile(
   };
 }
 
+export type DuviriMoodKey = 'fear' | 'joy' | 'anger' | 'envy' | 'sorrow';
+
+export const DUVIRI_MOOD_ORDER: readonly DuviriMoodKey[] = ['fear', 'joy', 'anger', 'envy', 'sorrow'];
+
+export type DuviriMoodProfile = {
+  key: DuviriMoodKey;
+  zh: string;
+  en: string;
+  courtierZh: string;
+  courtierEn: string;
+  accentColor: string;
+  buttonArtUrl: string;
+  bannerUrl: string;
+  damageIcon: DamageTipIcon;
+  kullervoAvailable: boolean;
+  archarborAvailable: boolean;
+};
+
+const DUVIRI_MOOD_PROFILES: Record<DuviriMoodKey, DuviriMoodProfile> = {
+  joy: {
+    key: 'joy',
+    zh: '喜悦',
+    en: 'Joy',
+    courtierZh: '玛蒂拉',
+    courtierEn: 'Mathila',
+    accentColor: '#e8c86e',
+    buttonArtUrl: '/starchart/nav-duviri-joy.webp',
+    bannerUrl: '/starchart/banners/duviri-joy.webp',
+    damageIcon: DMG_ICON.radiation,
+    kullervoAvailable: false,
+    archarborAvailable: true,
+  },
+  anger: {
+    key: 'anger',
+    zh: '愤怒',
+    en: 'Anger',
+    courtierZh: '洛顿',
+    courtierEn: 'Lodun',
+    accentColor: '#e86848',
+    buttonArtUrl: '/starchart/nav-duviri-anger.webp',
+    bannerUrl: '/starchart/banners/duviri-anger.webp',
+    damageIcon: DMG_ICON.heat,
+    kullervoAvailable: true,
+    archarborAvailable: false,
+  },
+  envy: {
+    key: 'envy',
+    zh: '嫉妒',
+    en: 'Envy',
+    courtierZh: '邦巴斯汀',
+    courtierEn: 'Bombastine',
+    accentColor: '#76c864',
+    buttonArtUrl: '/starchart/nav-duviri-envy.webp',
+    bannerUrl: '/starchart/banners/duviri-envy.webp',
+    damageIcon: DMG_ICON.toxin,
+    kullervoAvailable: false,
+    archarborAvailable: true,
+  },
+  sorrow: {
+    key: 'sorrow',
+    zh: '悲伤',
+    en: 'Sorrow',
+    courtierZh: '露西妮亚',
+    courtierEn: 'Luscinia',
+    accentColor: '#9eb4c4',
+    buttonArtUrl: '/starchart/nav-duviri-sorrow.webp',
+    bannerUrl: '/starchart/banners/duviri-sorrow.webp',
+    damageIcon: DMG_ICON.cold,
+    kullervoAvailable: true,
+    archarborAvailable: true,
+  },
+  fear: {
+    key: 'fear',
+    zh: '恐惧',
+    en: 'Fear',
+    courtierZh: '赛瑟尔',
+    courtierEn: 'Sythel',
+    accentColor: '#5ec8e8',
+    buttonArtUrl: '/starchart/nav-duviri-fear.webp',
+    bannerUrl: '/starchart/banners/duviri-fear.webp',
+    damageIcon: DMG_ICON.electricity,
+    kullervoAvailable: true,
+    archarborAvailable: false,
+  },
+};
+
+export function normalizeDuviriMood(mood: string): DuviriMoodKey {
+  const m = mood.toLowerCase();
+  if (m === 'joy' || m === 'anger' || m === 'envy' || m === 'sorrow' || m === 'fear') return m;
+  return 'fear';
+}
+
+export function duviriMoodProfile(mood: string): DuviriMoodProfile {
+  return DUVIRI_MOOD_PROFILES[normalizeDuviriMood(mood)];
+}
+
+export type DuviriSpiralGate = {
+  gateKey: 'kullervo' | 'archarbor';
+  allowedMoods: readonly DuviriMoodKey[];
+  islandZh: string;
+  islandEn: string;
+  noteZh: string;
+  noteEn: string;
+};
+
+export const DUVIRI_KULLERVO_GATE: DuviriSpiralGate = {
+  gateKey: 'kullervo',
+  allowedMoods: ['anger', 'sorrow', 'fear'],
+  islandZh: '库勒沃的牢房',
+  islandEn: "Kullervo's Hold",
+  noteZh: '仅愤怒 / 悲伤 / 恐惧心旋出现',
+  noteEn: 'Anger / Sorrow / Fear spirals only',
+};
+
+export const DUVIRI_ARCHARBOR_GATE: DuviriSpiralGate = {
+  gateKey: 'archarbor',
+  allowedMoods: ['joy', 'envy', 'sorrow'],
+  islandZh: '阿克港谜题岛',
+  islandEn: 'Archarbor Puzzle',
+  noteZh: '阿克港仅喜悦 / 嫉妒 / 悲伤出现',
+  noteEn: 'Archarbor spawns in Joy / Envy / Sorrow',
+};
+
+export function classifyDuviriItemGate(itemId: string, nodeRaw = ''): DuviriSpiralGate | null {
+  const leaf = itemId.split('/').at(-1) ?? itemId;
+  if (
+    /^PaxDuviricus/i.test(leaf) ||
+    /^DuviriKullervoDropItem$/i.test(leaf) ||
+    /kullervo/i.test(nodeRaw)
+  ) {
+    return DUVIRI_KULLERVO_GATE;
+  }
+  if (
+    /^DaxDuviriAsymmetricalLongBow/i.test(leaf) ||
+    /^DuviriPuzzleItem$/i.test(leaf) ||
+    /archarbor|enigma/i.test(nodeRaw)
+  ) {
+    return DUVIRI_ARCHARBOR_GATE;
+  }
+  return null;
+}
+
+export type DuviriGateStatus = {
+  gate: DuviriSpiralGate;
+  availableNow: boolean;
+  waitMs: number;
+  nextOpenMood: DuviriMoodKey;
+};
+
+const DUVIRI_STEP_MS = 7200000;
+
+export function evaluateDuviriGate(
+  gate: DuviriSpiralGate,
+  currentMood: DuviriMoodKey,
+  expiryIso: string,
+  nowMs: number,
+): DuviriGateStatus {
+  if (gate.allowedMoods.includes(currentMood)) {
+    return {
+      gate,
+      availableNow: true,
+      waitMs: 0,
+      nextOpenMood: currentMood,
+    };
+  }
+  const curIdx = DUVIRI_MOOD_ORDER.indexOf(currentMood);
+  const remCurrent = Math.max(0, new Date(expiryIso).getTime() - nowMs);
+  for (let step = 1; step <= DUVIRI_MOOD_ORDER.length; step++) {
+    const candidate = DUVIRI_MOOD_ORDER[(curIdx + step) % DUVIRI_MOOD_ORDER.length];
+    if (gate.allowedMoods.includes(candidate)) {
+      return {
+        gate,
+        availableNow: false,
+        waitMs: remCurrent + (step - 1) * DUVIRI_STEP_MS,
+        nextOpenMood: candidate,
+      };
+    }
+  }
+  return {
+    gate,
+    availableNow: false,
+    waitMs: remCurrent,
+    nextOpenMood: gate.allowedMoods[0],
+  };
+}
+
+export function formatSpiralDuration(ms: number, en: boolean): string {
+  const totalMin = Math.max(0, Math.ceil(ms / 60000));
+  if (totalMin < 1) return en ? '<1m' : '<1分';
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h <= 0) return en ? `${m}m` : `${m}分`;
+  if (m === 0) return en ? `${h}h` : `${h}小时`;
+  return en ? `${h}h ${m}m` : `${h}小时${m}分`;
+}
+
 export type PlanetMapEdge3D = {
   id: string;
   from: string;
@@ -702,6 +1011,64 @@ export type PlanetNodeMap3D = {
   // Planet-wide resource drops shown via Warframe's bottom-right Resource Drones drawer (NOT fake space nodes!)
   planetPoolItemIds: string[];
 };
+
+const PLANET_ICON_BY_KEY: Record<string, string> = {
+  Mercury: '/starchart/planets/mercury.webp',
+  Venus: '/starchart/planets/venus.webp',
+  Earth: '/starchart/planets/earth.webp',
+  Lua: '/starchart/planets/lua.webp',
+  Mars: '/starchart/planets/mars.webp',
+  Phobos: '/starchart/planets/phobos.webp',
+  Deimos: '/starchart/planets/deimos.webp',
+  'Entrati Labs': '/starchart/planets/deimos.webp',
+  Ceres: '/starchart/planets/ceres.webp',
+  Jupiter: '/starchart/planets/jupiter.webp',
+  Europa: '/starchart/planets/europa.webp',
+  Saturn: '/starchart/planets/saturn.webp',
+  Uranus: '/starchart/planets/uranus.webp',
+  Neptune: '/starchart/planets/neptune.webp',
+  Pluto: '/starchart/planets/pluto.webp',
+  Sedna: '/starchart/planets/sedna.webp',
+  Eris: '/starchart/planets/eris.webp',
+  Void: '/starchart/planets/void.webp',
+  'Kuva Fortress': '/starchart/planets/kuva-fortress.webp',
+  Zariman: '/starchart/planets/zariman.webp',
+  Duviri: '/starchart/planets/duviri.webp',
+  Veil: '/starchart/planets/veil.webp',
+  Hollvania: '/syndicates/HexSyndicate.png',
+};
+
+export function planetIconPath(planetKey: string | null | undefined): string | null {
+  if (!planetKey) return null;
+  return PLANET_ICON_BY_KEY[planetKey] ?? null;
+}
+
+export function relicEraIconPath(eraOrName: string | null | undefined): string {
+  const lower = (eraOrName ?? '').toLowerCase();
+  if (lower.startsWith('lith')) return '/reference/relics/RelicLithA.png';
+  if (lower.startsWith('meso')) return '/reference/relics/RelicMesoA.png';
+  if (lower.startsWith('neo')) return '/reference/relics/RelicNeoA.png';
+  if (lower.startsWith('axi')) return '/reference/relics/RelicAxiA.png';
+  if (lower.startsWith('requiem') || lower.startsWith('vanguard')) return '/reference/relics/RelicImmortalA.png';
+  return '/reference/ui/fissure.webp';
+}
+
+export function stationIconPath(stationKey: string, liveKind?: string | null): string {
+  if (stationKey === 'resurgence:aya' || liveKind === 'resurgence') return '/reference/ui/aya.webp';
+  if (stationKey === 'relic:owned' || liveKind === 'fissure') return '/starchart/nodes/fissure.png';
+  if (stationKey === 'vaulted:prime') return '/reference/ui/prime.png';
+  if (stationKey === 'prep:invasion' || liveKind === 'invasion') return '/reference/ui/warning.png';
+  if (liveKind === 'bounty') return '/reference/bounties/bounty.png';
+  if (stationKey === 'prep:market' || stationKey === 'prep:weapon-bp') return '/reference/ui/market.png';
+  if (stationKey === 'prep:dojo') return '/reference/ui/build.png';
+  if (stationKey === 'prep:arbitration') return '/reference/ui/SteelEssence.webp';
+  if (stationKey === 'prep:baro' || liveKind === 'baro') return '/reference/ui/ducats.png';
+  if (stationKey === 'prep:syndicate' || stationKey === 'prep:vendor') return '/reference/ui/standing.svg';
+  if (stationKey === 'prep:quest') return '/reference/ui/book.png';
+  if (stationKey === 'prep:companion') return '/reference/ui/companion.png';
+  if (stationKey === 'prep:pvp') return '/reference/ui/miscGame.png';
+  return '/reference/ui/miscGame.png';
+}
 
 export function missionIconPath(kind: PlanetNodeKind, rawOrType: string): string | null {
   if (kind === 'relic') return '/reference/ui/fissure.webp';
@@ -806,13 +1173,25 @@ const SURFACE_SLOTS: readonly (readonly [number, number])[] = [
   [-8, -28],   // inner-left face
 ];
 
+export type PlanetLiveFissureInput = {
+  node: string;
+  planet: string;
+  missionType: string;
+  tier: string;
+  steelPath: boolean;
+  expiry: string;
+  relicNames: string[];
+  itemIds: string[];
+};
+
 export function buildPlanetNodeMap3D(input: {
   planetKey: string;
   stops: readonly WorkflowStopNode[];
   worldNodes: LocationData | null;
   checkedSet: ReadonlySet<string>;
+  liveFissures?: readonly PlanetLiveFissureInput[];
 }): PlanetNodeMap3D {
-  const { planetKey, stops, worldNodes, checkedSet } = input;
+  const { planetKey, stops, worldNodes, checkedSet, liveFissures = [] } = input;
   const planetDef = STAR_CHART_PLANET_BY_KEY.get(planetKey);
 
   const nodes: PlanetMapNode3D[] = [];
@@ -840,8 +1219,10 @@ export function buildPlanetNodeMap3D(input: {
       isRelic: boolean;
       subMissions: NodeMissionDetail[];
       itemIdSet: Set<string>;
+      relicNameSet: Set<string>;
       rotations: Set<string>;
       bestChance: number | null;
+      liveInvasion: PlanetLiveInvasionMeta | null;
     }
   >();
 
@@ -855,8 +1236,10 @@ export function buildPlanetNodeMap3D(input: {
         isRelic: Boolean(m.relicName),
         subMissions: [],
         itemIdSet: new Set<string>(),
+        relicNameSet: new Set<string>(),
         rotations: new Set<string>(),
         bestChance: m.bestChance,
+        liveInvasion: null,
       };
       mergedByBase.set(baseLower, grp);
     }
@@ -868,9 +1251,16 @@ export function buildPlanetNodeMap3D(input: {
       itemIds: m.itemIds,
     });
     for (const id of m.itemIds) grp.itemIdSet.add(id);
+    if (m.relicName) grp.relicNameSet.add(m.relicName);
     if (m.rotation) grp.rotations.add(m.rotation);
     if (m.bestChance !== null && (grp.bestChance === null || m.bestChance > grp.bestChance)) {
       grp.bestChance = m.bestChance;
+    }
+    if (m.liveKind === 'invasion' && !grp.liveInvasion) {
+      grp.liveInvasion = {
+        faction: m.liveMeta?.faction ?? '',
+        progressPercent: m.liveMeta?.progressPercent ?? null,
+      };
     }
   }
 
@@ -937,6 +1327,7 @@ export function buildPlanetNodeMap3D(input: {
 
   // Place deduplicated active farming nodes onto real surface slots
   const activeLowers = new Set<string>();
+  const activeNodeByLower = new Map<string, PlanetMapNode3D>();
   for (const grp of mergedByBase.values()) {
     activeLowers.add(grp.baseLower);
     if (grp.baseLower === 'cetus') activeLowers.add('plains of eidolon');
@@ -946,7 +1337,7 @@ export function buildPlanetNodeMap3D(input: {
     const pos = allocSlot(grp.baseLower);
     const itemIds = [...grp.itemIdSet];
     const checkedCount = itemIds.filter(id => checkedSet.has(id)).length;
-    nodes.push({
+    const node: PlanetMapNode3D = {
       id: `m:${grp.baseLower}`,
       solId: solMatch?.id,
       ...pos,
@@ -964,7 +1355,66 @@ export function buildPlanetNodeMap3D(input: {
       itemIds,
       checkedCount,
       allChecked: itemIds.length > 0 && checkedCount === itemIds.length,
-    });
+      relicNames: [...grp.relicNameSet],
+      liveInvasion: grp.liveInvasion,
+    };
+    nodes.push(node);
+    activeNodeByLower.set(grp.baseLower, node);
+  }
+
+  // Overlay live matching Void Fissures onto this planet so fissure nodes switch to official fissure icon & highlight!
+  for (const fissure of liveFissures) {
+    if (normalizeStarChartPlanetKey(fissure.planet) !== planetKey) continue;
+    const fLower = fissure.node.trim().toLowerCase();
+    if (!fLower) continue;
+    const existing = activeNodeByLower.get(fLower);
+    const liveMeta: PlanetLiveFissureMeta = {
+      tier: fissure.tier,
+      missionType: fissure.missionType,
+      steelPath: fissure.steelPath,
+      expiry: fissure.expiry,
+      relicNames: fissure.relicNames,
+      itemIds: fissure.itemIds,
+    };
+    if (existing) {
+      existing.kind = 'relic';
+      existing.liveFissure = liveMeta;
+      const mergedItems = new Set([...existing.itemIds, ...fissure.itemIds]);
+      existing.itemIds = [...mergedItems];
+      existing.checkedCount = existing.itemIds.filter(id => checkedSet.has(id)).length;
+      existing.allChecked = existing.itemIds.length > 0 && existing.checkedCount === existing.itemIds.length;
+      const mergedRelics = new Set([...(existing.relicNames ?? []), ...fissure.relicNames]);
+      existing.relicNames = [...mergedRelics];
+    } else {
+      activeLowers.add(fLower);
+      const solMatch = solByLower.get(fLower);
+      const pos = allocSlot(`fissure:${fLower}`);
+      const itemIds = [...new Set(fissure.itemIds)];
+      const checkedCount = itemIds.filter(id => checkedSet.has(id)).length;
+      const fNode: PlanetMapNode3D = {
+        id: `fissure:${fLower}`,
+        solId: solMatch?.id,
+        ...pos,
+        active: true,
+        kind: 'relic',
+        nameRaw: `${fissure.planet}/${fissure.node} (${fissure.missionType})`,
+        missionType: fissure.missionType || solMatch?.missionType,
+        faction: solMatch?.faction,
+        minLevel: solMatch?.minLevel,
+        maxLevel: solMatch?.maxLevel,
+        tileset: solMatch?.tileset,
+        subMissions: [],
+        bestChance: null,
+        rotations: [],
+        itemIds,
+        checkedCount,
+        allChecked: itemIds.length > 0 && checkedCount === itemIds.length,
+        relicNames: fissure.relicNames,
+        liveFissure: liveMeta,
+      };
+      nodes.push(fNode);
+      activeNodeByLower.set(fLower, fNode);
+    }
   }
 
   // Place real ambient Star Chart nodes (up to 12 total surface nodes so the globe matches StarChartEarthU32.jpg!)

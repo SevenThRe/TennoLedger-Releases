@@ -129,6 +129,12 @@
   box-shadow: 0 0 6px rgba(147, 217, 184, 0.35);
 }
 
+.sc3dTargetDiamond.is-fissure {
+  background: rgba(44, 34, 12, 0.94);
+  border-color: #f4d878;
+  box-shadow: 0 0 11px rgba(244, 216, 120, 0.78);
+}
+
 .sc3dTargetDiamond i {
   font-style: normal;
   font-size: 9px;
@@ -375,6 +381,204 @@
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
 }
 
+/* Live Void Fissure 3D Node: Official Warframe Fissure Icon + Golden Highlight */
+@keyframes scFissurePulse {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.28);
+  }
+}
+
+.sc3dFissureBadge {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.sc3dFissureGlow {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(246, 216, 118, 0.78) 0%, rgba(226, 184, 82, 0.28) 52%, rgba(226, 184, 82, 0) 76%);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: scFissurePulse 1.85s ease-in-out infinite;
+}
+
+[data-reduced-motion='true'] .sc3dFissureGlow {
+  animation: none;
+  opacity: 0.68;
+  transform: scale(1.05);
+}
+
+.sc3dNodeIcon.is-fissure {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  filter: drop-shadow(0 0 7px rgba(248, 220, 126, 0.92)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.96));
+}
+
+.sc3dNodeBtn.is-fissure-live .sc3dNodeLabel {
+  color: #fce8a2;
+  font-weight: 700;
+  text-shadow:
+    0 0 12px rgba(246, 214, 112, 0.72),
+    0 1px 4px rgba(0, 0, 0, 0.98);
+}
+
+.sc3dNodeBtn.is-fissure-live .sc3dNodeSub {
+  color: #f6dc84;
+}
+
+.scWfPopupRelicStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.wfNeedSourceLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wfNeedRatio {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.wfSourceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px 1px 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-bg-1, #101623) 82%, transparent);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  color: var(--color-text, #eef1ff);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.wfSourceChip.is-fissure {
+  background: var(--wf-fissure-bg, rgba(244, 212, 112, 0.16));
+  border-color: var(--wf-fissure-border, rgba(244, 212, 112, 0.54));
+  color: var(--wf-fissure-fg, #fce8a2);
+}
+
+.wfSourceChip img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+}
+
+.wfSourceChip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfSourceChip > em {
+  font-style: normal;
+  opacity: 0.78;
+  flex: none;
+}
+
+.wfStopPlanetThumb {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: none;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.42));
+}
+
+.fwRelicTag,
+.fwAyaTag,
+.fwLiveTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex: none;
+}
+
+.fwRelicTag {
+  background: var(--wf-gold-bg, rgba(208, 184, 114, 0.14));
+  border: 1px solid var(--wf-gold-border, rgba(208, 184, 114, 0.42));
+  color: var(--wf-gold-fg, #f4df96);
+}
+
+.fwAyaTag {
+  background: var(--wf-aya-bg, rgba(94, 214, 245, 0.14));
+  border: 1px solid var(--wf-aya-border, rgba(114, 224, 252, 0.5));
+  color: var(--wf-aya-fg, #9beeff);
+}
+
+.fwLiveTag.is-fissure {
+  background: var(--wf-fissure-bg, rgba(244, 212, 112, 0.18));
+  border: 1px solid var(--wf-fissure-border, rgba(244, 212, 112, 0.58));
+  color: var(--wf-fissure-fg, #fce8a2);
+}
+
+.fwLiveTag.is-invasion {
+  background: var(--wf-invasion-bg, rgba(240, 146, 86, 0.16));
+  border: 1px solid var(--wf-invasion-border, rgba(240, 146, 86, 0.52));
+  color: var(--wf-invasion-fg, #f8be92);
+}
+
+.fwLiveTag.is-bounty {
+  background: var(--wf-bounty-bg, rgba(110, 214, 160, 0.14));
+  border: 1px solid var(--wf-bounty-border, rgba(110, 214, 160, 0.48));
+  color: var(--wf-bounty-fg, #96e8bc);
+}
+
+.fwLiveTag.is-baro {
+  background: var(--wf-baro-bg, rgba(196, 174, 255, 0.16));
+  border: 1px solid var(--wf-baro-border, rgba(196, 174, 255, 0.48));
+  color: var(--wf-baro-fg, #dcd0ff);
+}
+
+.fwRelicTag img,
+.fwAyaTag img,
+.fwLiveTag img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  flex: none;
+}
+
+.wfStopCard.is-aya {
+  border-color: var(--wf-aya-border, rgba(114, 224, 252, 0.42));
+}
+
+.wfStopCard.is-relic {
+  border-color: var(--wf-fissure-border, rgba(244, 212, 112, 0.42));
+}
+
+.wfStopCard.is-vaulted {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
 /* Authentic Warframe Double-Ring Crisp White Planet Hover Reticle (from user's 1.gif recording!) */
 .sc3dHoverReticle {
   position: absolute;
@@ -414,7 +618,7 @@
 }
 
 /* ============================================================
-   FULL-BLEED FLOATING WARFRAME NAVIGATION HUD OVERLAYS
+   FULL-BLEED FLOATING WARFRAME OROKIN-GOLD NAVIGATION HUD
    ============================================================ */
 .scHudTopLeft {
   position: absolute;
@@ -423,7 +627,7 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -433,8 +637,9 @@
   right: 12px;
   z-index: 6;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
 }
 
 .scHudBottomLeft {
@@ -445,18 +650,18 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 10px;
-  border-radius: 2px;
-  border: 1px solid rgba(186, 224, 240, 0.18);
-  background: rgba(5, 13, 20, 0.72);
+  padding: 5px 11px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.42);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 11px;
-  letter-spacing: 0.06em;
-  color: rgba(196, 222, 236, 0.82);
+  letter-spacing: 0.08em;
+  color: #cbb87c;
 }
 
 .scHudBottomLeft b {
-  color: #ffffff;
+  color: #f6f0dc;
   font-weight: 600;
 }
 
@@ -495,47 +700,43 @@
   right: 320px;
 }
 
-/* Authentic Warframe Rectangular Dark-Glass Navigation Buttons */
+/* Authentic Warframe Orokin-Gold Framed Navigation Buttons */
 .scWfBtn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.32);
-  background: rgba(7, 17, 25, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: #e6f3f9;
+  color: #e6d7a6;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .scWfBtn:hover:not(:disabled),
 .scWfBtn.is-active {
-  background: rgba(24, 52, 70, 0.9);
-  border-color: rgba(139, 224, 255, 0.82);
-  color: #ffffff;
-}
-
-.scWfBtn.is-accent {
-  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 76%, rgba(8, 18, 28, 0.9));
-  border-color: var(--color-tab-lighter, #a68df2);
-  color: #ffffff;
+  background: rgba(44, 38, 22, 0.92);
+  border-color: #ecd68a;
+  color: #fff8df;
+  box-shadow: inset 0 -2px 0 #dec678;
 }
 
 .scWfBtn.is-emphasis {
-  background: rgba(232, 242, 248, 0.94);
-  border-color: #ffffff;
-  color: #09131c;
+  background: rgba(24, 22, 16, 0.94);
+  border-color: rgba(234, 212, 138, 0.85);
+  color: #f4e2a0;
 }
 
 .scWfBtn.is-emphasis:hover {
-  background: #ffffff;
-  color: #040a10;
+  background: rgba(226, 202, 126, 0.22);
+  border-color: #fff0b8;
+  color: #ffffff;
 }
 
 .scWfBtn:disabled {
@@ -552,7 +753,7 @@
 .scWfBtn em {
   font-style: normal;
   font-size: 10.5px;
-  color: #8be0ff;
+  color: #f3dc8d;
 }
 
 .scWfIconBtn {
@@ -561,19 +762,19 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.28);
-  background: rgba(7, 17, 25, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.44);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: #d4e8f4;
+  color: #decb8e;
   flex: none;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .scWfIconBtn:hover:not(:disabled) {
-  background: rgba(24, 52, 70, 0.9);
-  border-color: rgba(139, 224, 255, 0.8);
-  color: #ffffff;
+  background: rgba(44, 38, 22, 0.92);
+  border-color: #ecd68a;
+  color: #fff8df;
 }
 
 .scWfIconBtn:disabled {
@@ -589,7 +790,7 @@
   gap: 4px;
 }
 
-/* Squad-style Compact Goal Portrait Tiles (Top-Left, exact Warframe Squad bar aesthetic) */
+/* Squad-style Compact Goal Portrait Tiles (Top-Left, Warframe Gold Frame) */
 .scSquadBar {
   display: inline-flex;
   align-items: center;
@@ -601,24 +802,24 @@
   width: 30px;
   height: 30px;
   padding: 2px;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.3);
-  background: rgba(8, 19, 28, 0.82);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.42);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 6px));
   display: grid;
   place-items: center;
   overflow: hidden;
-  transition: border-color 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .scSquadTile:hover {
-  border-color: #ffffff;
+  border-color: #f2de96;
   transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .scSquadTile.is-focused {
-  border-color: #8be0ff;
-  box-shadow: 0 0 10px rgba(139, 224, 255, 0.52);
+  border-color: #f2de96;
+  box-shadow: 0 0 10px rgba(232, 206, 122, 0.5);
 }
 
 .scSquadTile.is-done {
@@ -652,7 +853,7 @@
   width: 100%;
   height: 100%;
   transform-origin: left center;
-  background: #8be0ff;
+  background: #e2cb7e;
 }
 
 .scSquadTile.is-done .scSquadProg i {
@@ -663,7 +864,7 @@
 .scPlanetHudBar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .scPlanetCrumb {
@@ -672,188 +873,262 @@
   gap: 7px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.22);
-  background: rgba(6, 15, 22, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.44);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 12px;
   letter-spacing: 0.14em;
+  color: #f2e2a8;
 }
 
 .scProgressTag {
   font-size: 10.5px;
   letter-spacing: 0;
   padding: 1px 6px;
-  border-radius: 2px;
-  background: rgba(139, 224, 255, 0.16);
-  color: #cbeeff;
+  border-radius: 1px;
+  background: rgba(208, 184, 114, 0.16);
+  border: 1px solid rgba(208, 184, 114, 0.34);
+  color: #f3df96;
 }
 
-/* Top-Right Filter & Realm Switcher (Duviri / Railjack / 1999 / Market / Relics) */
+/* Top-Left Orokin-Gold Segmented Switch (Workflow / 3D Star Chart) */
 .scFilterSeg {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(6, 15, 22, 0.8);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  gap: 2px;
+  overflow: hidden;
 }
 
 .scFilterSeg button {
-  height: 22px;
-  padding: 0 7px;
+  height: 26px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 2px;
+  border-right: 1px solid rgba(208, 184, 114, 0.24);
+  border-radius: 0;
   background: transparent;
-  color: rgba(196, 222, 236, 0.78);
-  font-size: 10.5px;
+  color: rgba(214, 198, 148, 0.78);
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.08em;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.scFilterSeg button:last-child {
+  border-right: 0;
+}
+
+.scFilterSeg button:hover {
+  color: #fff6d6;
+  background: rgba(208, 184, 114, 0.12);
 }
 
 .scFilterSeg button[aria-pressed='true'] {
-  background: rgba(34, 72, 94, 0.88);
-  color: #ffffff;
+  background: rgba(208, 184, 114, 0.2);
+  color: #f6e4a2;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
 }
 
-.scRealmStrip {
+/* Top-Right Row 1: Warframe Continuous Gold World-State Status Bar */
+.scWfWorldBar {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  align-items: stretch;
+  height: 28px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.5);
+  background: rgba(11, 13, 21, 0.9);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
 }
 
-.scRealmBtn {
+.scWfBarGroup {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.scWfBarSegBtn {
+  height: 100%;
+  padding: 0 9px;
+  border: 0;
+  border-right: 1px solid rgba(208, 184, 114, 0.22);
+  border-radius: 0;
+  background: transparent;
+  color: rgba(214, 198, 148, 0.76);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.scWfBarSegBtn:hover {
+  background: rgba(208, 184, 114, 0.12);
+  color: #fff6d6;
+}
+
+.scWfBarSegBtn[aria-pressed='true'] {
+  background: rgba(208, 184, 114, 0.2);
+  color: #f6e4a2;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
+}
+
+.scWfBarCell {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(6, 15, 22, 0.8);
-  backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: rgba(210, 232, 244, 0.86);
-  font-size: 11px;
-  font-weight: 500;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-left: 1px solid rgba(208, 184, 114, 0.28);
+  border-radius: 0;
+  background: transparent;
+  color: #e2d19a;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
   white-space: nowrap;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.scRealmBtn:hover,
-.scRealmBtn.is-active {
-  border-color: #8be0ff;
-  background: rgba(20, 48, 66, 0.9);
+.scWfBarGroup + .scWfBarCell {
+  border-left-color: rgba(208, 184, 114, 0.42);
+}
+
+.scWfBarCell:hover:not(:disabled),
+.scWfBarCell.is-active {
+  background: rgba(208, 184, 114, 0.2);
+  color: #fff7dc;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
+}
+
+.scWfBarCell.is-sync {
+  background: rgba(208, 184, 114, 0.14);
+  color: #f5e29e;
+}
+
+.scWfBarCell.is-sync:hover:not(:disabled) {
+  background: rgba(226, 200, 120, 0.28);
   color: #ffffff;
 }
 
-.scRealmBtn.has-drops {
-  border-color: rgba(244, 211, 140, 0.42);
-}
-
-.scRealmBtn img {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  flex: none;
-}
-
-.scRealmBtn b {
-  font-size: 10.5px;
-  color: #f4d38c;
-}
-
-/* ============================================================
-   FLOATING WARFRAME MISSION / PLANET HOVER CARD
-   ============================================================ */
-.scMissionTooltip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 244px;
-  z-index: 9;
-  padding: 9px 11px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 226, 244, 0.34);
-  border-left: 3px solid #8be0ff;
-  background: rgba(6, 16, 24, 0.92);
-  backdrop-filter: blur(var(--motion-blur-md, 12px));
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.scTipHead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-}
-
-.scTipHead strong {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.scTipHead > span {
-  font-size: 10px;
-  color: #f4d38c;
-  white-space: nowrap;
-}
-
-.scTipHead > span.is-done {
+.scWfBarCell.is-done b {
   color: #93d9b8;
 }
 
-.scTipMissionIcon {
-  width: 16px;
-  height: 16px;
+.scWfBarCell:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.scWfBarCell img {
+  width: 13px;
+  height: 13px;
   object-fit: contain;
   flex: none;
 }
 
+.scWfBarCell b {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f6e4a2;
+}
+
+/* Top-Right Row 2: Exact In-Game Warframe Duviri & Railjack Navigation Switch Buttons */
+.scRealmCardStrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  margin-right: -8px;
+}
+
+.scRealmBannerCard {
+  position: relative;
+  width: 128px;
+  height: 70px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  display: block;
+  transition: filter 130ms ease, transform 130ms ease;
+}
+
+.scRealmBannerCard:hover {
+  background: transparent;
+  filter: brightness(1.16) drop-shadow(0 0 9px rgba(236, 214, 134, 0.52));
+  transform: translateY(var(--motion-t2-lift, -1px));
+}
+
+.scRealmBannerCard.is-active {
+  background: transparent;
+  filter: brightness(1.22) drop-shadow(0 0 12px rgba(244, 222, 146, 0.72));
+}
+
+.scRealmCardArt {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+.scRealmCardCount {
+  position: absolute;
+  top: 11px;
+  left: 7px;
+  z-index: 1;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 1px;
+  border: 1px solid rgba(236, 214, 138, 0.82);
+  background: rgba(11, 13, 21, 0.9);
+  font-size: 10px;
+  font-weight: 700;
+  color: #f8e6a8;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
+}
+
+/* ============================================================
+   SHARED POPUP DROP / GOAL CHIPS
+   ============================================================ */
 .scTipGoals {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 
 .scTipGoalChip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 3px;
-  border-radius: 2px;
-  background: rgba(20, 42, 58, 0.8);
-  font-size: 10.5px;
-  color: #e2f2fa;
+  gap: 5px;
+  padding: 2px 7px 2px 3px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.28);
+  background: rgba(208, 184, 114, 0.09);
+  font-size: 11px;
+  color: #f2ead2;
 }
 
 .scTipThumb {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .scTipThumb img {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   object-fit: contain;
-}
-
-.scTipDrops {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .scTipDropRow {
@@ -884,7 +1159,7 @@
 
 .scTipMuted {
   font-size: 10.5px;
-  color: rgba(186, 214, 230, 0.78);
+  color: rgba(206, 196, 166, 0.78);
 }
 
 /* ============================================================
@@ -1023,10 +1298,10 @@
   font-weight: 600;
   letter-spacing: 0.05em;
   padding: 2px 6px;
-  border-radius: 2px;
-  background: rgba(74, 224, 255, 0.14);
-  border: 1px solid rgba(94, 232, 255, 0.45);
-  color: #82f0ff;
+  border-radius: 1px;
+  background: rgba(208, 184, 114, 0.14);
+  border: 1px solid rgba(208, 184, 114, 0.52);
+  color: #f4df96;
   white-space: nowrap;
 }
 
@@ -1081,6 +1356,136 @@
   gap: 4px;
 }
 
+/* Duviri Mood Spiral Hover Popup & Drawer Spiral-Gating Strip */
+.scWfMissionPopup.is-duviri-hover {
+  top: 108px;
+  left: auto;
+  right: 14px;
+  width: 344px;
+}
+
+.scDuviriTimerChip {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.56);
+  background: rgba(11, 13, 21, 0.86);
+  color: #f4df96;
+  white-space: nowrap;
+  flex: none;
+}
+
+.scDuviriMoodDmgIcon {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  flex: none;
+}
+
+.scDuviriGateList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.scDuviriGateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #dcd4bc;
+}
+
+.scDuviriGateRow > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scDuviriGateRow > em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 1px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.scDuviriGateRow > em.is-open {
+  background: rgba(82, 196, 138, 0.16);
+  border: 1px solid rgba(110, 214, 160, 0.52);
+  color: #8ee4b5;
+}
+
+.scDuviriGateRow > em.is-locked {
+  background: rgba(226, 174, 88, 0.12);
+  border: 1px solid rgba(226, 174, 88, 0.42);
+  color: #f0ca82;
+}
+
+.scDuviriDrawerMood {
+  flex: none;
+  border-bottom: 1px solid rgba(208, 184, 114, 0.24);
+  background: rgba(14, 16, 26, 0.94);
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scDuviriDrawerBanner {
+  position: relative;
+  height: 54px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.34);
+  overflow: hidden;
+}
+
+.scDuviriDrawerBanner img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scDuviriDrawerBannerScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(11, 13, 21, 0.88) 0%, rgba(11, 13, 21, 0.15) 100%);
+}
+
+.scDuviriDrawerMoodName {
+  position: absolute;
+  left: 8px;
+  bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
+}
+
+.scInspectCard.is-spiral-locked {
+  opacity: 0.72;
+}
+
+.scDuviriLockPill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 1px;
+  background: rgba(226, 174, 88, 0.12);
+  border: 1px solid rgba(226, 174, 88, 0.4);
+  color: #f0ca82;
+  white-space: nowrap;
+  flex: none;
+}
+
 /* ============================================================
    ON-DEMAND TRANSLUCENT DRAWERS (LEFT TARGET POOL & RIGHT BRIEFING)
    ============================================================ */
@@ -1094,29 +1499,33 @@
   z-index: 8;
   display: flex;
   flex-direction: column;
-  border-radius: 3px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(7, 17, 25, 0.93);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.94);
   backdrop-filter: blur(var(--motion-blur-lg, 14px));
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.72);
   overflow: hidden;
 }
 
 .scBriefingDrawer {
   position: absolute;
-  top: 46px;
+  top: 112px;
   right: 12px;
   bottom: 12px;
   width: 298px;
   z-index: 8;
   display: flex;
   flex-direction: column;
-  border-radius: 3px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(7, 17, 25, 0.92);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.94);
   backdrop-filter: blur(var(--motion-blur-lg, 14px));
-  box-shadow: -10px 12px 34px rgba(0, 0, 0, 0.58);
+  box-shadow: -10px 12px 34px rgba(0, 0, 0, 0.68);
   overflow: hidden;
+}
+
+.scBriefingDrawer.is-planet {
+  top: 46px;
 }
 
 .scDrawerHead {
@@ -1125,8 +1534,9 @@
   justify-content: space-between;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(190, 224, 240, 0.14);
-  background: rgba(12, 26, 36, 0.9);
+  border-bottom: 1px solid rgba(208, 184, 114, 0.24);
+  background: rgba(18, 20, 31, 0.94);
+  color: #f2e2a8;
   flex: none;
 }
 
@@ -1539,7 +1949,10 @@
 }
 
 .fwAltChip {
-  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
   padding: 0 6px;
   border-radius: 2px;
   border: 1px solid rgba(190, 224, 240, 0.16);
@@ -1547,6 +1960,13 @@
   color: #a8c6d8;
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+.fwAltChip img {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  flex: none;
 }
 
 .fwAltChip:hover {
@@ -1562,8 +1982,9 @@
 }
 
 @media (max-width: 960px) {
-  .scRealmBtn span {
-    display: none;
+  .scRealmBannerCard {
+    width: 104px;
+    height: 57px;
   }
   .scBriefingDrawer {
     width: 260px;
@@ -1577,10 +1998,340 @@
    WORKFLOW PIPELINE MODE (Default View — Theme Compatible)
    ============================================================ */
 .fwWorkspace.is-workflow {
+  --wf-gold-fg: var(--ui-warning, #f2d594);
+  --wf-gold-bg: rgba(208, 184, 114, 0.14);
+  --wf-gold-border: rgba(208, 184, 114, 0.42);
+  --wf-fissure-fg: #fce8a2;
+  --wf-fissure-bg: rgba(244, 212, 112, 0.16);
+  --wf-fissure-border: rgba(244, 212, 112, 0.5);
+  --wf-aya-fg: #9beeff;
+  --wf-aya-bg: rgba(94, 214, 245, 0.14);
+  --wf-aya-border: rgba(114, 224, 252, 0.48);
+  --wf-invasion-fg: #f8be92;
+  --wf-invasion-bg: rgba(240, 146, 86, 0.16);
+  --wf-invasion-border: rgba(240, 146, 86, 0.5);
+  --wf-bounty-fg: var(--ui-success, #6ee7b7);
+  --wf-bounty-bg: color-mix(in srgb, var(--color-buy, #1c4d46) 40%, transparent);
+  --wf-bounty-border: color-mix(in srgb, var(--color-buy-active, #11a64f) 55%, var(--ui-line-strong, rgba(255, 255, 255, 0.24)));
+  --wf-baro-fg: var(--color-tab-lighter, #c4b5fd);
+  --wf-baro-bg: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, transparent);
+  --wf-baro-border: color-mix(in srgb, var(--color-tab-lighter, #b59dff) 52%, var(--ui-line, rgba(255, 255, 255, 0.14)));
+  --wf-done-fg: var(--ui-success, #6ee7b7);
+  --wf-done-border: color-mix(in srgb, var(--color-buy-active, #11a64f) 52%, var(--ui-line, rgba(255, 255, 255, 0.14)));
+  position: relative;
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
-  border-radius: 8px;
+  border-radius: var(--ui-radius-control, 8px);
   background: var(--color-bg-1, #101623);
   color: var(--color-text, #eef1ff);
+}
+
+html[data-theme-scheme='light'] .fwWorkspace.is-workflow {
+  --wf-gold-fg: #855200;
+  --wf-gold-bg: rgba(180, 122, 16, 0.13);
+  --wf-gold-border: rgba(161, 106, 8, 0.36);
+  --wf-fissure-fg: #7c4d00;
+  --wf-fissure-bg: rgba(217, 152, 24, 0.16);
+  --wf-fissure-border: rgba(180, 120, 10, 0.44);
+  --wf-aya-fg: #0369a1;
+  --wf-aya-bg: rgba(14, 165, 233, 0.12);
+  --wf-aya-border: rgba(2, 132, 199, 0.38);
+  --wf-invasion-fg: #b45309;
+  --wf-invasion-bg: rgba(234, 88, 12, 0.11);
+  --wf-invasion-border: rgba(194, 65, 12, 0.36);
+  --wf-bounty-fg: #15803d;
+  --wf-bounty-bg: rgba(22, 163, 74, 0.11);
+  --wf-bounty-border: rgba(21, 128, 61, 0.34);
+  --wf-baro-fg: color-mix(in srgb, var(--color-tab-active, #5923cb) 88%, #1e1b4b);
+  --wf-baro-bg: color-mix(in srgb, var(--color-tab-active, #5923cb) 12%, transparent);
+  --wf-baro-border: color-mix(in srgb, var(--color-tab-active, #5923cb) 38%, transparent);
+  --wf-done-fg: #15803d;
+  --wf-done-border: rgba(21, 128, 61, 0.38);
+}
+
+/* Theme-bind shared Target Pool & Alt Chip controls inside Workflow Mode */
+.fwWorkspace.is-workflow .fwSearchInput {
+  --search-height: 30px;
+  --search-radius: var(--ui-radius-sm, 6px);
+  --search-bg: var(--color-bg-2, #171e30);
+}
+
+.fwWorkspace.is-workflow .fwCatTabs button {
+  border-radius: var(--ui-radius-sm, 6px);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation, #94a3b8);
+  opacity: 0.8;
+}
+
+.fwWorkspace.is-workflow .fwCatTabs button:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  opacity: 1;
+}
+
+.fwWorkspace.is-workflow .fwCatTabs button[aria-selected='true'] {
+  background: var(--color-card-active, #2c2946);
+  border-color: var(--color-tab-lighter, #a68df2);
+  color: var(--color-text, #eef1ff);
+  opacity: 1;
+}
+
+.fwWorkspace.is-workflow .fwSideFilters {
+  border-bottom-color: var(--ui-line, rgba(255, 255, 255, 0.1));
+}
+
+.fwWorkspace.is-workflow .fwCheckToggle {
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.fwWorkspace.is-workflow .fwCheckBox {
+  border-radius: 3px;
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.28));
+  background: var(--color-bg-2, #171e30);
+}
+
+.fwWorkspace.is-workflow .fwCheckToggle input:checked + .fwCheckBox,
+.fwWorkspace.is-workflow .fwCheckBox.is-checked {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+}
+
+.fwWorkspace.is-workflow .fwCheckToggle input:checked + .fwCheckBox::after,
+.fwWorkspace.is-workflow .fwCheckBox.is-checked::after {
+  border-color: var(--color-text-bg, #ffffff);
+}
+
+.fwWorkspace.is-workflow .fwSelectedToggle {
+  border-radius: 4px;
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.fwWorkspace.is-workflow .fwSelectedToggle.is-active {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+  color: var(--color-text-bg, #ffffff);
+}
+
+.fwWorkspace.is-workflow .fwCatalogRow {
+  border-radius: 5px;
+  color: var(--color-text, #eef1ff);
+}
+
+.fwWorkspace.is-workflow .fwCatalogRow:hover {
+  background: var(--color-card-hover, #272f47);
+}
+
+.fwWorkspace.is-workflow .fwCatalogRow.is-checked {
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 20%, var(--color-bg-2, #171e30));
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 55%, var(--ui-line, rgba(255, 255, 255, 0.14)));
+}
+
+.fwWorkspace.is-workflow .fwRowStatus {
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.fwWorkspace.is-workflow .fwRowStatus.is-missing {
+  color: var(--wf-gold-fg);
+}
+
+.fwWorkspace.is-workflow .fwRowStatus.is-owned {
+  color: var(--wf-done-fg);
+}
+
+.fwWorkspace.is-workflow .fwRowStatus.is-pending {
+  color: var(--wf-aya-fg);
+}
+
+.fwWorkspace.is-workflow .fwSideEmpty {
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.fwWorkspace.is-workflow .fwLoadMore {
+  border-radius: 5px;
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-text, #eef1ff);
+}
+
+.fwWorkspace.is-workflow .fwLoadMore:hover {
+  background: var(--color-card-hover, #272f47);
+}
+
+.fwWorkspace.is-workflow .fwShortageVal {
+  color: var(--wf-gold-fg);
+}
+
+.fwWorkspace.is-workflow .fwAltChip {
+  border-radius: 4px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.fwWorkspace.is-workflow .fwAltChip:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.28));
+  color: var(--color-text, #eef1ff);
+}
+
+.fwWorkspace.is-workflow .fwAltChip.is-selected {
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-bg-1, #101623));
+  border-color: var(--color-tab-lighter, #a68df2);
+  color: var(--color-text, #eef1ff);
+  font-weight: 600;
+}
+
+/* Light-theme monochrome icon contrast inside Workflow Mode */
+html[data-theme-scheme='light'] .fwWorkspace.is-workflow img:is([src$='/reference/ui/fissure.webp'], [src$='/starchart/nodes/fissure.png']) {
+  filter: invert(1) opacity(0.8);
+}
+
+html[data-theme-scheme='light'] .fwWorkspace.is-workflow .wfToolBtn.is-primary img {
+  filter: none;
+}
+
+/* Filter Popover & Active Filter Chips (Workflow Mode) */
+.wfFilterPopover {
+  position: absolute;
+  top: 42px;
+  left: 12px;
+  z-index: var(--z-popover, 320);
+  width: min(370px, calc(100% - 24px));
+  padding: 12px;
+  border-radius: var(--ui-radius-md, 10px);
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  background: var(--color-card, var(--color-bg-2, #171e30));
+  color: var(--color-text, #eef1ff);
+  box-shadow: var(--ui-shadow-md, 0 12px 28px rgba(0, 0, 0, 0.42));
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.wfFilterGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wfFilterGroupLabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.wfFilterChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wfFilterChip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--ui-radius-sm, 6px);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.wfFilterChip:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  color: var(--color-text, #eef1ff);
+}
+
+.wfFilterChip.is-selected {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+  color: var(--color-text-bg, #ffffff);
+  font-weight: 600;
+}
+
+.wfFilterToggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.wfFilterFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+}
+
+.wfResetInlineBtn {
+  height: 24px;
+  padding: 0 9px;
+  margin-top: 6px;
+  border-radius: 5px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #eef1ff);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.wfFilterFooter .wfResetInlineBtn {
+  margin-top: 0;
+}
+
+.wfResetInlineBtn:hover {
+  background: var(--color-card-hover, #272f47);
+}
+
+.wfActiveFiltersBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 65%, var(--color-bg-1, #101623));
+  flex: none;
+}
+
+.wfActivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line, rgba(255, 255, 255, 0.14)));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 18%, var(--color-bg-1, #101623));
+  color: var(--color-text, #eef1ff);
+  font-size: 11px;
+}
+
+.wfActivePill img {
+  width: 8px;
+  height: 8px;
+  object-fit: contain;
+  opacity: 0.72;
+}
+
+.wfActiveClear {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 11px;
+}
+
+.wfActiveClear:hover {
+  color: var(--color-text, #eef1ff);
+  background: var(--color-card-hover, #272f47);
 }
 
 .wfTopbar {
@@ -1780,7 +2531,7 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(190px, 0.78fr) minmax(240px, 1.05fr) minmax(300px, 1.38fr);
+  grid-template-columns: minmax(168px, 0.72fr) minmax(220px, 1.05fr) minmax(260px, 1.38fr);
   overflow: hidden;
 }
 
@@ -1799,13 +2550,14 @@
 .wfColHead {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 34px;
   padding: 0 10px;
   border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
   background: color-mix(in srgb, var(--color-bg-2, #171e30) 76%, transparent);
   flex: none;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .wfColStep {
@@ -1813,18 +2565,23 @@
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 32%, transparent);
-  color: var(--color-tab-lighter, #c4b5fd);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 28%, transparent);
+  color: var(--wf-baro-fg, var(--color-tab-lighter, #c4b5fd));
+  flex: none;
 }
 
 .wfColHead strong {
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wfColHead em {
   font-style: normal;
   font-size: 11px;
   color: var(--color-navigation-hover, #aeb9ce);
+  flex: none;
 }
 
 .wfColClearBtn {
@@ -1833,9 +2590,11 @@
   padding: 0 7px;
   border-radius: 3px;
   border: 1px solid var(--color-tab-lighter, #a68df2);
-  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 36%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 26%, transparent);
   color: var(--color-text, #eef1ff);
   font-size: 10.5px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .wfColList {
@@ -1873,7 +2632,7 @@
 }
 
 .wfGoalCard.is-done {
-  border-left: 3px solid #93d9b8;
+  border-left: 3px solid var(--wf-done-fg);
 }
 
 .wfGoalArt {
@@ -1950,7 +2709,7 @@
 .wfGoalProg {
   height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--color-bg-3, rgba(255, 255, 255, 0.08));
   overflow: hidden;
 }
 
@@ -1963,7 +2722,7 @@
 }
 
 .wfGoalCard.is-done .wfGoalProg i {
-  background: #93d9b8;
+  background: var(--wf-done-fg);
 }
 
 /* Stage 2 Need Cards */
@@ -2037,13 +2796,14 @@
 
 .wfStopCard.is-done {
   opacity: 0.56;
-  border-color: rgba(147, 217, 184, 0.4);
+  border-color: var(--wf-done-border);
 }
 
 .wfStopHead {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 6px 7px;
   padding: 7px 9px;
   border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.07));
   background: color-mix(in srgb, var(--color-bg-1, #101623) 55%, var(--color-bg-2, #171e30));
@@ -2063,13 +2823,13 @@
   border-radius: 3px;
   background: var(--color-bg-1, #101623);
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
-  color: #edc68a;
+  color: var(--wf-gold-fg);
   flex: none;
 }
 
 .wfStopTitle {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 88px;
+  min-width: 88px;
   display: flex;
   flex-direction: column;
 }
@@ -2093,7 +2853,9 @@
 .wfStopOps {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 3px;
+  margin-left: auto;
   flex: none;
 }
 
@@ -2166,7 +2928,8 @@
 .wfMissionLine {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 3px 5px;
   margin-bottom: 4px;
   font-size: 11px;
   color: var(--color-navigation-hover, #b8c6dc);
@@ -2180,8 +2943,8 @@
 }
 
 .wfMissionName {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 96px;
+  min-width: 96px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -2191,7 +2954,7 @@
 .wfMissionLine em {
   font-style: normal;
   font-size: 10.5px;
-  color: #edc68a;
+  color: var(--wf-gold-fg);
   flex: none;
 }
 
@@ -2246,12 +3009,16 @@
 .wfStopItemMiss {
   font-size: 11px;
   font-weight: 600;
-  color: #edc68a;
+  color: var(--wf-gold-fg);
   flex: none;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1200px) {
+  .wfSidebar {
+    width: 196px;
+    min-width: 184px;
+  }
   .wfPipelineGrid {
-    grid-template-columns: minmax(170px, 0.72fr) minmax(210px, 1fr) minmax(250px, 1.3fr);
+    grid-template-columns: minmax(146px, 0.72fr) minmax(195px, 1.05fr) minmax(225px, 1.38fr);
   }
 }

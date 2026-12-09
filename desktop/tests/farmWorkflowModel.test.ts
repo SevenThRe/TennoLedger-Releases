@@ -14,14 +14,26 @@ import {
 import type { DemandCatalog } from '../src/resourceDemand.ts';
 import {
   buildPlanetNodeMap3D,
+  classifyDuviriItemGate,
+  computeCursorZoomPan,
   computePlanetFocusPose3D,
+  DUVIRI_ARCHARBOR_GATE,
+  DUVIRI_KULLERVO_GATE,
+  DUVIRI_MOOD_ORDER,
+  duviriMoodProfile,
+  evaluateDuviriGate,
   factionVisualProfile,
+  formatSpiralDuration,
   missionIconPath,
   normalizeStarChartPlanetKey,
+  planetIconPath,
+  planetLevelRange,
+  relicEraIconPath,
   STAR_CHART_EXTERNAL_REALMS,
   STAR_CHART_JUNCTIONS,
   STAR_CHART_PLANET_BY_KEY,
   STAR_CHART_PLANETS,
+  stationIconPath,
 } from '../src/starChartModel.ts';
 
 test('parseLocationPlanets extracts Chinese and English planet pools', () => {
@@ -355,4 +367,285 @@ test('buildWorkflowSourceIndex skips relic strings in raw itemDetails drops so P
   });
   assert.equal(wf.stops.some(s => /\brelic\b/i.test(s.nameEn) && s.kind === 'activity'), false);
   assert.equal(wf.stops.some(s => s.planetKey === 'Lua'), true);
+});
+
+test('computeCursorZoomPan shifts pan to anchor cursor world point and recenters on zoom-out', () => {
+  const zoomedIn = computeCursorZoomPan({
+    currentPanX: 0,
+    currentPanZ: 0,
+    worldBeforeX: 14,
+    worldBeforeZ: -8,
+    worldAfterX: 11.5,
+    worldAfterZ: -6.5,
+    nextZoom: 0.85,
+    zoomingOut: false,
+  });
+  assert.equal(zoomedIn.panX, 2.5);
+  assert.equal(zoomedIn.panZ, -1.5);
+
+  const clamped = computeCursorZoomPan({
+    currentPanX: 35,
+    currentPanZ: -25,
+    worldBeforeX: 20,
+    worldBeforeZ: -10,
+    worldAfterX: 0,
+    worldAfterZ: 0,
+    nextZoom: 0.5,
+    zoomingOut: false,
+  });
+  assert.equal(clamped.panX, 38);
+  assert.equal(clamped.panZ, -28);
+
+  const recentered = computeCursorZoomPan({
+    currentPanX: 12,
+    currentPanZ: -8,
+    worldBeforeX: 0,
+    worldBeforeZ: 0,
+    worldAfterX: 0,
+    worldAfterZ: 0,
+    nextZoom: 1.36,
+    zoomingOut: true,
+  });
+  assert.ok(recentered.panX < 12 && recentered.panX > 0);
+  assert.ok(recentered.panZ > -8 && recentered.panZ < 0);
+});
+
+test('planetLevelRange computes real Warframe enemy level bounds while skipping junctions and relays', () => {
+  const data = {
+    nodes: {
+      SolNode1: { name: 'Cassini', zh: 'Cassini', planet: 'Saturn', planetZh: '土星', missionType: 'Capture', minLevel: 21, maxLevel: 23 },
+      SolNode2: { name: 'Helene', zh: 'Helene', planet: 'Saturn', planetZh: '土星', missionType: 'Defense', minLevel: 21, maxLevel: 26 },
+      SolNode3: { name: 'Kronia Relay', zh: 'Kronia 中继站', planet: 'Saturn', planetZh: '土星', missionType: 'Relay', minLevel: 0, maxLevel: 0 },
+      SolNode4: { name: 'Uranus Junction', zh: '天王星接合点', planet: 'Saturn', planetZh: '土星', missionType: 'MT_JUNCTION', minLevel: 1, maxLevel: 1 },
+      CrewBattleNode535: { name: 'Vand Cluster', zh: 'Vand Cluster', planet: 'Saturn', planetZh: '土星', missionType: 'Skirmish', minLevel: 65, maxLevel: 70 },
+      SolNode5: { name: 'Saturn Proxima', zh: '土星比邻星域', planet: 'Saturn Proxima', planetZh: '土星比邻星域', missionType: 'Skirmish', minLevel: 35, maxLevel: 42 },
+    },
+  };
+  assert.deepEqual(planetLevelRange('Saturn', data), { minLevel: 21, maxLevel: 26 });
+  assert.equal(planetLevelRange('Mercury', data), null);
+});
+
+test('Duviri mood profiles map all 5 spirals to distinct assets and accurately gate Kullervo and Cinta', () => {
+  for (const mood of DUVIRI_MOOD_ORDER) {
+    const p = duviriMoodProfile(mood);
+    assert.equal(p.key, mood);
+    assert.equal(p.buttonArtUrl, `/starchart/nav-duviri-${mood}.webp`);
+    assert.equal(p.bannerUrl, `/starchart/banners/duviri-${mood}.webp`);
+  }
+
+  // Kullervo's Hold: Anger / Sorrow / Fear only; Archarbor (Cinta): Joy / Envy / Sorrow only
+  assert.equal(duviriMoodProfile('joy').kullervoAvailable, false);
+  assert.equal(duviriMoodProfile('joy').archarborAvailable, true);
+  assert.equal(duviriMoodProfile('anger').kullervoAvailable, true);
+  assert.equal(duviriMoodProfile('anger').archarborAvailable, false);
+  assert.equal(duviriMoodProfile('sorrow').kullervoAvailable, true);
+  assert.equal(duviriMoodProfile('sorrow').archarborAvailable, true);
+
+  // Item gate classification
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Recipes/WarframeRecipes/PaxDuviricusBlueprint')?.gateKey, 'kullervo');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriKullervoDropItem')?.gateKey, 'kullervo');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Recipes/Weapons/DaxDuviriAsymmetricalLongBowPlayerWeaponBlueprint')?.gateKey, 'archarbor');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriPuzzleItem')?.gateKey, 'archarbor');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem'), null);
+
+  // Countdown evaluation: during Joy with 30m left, next spiral is Anger -> Kullervo opens in 30m!
+  const now = 1_750_000_000_000;
+  const expiry30m = new Date(now + 30 * 60_000).toISOString();
+  const kInJoy = evaluateDuviriGate(DUVIRI_KULLERVO_GATE, 'joy', expiry30m, now);
+  assert.equal(kInJoy.availableNow, false);
+  assert.equal(kInJoy.nextOpenMood, 'anger');
+  assert.equal(kInJoy.waitMs, 30 * 60_000);
+  assert.equal(formatSpiralDuration(kInJoy.waitMs, false), '30分');
+
+  // During Fear with 45m left, next spiral is Joy -> Archarbor (Cinta) opens in 45m!
+  const expiry45m = new Date(now + 45 * 60_000).toISOString();
+  const cInFear = evaluateDuviriGate(DUVIRI_ARCHARBOR_GATE, 'fear', expiry45m, now);
+  assert.equal(cInFear.availableNow, false);
+  assert.equal(cInFear.nextOpenMood, 'joy');
+  assert.equal(cInFear.waitMs, 45 * 60_000);
+
+  // Non-drop source routing puts Kullervo, Cinta, and Pathos Clamps directly into Duviri
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/WarframeRecipes/PaxDuviricusBlueprint', 'blueprint').planetKey, 'Duviri');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/Weapons/DaxDuviriAsymmetricalLongBowPlayerWeaponBlueprint', 'blueprint').planetKey, 'Duviri');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem', 'resource').planetKey, 'Duviri');
+});
+
+test('buildWorkflowSourceIndex handles Aya Resurgence, Vaulted Primes, Live Fissures, Invasions, Bounties, and full MOD classification', () => {
+  const catalog = {
+    ids: [],
+    resourceIds: ['Fieldron'],
+    blueprintIds: ['FrostPrimeBP', 'NovaPrimeBP', 'OwnedPrimeBP'],
+    goalIds: ['FrostPrime', 'NovaPrime', 'OwnedPrime'],
+    descriptionsZh: {},
+    dropSources: {},
+    recipes: {
+      FrostPrime: { output: 1, parts: [{ itemId: 'FrostPrimeBP', quantity: 1 }] },
+      NovaPrime: { output: 1, parts: [{ itemId: 'NovaPrimeBP', quantity: 1 }] },
+      OwnedPrime: { output: 1, parts: [{ itemId: 'OwnedPrimeBP', quantity: 1 }] },
+    },
+  };
+  const items = new Map([
+    ['FrostPrime', { id: 'FrostPrime', name: 'Frost Prime', zh: 'Frost Prime', category: 'warframe', prime: true }],
+    ['FrostPrimeBP', { id: 'FrostPrimeBP', name: 'Blueprint', zh: '蓝图', category: 'component' }],
+    ['NovaPrime', { id: 'NovaPrime', name: 'Nova Prime', zh: 'Nova Prime', category: 'warframe', prime: true }],
+    ['NovaPrimeBP', { id: 'NovaPrimeBP', name: 'Blueprint', zh: '蓝图', category: 'component' }],
+    ['OwnedPrime', { id: 'OwnedPrime', name: 'Owned Prime', zh: 'Owned Prime', category: 'warframe', prime: true }],
+    ['OwnedPrimeBP', { id: 'OwnedPrimeBP', name: 'Blueprint', zh: '蓝图', category: 'component' }],
+    ['Fieldron', { id: 'Fieldron', name: 'Fieldron', zh: '能量电池', category: 'resource' }],
+    ['AntivirusMod', { id: 'AntivirusMod', name: 'ByteRyte', zh: '字节卫士', category: 'mod' }],
+  ]);
+  const relics = [
+    {
+      id: '/Lotus/Types/Game/Projections/FrostResurgenceRelic',
+      name: 'Meso F4 Intact',
+      base: 'Meso F4',
+      era: 'Meso',
+      refinement: 'Intact',
+      vaulted: true,
+      rewards: [{ id: 'FrostPrimeBP', name: 'Frost Prime Blueprint', chance: 11 }],
+      drops: [],
+    },
+    {
+      id: '/Lotus/Types/Game/Projections/NovaVaultedRelic',
+      name: 'Axi N6 Intact',
+      base: 'Axi N6',
+      era: 'Axi',
+      refinement: 'Intact',
+      vaulted: true,
+      rewards: [{ id: 'NovaPrimeBP', name: 'Nova Prime Blueprint', chance: 25.33 }],
+      drops: [],
+    },
+    {
+      id: '/Lotus/Types/Game/Projections/OwnedAxiRelic',
+      name: 'Axi O1 Intact',
+      base: 'Axi O1',
+      era: 'Axi',
+      refinement: 'Intact',
+      vaulted: true,
+      rewards: [{ id: 'OwnedPrimeBP', name: 'Owned Prime Blueprint', chance: 25.33 }],
+      drops: [],
+    },
+  ];
+  const bountyCatalog = {
+    decks: {
+      HexDeck: {
+        syndicate: 'HexSyndicate',
+        tierLabelEn: 'Technocyte Coda',
+        tierLabelZh: '科技细胞终结者',
+        rotation: 'A',
+        rewards: [{ itemId: 'AntivirusMod', chance: 12.5 }],
+      },
+    },
+  };
+  const liveWorld = {
+    resurgenceRelicPrices: new Map([['/Lotus/Types/Game/Projections/FrostResurgenceRelic', 1]]),
+    activeFissures: [
+      { node: 'E Prime', planet: 'Earth', missionType: 'Extermination', tier: 'Axi', steelPath: false, expiry: '2099-01-01T00:00:00Z' },
+    ],
+    activeInvasions: [
+      { node: 'Cassini', planet: 'Saturn', missionType: 'Capture', faction: 'Grineer', progressPercent: 48, rewardItemIds: ['Fieldron'] },
+    ],
+    activeBountyRewards: new Map([
+      ['AntivirusMod', [{ syndicate: 'HexSyndicate', planetKey: 'Hollvania', tierLabelEn: 'Technocyte Coda', tierLabelZh: '科技细胞终结者', rotation: 'A' }]],
+    ]),
+  };
+  const snapshot = {
+    counts: { '/Lotus/Types/Game/Projections/OwnedAxiRelic': 3 },
+    ranks: {},
+    favorites: [],
+    complete: true,
+  };
+
+  const srcIdx = buildWorkflowSourceIndex({
+    resourceCatalog: catalog,
+    itemDetails: {},
+    mods: [],
+    relics,
+    snapshot,
+    bountyCatalog,
+    liveWorld,
+  });
+
+  // 1. Prime Resurgence Aya route (no extra Aya farming planet generated!)
+  const wfFrost = buildFarmWorkflow({ selectedIds: ['FrostPrime'], resourceCatalog: catalog, items, sourceIndex: srcIdx, snapshot });
+  assert.equal(wfFrost.needs[0].assignedSource.stationKey, 'resurgence:aya');
+  assert.equal(wfFrost.needs[0].assignedSource.ayaPrice, 1);
+  assert.equal(wfFrost.stops.some(s => s.kind === 'planet'), false);
+
+  // 2. Truly vaulted Prime routes honestly to vaulted:prime (never prep:special)
+  const wfNova = buildFarmWorkflow({ selectedIds: ['NovaPrime'], resourceCatalog: catalog, items, sourceIndex: srcIdx, snapshot });
+  assert.equal(wfNova.needs[0].assignedSource.stationKey, 'vaulted:prime');
+
+  // 3. Owned Relic attaches live Void Fissure and highlights node in buildPlanetNodeMap3D
+  const wfOwned = buildFarmWorkflow({ selectedIds: ['OwnedPrime'], resourceCatalog: catalog, items, sourceIndex: srcIdx, snapshot });
+  assert.equal(wfOwned.needs[0].assignedSource.stationKey, 'relic:owned');
+  assert.equal(wfOwned.needs[0].assignedSource.liveKind, 'fissure');
+  const earthMap = buildPlanetNodeMap3D({
+    planetKey: 'Earth',
+    stops: [],
+    worldNodes: {
+      nodes: {
+        SolNode27: { name: 'E Prime', zh: 'E Prime', planet: 'Earth', planetZh: '地球', missionType: 'Extermination', faction: 'Grineer', minLevel: 1, maxLevel: 3 },
+      },
+    },
+    checkedSet: new Set(),
+    liveFissures: [
+      {
+        node: 'E Prime',
+        planet: 'Earth',
+        missionType: 'Extermination',
+        tier: 'Axi',
+        steelPath: false,
+        expiry: '2099-01-01T00:00:00Z',
+        relicNames: ['Axi O1 Relic'],
+        itemIds: ['OwnedPrimeBP'],
+      },
+    ],
+  });
+  const fissureNode = earthMap.nodes.find(n => n.liveFissure);
+  assert.ok(fissureNode);
+  assert.equal(fissureNode.kind, 'relic');
+  assert.equal(fissureNode.active, true);
+
+  // 4. Live Invasion & Live 1999 Bounty
+  const wfInv = buildFarmWorkflow({ selectedIds: ['Fieldron', 'AntivirusMod'], resourceCatalog: catalog, items, sourceIndex: srcIdx, snapshot, needFilter: 'all' });
+  const fieldronNeed = wfInv.needs.find(n => n.itemId === 'Fieldron');
+  const antivirusNeed = wfInv.needs.find(n => n.itemId === 'AntivirusMod');
+  assert.equal(fieldronNeed?.assignedSource.planetKey, 'Saturn');
+  assert.equal(fieldronNeed?.assignedSource.liveKind, 'invasion');
+  assert.equal(antivirusNeed?.assignedSource.planetKey, 'Hollvania');
+  assert.equal(antivirusNeed?.assignedSource.liveKind, 'bounty');
+
+  // 5. Non-drop classification & icons
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/Weapons/DeraVandalBlueprint', 'blueprint').stationKey, 'prep:invasion');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/Weapons/WeaponParts/KarakWraithBarrel', 'component').stationKey, 'prep:invasion');
+  assert.equal(classifyNonDropSource('/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod', 'mod').stationKey, 'prep:arbitration');
+  assert.equal(classifyNonDropSource('/Lotus/Upgrades/Mods/Railjack/Gunnery/CrewShipMod', 'mod').planetKey, 'Veil');
+  assert.equal(classifyNonDropSource('/Lotus/Powersuits/Volt/VoltAugmentCard', 'mod').stationKey, 'prep:syndicate');
+  assert.equal(classifyNonDropSource('/Lotus/Upgrades/Mods/Expert/PrimedFlowMod', 'mod').stationKey, 'prep:baro');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/Archwing/DemolitionArchwingChassisBlueprint', 'blueprint').stationKey, 'prep:dojo');
+  assert.equal(relicEraIconPath('Axi A21 Relic'), '/reference/relics/RelicAxiA.png');
+  assert.equal(stationIconPath('resurgence:aya'), '/reference/ui/aya.webp');
+  assert.equal(stationIconPath('relic:owned', 'fissure'), '/starchart/nodes/fissure.png');
+  assert.equal(planetIconPath('Earth'), '/starchart/planets/earth.webp');
+  assert.equal(planetIconPath('Entrati Labs'), '/starchart/planets/deimos.webp');
+  assert.equal(planetIconPath('Hollvania'), '/syndicates/HexSyndicate.png');
+
+  // 6. Target Pool MOD catalog includes Arbitration/Baro/Syndicate MODs without drop-sources entries
+  const modCatalogItems = new Map<string, WorkflowItemMeta>([
+    ['/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod', { id: '/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod', name: 'Galvanized Chamber', zh: '镀层 分裂膛室', category: 'mod' }],
+    ['/Lotus/Upgrades/Mods/Expert/PrimedFlowMod', { id: '/Lotus/Upgrades/Mods/Expert/PrimedFlowMod', name: 'Primed Flow', zh: '川流不息 Prime', category: 'mod' }],
+  ]);
+  const wfCatalog = buildWorkflowCatalog({
+    resourceCatalog: null,
+    items: modCatalogItems,
+    mods: [
+      { id: '/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod', rarity: 'RARE' },
+      { id: '/Lotus/Upgrades/Mods/Expert/PrimedFlowMod', rarity: 'LEGENDARY' },
+    ],
+    sourceIndex: srcIdx,
+    snapshot,
+  });
+  assert.ok(wfCatalog.some(e => e.id === '/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod'));
+  assert.ok(wfCatalog.some(e => e.id === '/Lotus/Upgrades/Mods/Expert/PrimedFlowMod'));
 });

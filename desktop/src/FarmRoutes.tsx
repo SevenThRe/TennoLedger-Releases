@@ -4,19 +4,24 @@ import './farmRoutes.css';
 import {fetchJsonCached} from './staticDataCache';
 import Artwork from './Artwork';
 import SearchInput from './SearchInput';
-import FarmWorkflowView from './FarmWorkflowView';
+import FarmWorkflowView, {type WorkflowSourceFilter} from './FarmWorkflowView';
 import StarChart3DCanvas, {type PlanetBadgeSummary} from './StarChart3DCanvas';
 import {useEscapeHandler} from './escapeStack';
 import {useMotionTier} from './useMotionTier';
+import {popoverMotionProps,useMotion} from './MotionProvider';
 import {craftingNames,itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
-import {missionLabelZh} from './worldModel';
+import {active as isWorldEventActive,activeReward,fissureTierLabel,missionLabelZh,missionZh} from './worldModel';
+import {useWorld} from './WorldProvider';
+import {activeResurgence,resurgenceOffers} from './resurgenceModel';
+import {vendorId} from './vendorCatalogModel';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {createTodoItem} from './todoModel';
 import {loadTodos,saveTodos} from './todoRuntime';
+import {duviriCycle} from './arbitrationModel';
 import type {LocationData} from './dropLocation';
 import type {DetailItem} from './ItemDetails';
 import type {PlannerMod,ModPlannerSnapshot} from './modPlannerModel';
@@ -28,7 +33,10 @@ import {
   buildWorkflowSourceIndex,
   suggestAutoGoalIds,
   swapVisibleStopOrder,
+  type WorkflowBountyCatalogLike,
   type WorkflowItemDetail,
+  type WorkflowLiveBountyReward,
+  type WorkflowLiveWorldInput,
   type WorkflowNeedFilter,
   type WorkflowNeedNode,
   type WorkflowStopNode,
@@ -36,11 +44,20 @@ import {
 } from './farmWorkflowModel';
 import {
   buildPlanetNodeMap3D,
+  classifyDuviriItemGate,
+  DUVIRI_ARCHARBOR_GATE,
+  DUVIRI_KULLERVO_GATE,
+  duviriMoodProfile,
+  evaluateDuviriGate,
   factionVisualProfile,
+  formatSpiralDuration,
   missionIconPath,
   normalizeStarChartPlanetKey,
+  planetLevelRange,
+  relicEraIconPath,
   STAR_CHART_EXTERNAL_REALMS,
   STAR_CHART_PLANET_BY_KEY,
+  type PlanetLiveFissureInput,
   type PlanetMapNode3D,
 } from './starChartModel';
 
@@ -84,6 +101,7 @@ type ExtraData = {
   itemDetails: Record<string, WorkflowItemDetail>;
   relics: Relic[];
   worldNodes: LocationData | null;
+  bountyCatalog: WorkflowBountyCatalogLike | null;
 };
 
 const EMPTY_EXTRA: ExtraData = {
@@ -92,6 +110,7 @@ const EMPTY_EXTRA: ExtraData = {
   itemDetails: {},
   relics: [],
   worldNodes: null,
+  bountyCatalog: null,
 };
 
 type RightDrawerMode =
@@ -263,9 +282,11 @@ export default function FarmRoutes({
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { scope } = useAccounts();
+  const world = useWorld();
   const storageKey = accountStorageKey(preferencesKey, scope);
   const locationName = useDropLocation(en);
   const motion = useMotionTier();
+  const motionState = useMotion();
 
   const [history, dispatchHistory] = useReducer(
     starChartHistoryReducer,
@@ -276,12 +297,50 @@ export default function FarmRoutes({
 
   const [workflowSidebarOpen, setWorkflowSidebarOpen] = useState(true);
   const [starChartPickerOpen, setStarChartPickerOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<WorkflowSourceFilter>('all');
+  const [hideChecked, setHideChecked] = useState(false);
+  const [hideVaulted, setHideVaulted] = useState(false);
   const [filterTab, setFilterTab] = useState<WorkflowTargetFilter>('normal-frame');
   const [unownedOnly, setUnownedOnly] = useState(true);
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerLimit, setPickerLimit] = useState(80);
   const [focusedGoalId, setFocusedGoalId] = useState<string | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (filterMenuRef.current?.contains(target) || filterTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setFilterMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [filterMenuOpen]);
+
+  const activeFilterCount =
+    (sourceFilter !== 'all' ? 1 : 0) +
+    (hideChecked ? 1 : 0) +
+    (hideVaulted ? 1 : 0) +
+    (state.needFilter !== 'hide-common' ? 1 : 0);
+
+  const resetWorkflowFilters = useCallback(() => {
+    setSourceFilter('all');
+    setHideChecked(false);
+    setHideVaulted(false);
+    dispatchHistory({
+      type: 'commit',
+      updater: prev => (prev.needFilter === 'hide-common' ? prev : { ...prev, needFilter: 'hide-common' }),
+    });
+  }, []);
 
   // 3D Star Chart Navigation State
   const [activePlanetKey, setActivePlanetKey] = useState<string | null>(null);
@@ -291,6 +350,24 @@ export default function FarmRoutes({
   // Floating Warframe Hover Card State
   const [hoverPlanet, setHoverPlanet] = useState<{ key: string; x: number; y: number } | null>(null);
   const [hoverNode, setHoverNode] = useState<{ node: PlanetMapNode3D; x: number; y: number } | null>(null);
+  const [hoverDuviri, setHoverDuviri] = useState(false);
+
+  // Live Duviri Mood Spiral Clock (auto-updates every 30s)
+  const [duviriNow, setDuviriNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setDuviriNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const duviriState = useMemo(() => {
+    const cyc = duviriCycle(duviriNow);
+    const profile = duviriMoodProfile(cyc.state);
+    const nextProfile = duviriMoodProfile(cyc.nextState);
+    const remainingMs = Math.max(0, new Date(cyc.expiry).getTime() - duviriNow);
+    const kullervoGate = evaluateDuviriGate(DUVIRI_KULLERVO_GATE, profile.key, cyc.expiry, duviriNow);
+    const archarborGate = evaluateDuviriGate(DUVIRI_ARCHARBOR_GATE, profile.key, cyc.expiry, duviriNow);
+    return { cyc, profile, nextProfile, remainingMs, kullervoGate, archarborGate };
+  }, [duviriNow]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const zoomCommandRef = useRef<((action: 'in' | 'out' | 'reset') => void) | null>(null);
@@ -344,14 +421,19 @@ export default function FarmRoutes({
     setRightDrawer(curr => (curr === 'planet-resources' ? null : curr));
   }, []);
 
-  // Esc backs out step-by-step: pinned node / drawer -> picker -> zoomed planet -> goal focus
+  // Esc backs out step-by-step: filter popover -> pinned node / drawer -> picker -> zoomed planet -> goal focus
   useEscapeHandler(
-    selectedNodeId !== null ||
+    filterMenuOpen ||
+      selectedNodeId !== null ||
       rightDrawer !== null ||
       starChartPickerOpen ||
       activePlanetKey !== null ||
       focusedGoalId !== null,
     () => {
+      if (filterMenuOpen) {
+        setFilterMenuOpen(false);
+        return;
+      }
       if (selectedNodeId !== null) {
         setSelectedNodeId(null);
         return;
@@ -491,7 +573,8 @@ export default function FarmRoutes({
       loadJson<{ items?: Record<string, WorkflowItemDetail> }>('/item-details.json'),
       loadJson<{ items?: Relic[] }>('/relic-catalog.json'),
       loadJson<LocationData>('/world-nodes.json'),
-    ]).then(([resourceIndex, details, relics, worldNodes]) => {
+      loadJson<WorkflowBountyCatalogLike>('/bounty-catalog.json'),
+    ]).then(([resourceIndex, details, relics, worldNodes, bountyCatalog]) => {
       if (!live) return;
       setExtra({
         resourceCatalog: resourceIndex,
@@ -499,6 +582,7 @@ export default function FarmRoutes({
         itemDetails: details?.items ?? {},
         relics: Array.isArray(relics?.items) ? relics.items : [],
         worldNodes,
+        bountyCatalog,
       });
       setLoadingExtra(false);
     });
@@ -533,6 +617,103 @@ export default function FarmRoutes({
     [describeItem, allItems, en],
   );
 
+  const liveWorldInput = useMemo<WorkflowLiveWorldInput>(() => {
+    const status = world.status;
+    const now = duviriNow;
+
+    const resurgenceRelicPrices = new Map<string, number>();
+    const activeTrader = activeResurgence(status.primeVaultTraders ?? [], now);
+    if (activeTrader) {
+      const relicById = new Map(extra.relics.map(r => [r.id, r]));
+      for (const offer of resurgenceOffers(activeTrader)) {
+        const price = offer.RegularPrice;
+        if (typeof price === 'number' && price > 0) {
+          resurgenceRelicPrices.set(offer.id, price);
+          const matchedRelic = relicById.get(offer.id);
+          if (matchedRelic) {
+            const baseKey = matchedRelic.base.toLowerCase();
+            const prev = resurgenceRelicPrices.get(baseKey);
+            if (prev === undefined || price < prev) resurgenceRelicPrices.set(baseKey, price);
+          }
+        }
+      }
+    }
+
+    const activeFissures = (status.fissures ?? [])
+      .filter(ev => isWorldEventActive(ev, now) && Boolean(ev.tier))
+      .map(ev => ({
+        node: ev.node,
+        planet: ev.planet,
+        missionType: ev.missionType,
+        tier: ev.tier ?? '',
+        steelPath: ev.steelPath,
+        voidStorm: ev.voidStorm,
+        expiry: ev.expiry,
+      }));
+
+    const activeInvasions = (status.rewardMissions ?? [])
+      .filter(rm => rm.kind === 'invasion' && activeReward(rm, now))
+      .map(rm => ({
+        node: rm.node,
+        planet: rm.planet,
+        missionType: rm.missionType,
+        faction: rm.faction,
+        progressPercent: rm.progressPercent,
+        rewardItemIds: rm.rewards.map(r => r.id).filter(id => id && id !== '@credits'),
+      }))
+      .filter(inv => inv.rewardItemIds.length > 0);
+
+    const syndicatePlanet: Record<string, string> = {
+      CetusSyndicate: 'Earth',
+      SolarisSyndicate: 'Venus',
+      EntratiSyndicate: 'Deimos',
+      ZarimanSyndicate: 'Zariman',
+      EntratiLabSyndicate: 'Entrati Labs',
+      HexSyndicate: 'Hollvania',
+    };
+    const activeBountyRewards = new Map<string, WorkflowLiveBountyReward[]>();
+    for (const syn of status.bounties ?? []) {
+      const planetKey = syndicatePlanet[syn.tag];
+      if (!planetKey) continue;
+      for (const job of syn.jobs ?? []) {
+        const expMs = Date.parse(job.expiry || syn.expiry);
+        if (Number.isFinite(expMs) && expMs <= now) continue;
+        for (const rw of job.rewards ?? []) {
+          if (!rw.itemId) continue;
+          const list = activeBountyRewards.get(rw.itemId) ?? [];
+          list.push({
+            syndicate: syn.tag,
+            planetKey,
+            tierLabelEn: job.tierLabelEn || job.titleEn,
+            tierLabelZh: job.tierLabelZh || job.titleZh,
+            rotation: job.rotation ?? syn.rotation ?? null,
+            expiry: job.expiry || syn.expiry,
+          });
+          activeBountyRewards.set(rw.itemId, list);
+        }
+      }
+    }
+
+    const baroManifestItemIds = new Set<string>();
+    for (const vt of status.voidTraders ?? []) {
+      const act = Number(vt.Activation?.$date?.$numberLong);
+      const exp = Number(vt.Expiry?.$date?.$numberLong);
+      if (Number.isFinite(act) && Number.isFinite(exp) && act <= now && exp > now) {
+        for (const item of vt.Manifest ?? []) {
+          baroManifestItemIds.add(vendorId(item.ItemType));
+        }
+      }
+    }
+
+    return {
+      resurgenceRelicPrices,
+      activeFissures,
+      activeInvasions,
+      activeBountyRewards,
+      baroManifestItemIds,
+    };
+  }, [world.status, extra.relics, duviriNow]);
+
   const sourceIndex = useMemo(
     () =>
       buildWorkflowSourceIndex({
@@ -541,9 +722,11 @@ export default function FarmRoutes({
         mods: catalog,
         relics: extra.relics,
         snapshot,
+        bountyCatalog: extra.bountyCatalog,
+        liveWorld: liveWorldInput,
         translateLocation: locationName,
       }),
-    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot, locationName],
+    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot, extra.bountyCatalog, liveWorldInput, locationName],
   );
 
   const workflowCatalog = useMemo(
@@ -641,12 +824,52 @@ export default function FarmRoutes({
     [stopsByOriginPlanet],
   );
 
+  const matchedLiveFissures = useMemo<PlanetLiveFissureInput[]>(() => {
+    const ownedByEra = new Map<string, { itemIds: Set<string>; relicNames: Set<string> }>();
+    for (const need of workflow.needs) {
+      if (need.checked) continue;
+      if (focusedGoalId && !need.usedByGoalIds.includes(focusedGoalId)) continue;
+      if (need.assignedSource.stationKind === 'relic' && need.assignedSource.relicEra) {
+        const eraKey = need.assignedSource.relicEra.toLowerCase();
+        let entry = ownedByEra.get(eraKey);
+        if (!entry) {
+          entry = { itemIds: new Set(), relicNames: new Set() };
+          ownedByEra.set(eraKey, entry);
+        }
+        entry.itemIds.add(need.itemId);
+        if (need.assignedSource.relicName) entry.relicNames.add(need.assignedSource.relicName);
+      }
+    }
+    if (ownedByEra.size === 0) return [];
+    const out: PlanetLiveFissureInput[] = [];
+    for (const f of liveWorldInput.activeFissures ?? []) {
+      if (f.voidStorm) continue;
+      const hit = ownedByEra.get(f.tier.toLowerCase());
+      if (!hit) continue;
+      const normPlanet = normalizeStarChartPlanetKey(f.planet);
+      if (!normPlanet || !STAR_CHART_PLANET_BY_KEY.has(normPlanet)) continue;
+      out.push({
+        node: f.node,
+        planet: normPlanet,
+        missionType: f.missionType,
+        tier: f.tier,
+        steelPath: f.steelPath,
+        expiry: f.expiry,
+        relicNames: [...hit.relicNames],
+        itemIds: [...hit.itemIds],
+      });
+    }
+    return out;
+  }, [workflow.needs, focusedGoalId, liveWorldInput.activeFissures]);
+
   const planetBadges = useMemo(() => {
     const out = new Map<string, PlanetBadgeSummary>();
     for (const [k, stops] of stopsByOriginPlanet) {
       const ids = new Set<string>();
+      let hasLiveInvasion = false;
       for (const s of stops) {
         for (const id of s.itemIds) ids.add(id);
+        if (s.missions.some(m => m.liveKind === 'invasion')) hasLiveInvasion = true;
       }
       let checked = 0;
       for (const id of ids) {
@@ -656,10 +879,25 @@ export default function FarmRoutes({
         total: ids.size,
         remaining: ids.size - checked,
         allChecked: ids.size > 0 && checked === ids.size,
+        hasLiveInvasion,
       });
     }
+    for (const f of matchedLiveFissures) {
+      const prev = out.get(f.planet);
+      if (prev) {
+        out.set(f.planet, { ...prev, hasLiveFissure: true });
+      } else {
+        const rem = f.itemIds.filter(id => !checkedSet.has(id)).length;
+        out.set(f.planet, {
+          total: f.itemIds.length,
+          remaining: rem,
+          allChecked: rem === 0,
+          hasLiveFissure: rem > 0,
+        });
+      }
+    }
     return out;
-  }, [stopsByOriginPlanet, checkedSet]);
+  }, [stopsByOriginPlanet, checkedSet, matchedLiveFissures]);
 
   const externalRealmStops = useMemo(() => {
     const byRealm: Record<'Duviri' | 'Veil' | 'Hollvania', WorkflowStopNode[]> = {
@@ -691,7 +929,10 @@ export default function FarmRoutes({
   );
 
   const allActiveStops = useMemo(
-    () => workflow.stops.filter(s => s.kind !== 'prep' && (!focusedGoalId || s.goalIds.includes(focusedGoalId))),
+    () =>
+      workflow.stops.filter(
+        s => s.kind !== 'prep' && s.kind !== 'vaulted' && (!focusedGoalId || s.goalIds.includes(focusedGoalId)),
+      ),
     [workflow.stops, focusedGoalId],
   );
 
@@ -709,8 +950,9 @@ export default function FarmRoutes({
       stops: activePlanetStops,
       worldNodes: extra.worldNodes,
       checkedSet,
+      liveFissures: matchedLiveFissures,
     });
-  }, [activePlanetKey, activePlanetStops, extra.worldNodes, checkedSet]);
+  }, [activePlanetKey, activePlanetStops, extra.worldNodes, checkedSet, matchedLiveFissures]);
 
   const selectedPlanetNode = useMemo(
     () => planetNodeMap?.nodes.find(n => n.id === selectedNodeId) ?? null,
@@ -990,7 +1232,7 @@ export default function FarmRoutes({
         setHoverPlanet(null);
         return;
       }
-      const pos = clampHoverPos(clientX, clientY, 246, 148);
+      const pos = clampHoverPos(clientX, clientY, 332, 276);
       setHoverPlanet({ key, x: pos.x, y: pos.y });
     },
     [clampHoverPos],
@@ -1184,28 +1426,36 @@ export default function FarmRoutes({
               className={'wfToolBtn' + (workflowSidebarOpen ? ' is-active' : '')}
               onClick={() => setWorkflowSidebarOpen(v => !v)}
             >
-              <img src="/reference/ui/filter.png" alt="" />
+              <img src="/reference/ui/book.png" alt="" />
               <span>{L('目标池', 'Targets')}</span>
               <em>{state.selectedIds.length}</em>
             </button>
             <button
+              ref={filterTriggerRef}
               type="button"
-              className="wfToolBtn"
-              disabled={favoriteCount === 0}
-              onClick={() => applyPreset('favorites')}
+              className={
+                'wfToolBtn' +
+                (filterMenuOpen || activeFilterCount > 0 ? ' is-active' : '')
+              }
+              aria-expanded={filterMenuOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFilterMenuOpen(v => !v)}
             >
-              <img src="/reference/ui/star2.png" alt="" />
-              <span>{L('收藏', 'Favs')}</span>
-              {favoriteCount > 0 && <em>{favoriteCount}</em>}
+              <img src="/reference/ui/filter.png" alt="" />
+              <span>{L('筛选', 'Filters')}</span>
+              {activeFilterCount > 0 && <em>{activeFilterCount}</em>}
             </button>
-            <button type="button" className="wfToolBtn" onClick={() => applyPreset('normal-frames')}>
-              <img src="/reference/ui/warframe.png" alt="" />
-              <span>{L('+普通甲', '+Frames')}</span>
-            </button>
-            <button type="button" className="wfToolBtn" onClick={() => applyPreset('weapons')}>
-              <img src="/reference/ui/primary.png" alt="" />
-              <span>{L('+武器', '+Weapons')}</span>
-            </button>
+            {favoriteCount > 0 && (
+              <button
+                type="button"
+                className="wfToolBtn"
+                onClick={() => applyPreset('favorites')}
+              >
+                <img src="/reference/ui/star2.png" alt="" />
+                <span>{L('导入收藏', 'Favorites')}</span>
+                <em>{favoriteCount}</em>
+              </button>
+            )}
             {state.selectedIds.length > 0 && (
               <button type="button" className="wfToolBtn is-muted" onClick={clearSelection}>
                 <span>{L('清空', 'Clear')}</span>
@@ -1290,6 +1540,147 @@ export default function FarmRoutes({
           </div>
         </div>
 
+        <AnimatePresence>
+          {filterMenuOpen && (
+            <m.div
+              ref={filterMenuRef}
+              key="wf-filter-popover"
+              className="wfFilterPopover"
+              role="dialog"
+              aria-label={L('刷取路线筛选', 'Farm route filters')}
+              {...popoverMotionProps(motionState, 'bottom')}
+            >
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('缺口范围', 'Need Scope')}</span>
+                <div className="wfFilterChips">
+                  {(
+                    [
+                      ['hide-common', L('关键掉落', 'Key drops')],
+                      ['blueprints', L('仅蓝图', 'Blueprints only')],
+                      ['all', L('全部（含常规材料）', 'All (with materials)')],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={'wfFilterChip' + (state.needFilter === mode ? ' is-selected' : '')}
+                      onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('获取渠道', 'Source Channel')}</span>
+                <div className="wfFilterChips">
+                  {(
+                    [
+                      ['all', L('全部渠道', 'All sources')],
+                      ['planet', L('星图任务', 'Star Chart')],
+                      ['live', L('实时事件 / 裂缝 / 重生', 'Live / Fissures / Aya')],
+                      ['prep', L('商城 / 道场 / 商店', 'Market / Dojo / Vendors')],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={'wfFilterChip' + (sourceFilter === mode ? ' is-selected' : '')}
+                      onClick={() => setSourceFilter(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('显示选项', 'Display')}</span>
+                <div className="wfFilterToggles">
+                  <label className="fwCheckToggle">
+                    <input
+                      type="checkbox"
+                      checked={hideChecked}
+                      onChange={e => setHideChecked(e.target.checked)}
+                    />
+                    <span className="fwCheckBox" aria-hidden="true" />
+                    <span>{L('隐藏已完成项', 'Hide completed')}</span>
+                  </label>
+                  <label className="fwCheckToggle">
+                    <input
+                      type="checkbox"
+                      checked={hideVaulted}
+                      onChange={e => setHideVaulted(e.target.checked)}
+                    />
+                    <span className="fwCheckBox" aria-hidden="true" />
+                    <span>{L('隐藏已入库 Prime', 'Hide vaulted Primes')}</span>
+                  </label>
+                </div>
+              </div>
+
+              {activeFilterCount > 0 && (
+                <div className="wfFilterFooter">
+                  <button
+                    type="button"
+                    className="wfResetInlineBtn"
+                    onClick={() => {
+                      resetWorkflowFilters();
+                      setFilterMenuOpen(false);
+                    }}
+                  >
+                    {L('重置筛选', 'Reset filters')}
+                  </button>
+                </div>
+              )}
+            </m.div>
+          )}
+        </AnimatePresence>
+
+        {(sourceFilter !== 'all' || hideChecked || hideVaulted) && (
+          <div className="wfActiveFiltersBar">
+            {sourceFilter !== 'all' && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setSourceFilter('all')}
+              >
+                <span>
+                  {sourceFilter === 'planet'
+                    ? L('渠道: 星图任务', 'Source: Star Chart')
+                    : sourceFilter === 'live'
+                      ? L('渠道: 实时事件', 'Source: Live Events')
+                      : L('渠道: 商城与商店', 'Source: Vendors & Dojo')}
+                </span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            {hideChecked && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setHideChecked(false)}
+              >
+                <span>{L('隐藏已完成', 'Hide completed')}</span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            {hideVaulted && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setHideVaulted(false)}
+              >
+                <span>{L('隐藏已入库', 'Hide vaulted')}</span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            <button type="button" className="wfActiveClear" onClick={resetWorkflowFilters}>
+              {L('清除筛选', 'Clear filters')}
+            </button>
+          </div>
+        )}
+
         <div className="wfBody">
           {workflowSidebarOpen && <div className="wfSidebar">{renderCatalogBody()}</div>}
           <FarmWorkflowView
@@ -1297,6 +1688,9 @@ export default function FarmRoutes({
             workflow={workflow}
             needByItemId={needByItemId}
             focusedGoalId={focusedGoalId}
+            sourceFilter={sourceFilter}
+            hideChecked={hideChecked}
+            hideVaulted={hideVaulted}
             pushingTodo={pushingTodo}
             displayName={displayName}
             locationName={locationName}
@@ -1310,6 +1704,7 @@ export default function FarmRoutes({
             onPushStopsToHud={stops => void pushStopsToTodoHud(stops)}
             onJumpToPlanet3D={jumpToPlanet3D}
             onShowAllMaterials={() => commitState(prev => ({ ...prev, needFilter: 'all' }))}
+            onResetFilters={resetWorkflowFilters}
           />
         </div>
       </section>
@@ -1480,89 +1875,134 @@ export default function FarmRoutes({
         )}
       </div>
 
-      {/* TOP-RIGHT WARFRAME WORLD-STATE & REALM SWITCHER STRIP */}
+      {/* TOP-RIGHT WARFRAME WORLD-STATE GOLD BAR + ILLUSTRATED REALM BANNER CARDS */}
       <div className="scHudTopRight">
-        <div className="scFilterSeg" role="group" aria-label={L('缺口筛选', 'Need filter')}>
-          {(
-            [
-              ['hide-common', L('关键', 'KEY')],
-              ['blueprints', L('蓝图', 'BP')],
-              ['all', L('全部', 'ALL')],
-            ] as const
-          ).map(([mode, label]) => (
+        <div className="scWfWorldBar">
+          <div className="scWfBarGroup" role="group" aria-label={L('缺口筛选', 'Need filter')}>
+            {(
+              [
+                ['hide-common', L('关键', 'KEY')],
+                ['blueprints', L('蓝图', 'BP')],
+                ['all', L('全部', 'ALL')],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className="scWfBarSegBtn"
+                aria-pressed={state.needFilter === mode}
+                onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {!activePlanetDef && prepStops.length > 0 && (
             <button
-              key={mode}
               type="button"
-              aria-pressed={state.needFilter === mode}
-              onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+              className={
+                'scWfBarCell' +
+                (rightDrawer === 'prep' ? ' is-active' : '') +
+                (prepRemainingCount === 0 ? ' is-done' : '')
+              }
+              title={L('非掉落获取（商城总图 / 道场 / 集团 / 任务）', 'Non-Drop Sources (Market BP / Dojo / Vendors / Quests)')}
+              onClick={() => setRightDrawer(curr => (curr === 'prep' ? null : 'prep'))}
             >
-              {label}
+              <img src="/reference/ui/market.png" alt="" />
+              <span>{L('非掉落', 'SOURCES')}</span>
+              <b>{prepRemainingCount}</b>
             </button>
-          ))}
+          )}
+
+          {!activePlanetDef && specialCount > 0 && (() => {
+            const hasAya = specialStops.some(s => s.kind === 'resurgence');
+            return (
+              <button
+                type="button"
+                className={'scWfBarCell' + (rightDrawer === 'special' ? ' is-active' : '')}
+                title={L('遗物 / 阿耶重生 / 入库', 'Relics / Aya / Vaulted')}
+                onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
+              >
+                <img src={hasAya ? '/reference/ui/aya.webp' : '/reference/ui/prime.png'} alt="" />
+                <span>{hasAya ? L('遗物 / 阿耶', 'RELICS · AYA') : L('遗物', 'RELICS')}</span>
+                <b>{specialCount}</b>
+              </button>
+            );
+          })()}
+
+          {!activePlanetDef && (() => {
+            const hexRealm = STAR_CHART_EXTERNAL_REALMS.find(r => r.key === 'Hollvania');
+            if (!hexRealm) return null;
+            const hexCount = externalRealmStops.Hollvania.reduce(
+              (sum, s) => sum + (s.itemIds.length - s.checkedCount),
+              0,
+            );
+            return (
+              <button
+                type="button"
+                className={'scWfBarCell' + (rightDrawer === 'Hollvania' ? ' is-active' : '')}
+                title={en ? hexRealm.en : hexRealm.zh}
+                onClick={() => setRightDrawer(curr => (curr === 'Hollvania' ? null : 'Hollvania'))}
+              >
+                <img src={hexRealm.iconUrl} alt="" />
+                <span>1999</span>
+                {hexCount > 0 && <b>{hexCount}</b>}
+              </button>
+            );
+          })()}
+
+          <button
+            type="button"
+            className="scWfBarCell is-sync"
+            disabled={pushingTodo || allActiveStops.every(s => s.allChecked)}
+            onClick={() => void pushStopsToTodoHud(allActiveStops)}
+          >
+            <img src="/reference/ui/notification.png" alt="" />
+            <span>{L('同步 HUD', 'SYNC HUD')}</span>
+          </button>
         </div>
 
         {!activePlanetDef && (
-          <div className="scRealmStrip">
-            {STAR_CHART_EXTERNAL_REALMS.map(realm => {
+          <div className="scRealmCardStrip" role="group" aria-label={L('外部星域切换', 'External realms')}>
+            {STAR_CHART_EXTERNAL_REALMS.filter(r => r.key === 'Duviri' || r.key === 'Veil').map(realm => {
               const stops = externalRealmStops[realm.key];
               const count = stops.reduce((sum, s) => sum + (s.itemIds.length - s.checkedCount), 0);
               const active = rightDrawer === realm.key;
+              const isDuviri = realm.key === 'Duviri';
+              const artUrl = isDuviri ? duviriState.profile.buttonArtUrl : realm.cardArtUrl;
+              const title = isDuviri
+                ? `${en ? realm.en : realm.zh} · ${en ? duviriState.profile.en : duviriState.profile.zh}`
+                : en
+                  ? realm.en
+                  : realm.zh;
               return (
                 <button
                   key={realm.key}
                   type="button"
-                  className={'scRealmBtn' + (active ? ' is-active' : '') + (count > 0 ? ' has-drops' : '')}
-                  title={en ? realm.en : realm.zh}
-                  onClick={() => setRightDrawer(curr => (curr === realm.key ? null : realm.key))}
+                  data-duviri-mood={isDuviri ? duviriState.profile.key : undefined}
+                  className={
+                    'scRealmBannerCard' +
+                    (active ? ' is-active' : '') +
+                    (count > 0 ? ' has-drops' : '')
+                  }
+                  title={title}
+                  aria-label={title}
+                  aria-pressed={active}
+                  onMouseEnter={isDuviri ? () => setHoverDuviri(true) : undefined}
+                  onMouseLeave={isDuviri ? () => setHoverDuviri(false) : undefined}
+                  onClick={() => {
+                    if (isDuviri) setHoverDuviri(false);
+                    setRightDrawer(curr => (curr === realm.key ? null : realm.key));
+                  }}
                 >
-                  <img src={realm.iconUrl} alt="" />
-                  <span>{en ? realm.shortEn : realm.shortZh}</span>
-                  {count > 0 && <b>{count}</b>}
+                  <img src={artUrl} alt="" className="scRealmCardArt" />
+                  {count > 0 && <b className="scRealmCardCount">{count}</b>}
                 </button>
               );
             })}
-
-            {prepStops.length > 0 && (
-              <button
-                type="button"
-                className={
-                  'scRealmBtn' +
-                  (rightDrawer === 'prep' ? ' is-active' : '') +
-                  (prepRemainingCount === 0 ? ' is-done' : ' has-drops')
-                }
-                title={L('非掉落获取（商城总图 / 道场 / 集团 / 任务）', 'Non-Drop Sources (Market BP / Dojo / Vendors / Quests)')}
-                onClick={() => setRightDrawer(curr => (curr === 'prep' ? null : 'prep'))}
-              >
-                <img src="/reference/ui/market.png" alt="" />
-                <span>{L('非掉落', 'Sources')}</span>
-                <b>{prepRemainingCount}</b>
-              </button>
-            )}
-
-            {specialCount > 0 && (
-              <button
-                type="button"
-                className={'scRealmBtn has-drops' + (rightDrawer === 'special' ? ' is-active' : '')}
-                title={L('遗物 / 特殊来源', 'Relics / Special')}
-                onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
-              >
-                <img src="/reference/ui/prime.png" alt="" />
-                <span>{L('遗物', 'Relics')}</span>
-                <b>{specialCount}</b>
-              </button>
-            )}
           </div>
         )}
-
-        <button
-          type="button"
-          className="scWfBtn is-accent"
-          disabled={pushingTodo || allActiveStops.every(s => s.allChecked)}
-          onClick={() => void pushStopsToTodoHud(allActiveStops)}
-        >
-          <img src="/reference/ui/notification.png" alt="" />
-          <span>{L('同步 HUD', 'TO HUD')}</span>
-        </button>
       </div>
 
       {/* FLOATING ON-DEMAND LEFT TARGET PICKER DRAWER (3D Star Chart mode) */}
@@ -1588,24 +2028,17 @@ export default function FarmRoutes({
             </div>
             <div className="scDrawerPresetBar">
               <div className="scPresetRow">
-                <button
-                  type="button"
-                  className="scMiniPreset"
-                  disabled={favoriteCount === 0}
-                  title={L('导入收藏', 'Load favorites')}
-                  onClick={() => applyPreset('favorites')}
-                >
-                  <img src="/reference/ui/star2.png" alt="" />
-                  <span>{L('收藏', 'Fav')}</span>
-                </button>
-                <button type="button" className="scMiniPreset" onClick={() => applyPreset('normal-frames')}>
-                  <img src="/reference/ui/warframe.png" alt="" />
-                  <span>{L('+甲', '+WF')}</span>
-                </button>
-                <button type="button" className="scMiniPreset" onClick={() => applyPreset('weapons')}>
-                  <img src="/reference/ui/primary.png" alt="" />
-                  <span>{L('+武器', '+Wep')}</span>
-                </button>
+                {favoriteCount > 0 && (
+                  <button
+                    type="button"
+                    className="scMiniPreset"
+                    title={L('导入收藏', 'Load favorites')}
+                    onClick={() => applyPreset('favorites')}
+                  >
+                    <img src="/reference/ui/star2.png" alt="" />
+                    <span>{L('收藏', 'Fav')}</span>
+                  </button>
+                )}
                 {state.selectedIds.length > 0 && (
                   <button type="button" className="scMiniPreset is-muted" onClick={clearSelection}>
                     {L('清空', 'Clr')}
@@ -1618,40 +2051,151 @@ export default function FarmRoutes({
         )}
       </AnimatePresence>
 
-      {/* FLOATING MISSION / PLANET HOVER CARD */}
+      {/* FLOATING WARFRAME DUVIRI MOOD SPIRAL POPUP CARD */}
+      {!activePlanetDef && hoverDuviri && rightDrawer !== 'Duviri' && (() => {
+        const { profile, nextProfile, remainingMs, kullervoGate, archarborGate } = duviriState;
+        const duviriGoalIds = [...new Set(externalRealmStops.Duviri.flatMap(s => s.goalIds))];
+        const kNext = duviriMoodProfile(kullervoGate.nextOpenMood);
+        const aNext = duviriMoodProfile(archarborGate.nextOpenMood);
+        return (
+          <div className="scWfMissionPopup is-duviri-hover">
+            <div className="scWfPopupBanner">
+              <img src={profile.bannerUrl} alt="" className="scWfPopupBannerImg" />
+              <div className="scWfPopupBannerScrim" />
+              <div className="scWfPopupBannerBar">
+                <strong className="scWfPopupTitle">
+                  {en ? `DUVIRI · ${profile.en.toUpperCase()}` : `双衍王境 · ${profile.zh}`}
+                </strong>
+                <span className="scDuviriTimerChip">{formatSpiralDuration(remainingMs, en)}</span>
+              </div>
+            </div>
+
+            <div className="scWfPopupBody">
+              <div className="scWfPopupMissionLine">
+                <strong>
+                  {en
+                    ? `${profile.courtierEn} · Next: ${nextProfile.en}`
+                    : `${profile.courtierZh} · 下个心旋：${nextProfile.zh}`}
+                </strong>
+                <img
+                  src={profile.damageIcon.iconUrl}
+                  alt={en ? profile.damageIcon.en : profile.damageIcon.zh}
+                  className="scDuviriMoodDmgIcon"
+                />
+              </div>
+
+              <div className="scDuviriGateList">
+                <div className="scDuviriGateRow">
+                  <span>{L('库勒沃的牢房 · 库勒沃 / 锐铁', "Kullervo's Hold · Kullervo / Rauta")}</span>
+                  <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
+                    {kullervoGate.availableNow
+                      ? L('开放', 'OPEN')
+                      : `${formatSpiralDuration(kullervoGate.waitMs, en)} · ${en ? kNext.en : kNext.zh}`}
+                  </em>
+                </div>
+                <div className="scDuviriGateRow">
+                  <span>{L('阿克港 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
+                  <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
+                    {archarborGate.availableNow
+                      ? L('开放', 'OPEN')
+                      : `${formatSpiralDuration(archarborGate.waitMs, en)} · ${en ? aNext.en : aNext.zh}`}
+                  </em>
+                </div>
+              </div>
+
+              {duviriGoalIds.length > 0 && (
+                <div className="scWfPopupDrops">
+                  <div className="scTipGoals">
+                    {duviriGoalIds.slice(0, 4).map(gid => (
+                      <span key={gid} className="scTipGoalChip">
+                        <span className="scTipThumb">{artFor(gid)}</span>
+                        <span>{displayName(gid)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* FLOATING WARFRAME PLANET OVERVIEW POPUP CARD */}
       {!activePlanetDef && hoverPlanet && (() => {
         const def = STAR_CHART_PLANET_BY_KEY.get(hoverPlanet.key);
         if (!def) return null;
         const stops = stopsByOriginPlanet.get(def.key) ?? [];
         const badge = planetBadges.get(def.key);
         const goalIds = [...new Set(stops.flatMap(s => s.goalIds))];
+        const profile = factionVisualProfile(undefined, def.key);
+        const lvlRange = planetLevelRange(def.key, extra.worldNodes);
+        const levelText = lvlRange
+          ? lvlRange.minLevel === lvlRange.maxLevel
+            ? `${lvlRange.minLevel}`
+            : `${lvlRange.minLevel}-${lvlRange.maxLevel}`
+          : '';
         return (
           <div
-            className="scMissionTooltip"
+            className="scWfMissionPopup is-planet"
             style={{ transform: `translate3d(${hoverPlanet.x}px, ${hoverPlanet.y}px, 0)` }}
           >
-            <div className="scTipHead">
-              <strong>{en ? def.en.toUpperCase() : def.zh}</strong>
-              {badge && (
-                <span className={badge.allChecked ? 'is-done' : ''}>
-                  {badge.allChecked
-                    ? L('已完成', 'CLEARED')
-                    : `${badge.remaining} ${L('项待刷', 'DROPS')}`}
-                </span>
+            <div className="scWfPopupBanner">
+              <img src={profile.bannerUrl} alt="" className="scWfPopupBannerImg" />
+              <div className="scWfPopupBannerScrim" />
+              <div className="scWfPopupBannerBar">
+                <strong className="scWfPopupTitle">{en ? def.en.toUpperCase() : def.zh}</strong>
+                <img
+                  src={profile.emblemUrl}
+                  alt={profile.factionLabel}
+                  className="scWfPopupFactionEmblem"
+                />
+              </div>
+            </div>
+
+            <div className="scWfPopupBody">
+              <div className="scWfPopupMissionLine">
+                <strong>{L('始源星系 · 星球节点', 'Origin System · Planet')}</strong>
+                {badge && (
+                  <span className={'scWfPopupTargetBadge' + (badge.allChecked ? ' is-done' : '')}>
+                    {badge.allChecked
+                      ? L('已完成', 'CLEARED')
+                      : `${badge.remaining} ${L('项待刷', 'TARGETS')}`}
+                  </span>
+                )}
+              </div>
+
+              <div className="scWfPopupFactionLine">
+                <span>{profile.factionLabel}</span>
+                {levelText && <b>{levelText}</b>}
+              </div>
+
+              <div className="scWfPopupDamageLine">
+                <span>{L('推荐使用的伤害', 'Recommended Damage')}</span>
+                <div className="scWfPopupDamageIcons">
+                  {profile.recommendedDamage.map(dmg => (
+                    <img
+                      key={dmg.key}
+                      src={dmg.iconUrl}
+                      alt={en ? dmg.en : dmg.zh}
+                      title={en ? dmg.en : dmg.zh}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {goalIds.length > 0 && (
+                <div className="scWfPopupDrops">
+                  <div className="scTipGoals">
+                    {goalIds.slice(0, 4).map(gid => (
+                      <span key={gid} className="scTipGoalChip">
+                        <span className="scTipThumb">{artFor(gid)}</span>
+                        <span>{displayName(gid)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
-            {goalIds.length > 0 ? (
-              <div className="scTipGoals">
-                {goalIds.slice(0, 4).map(gid => (
-                  <span key={gid} className="scTipGoalChip">
-                    <span className="scTipThumb">{artFor(gid)}</span>
-                    <span>{displayName(gid)}</span>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="scTipMuted">{L('点击进入星球 3D 节点星图', 'Click to zoom into planet')}</div>
-            )}
           </div>
         );
       })()}
@@ -1755,7 +2299,11 @@ export default function FarmRoutes({
 
             <div className="scWfPopupBody">
               <div className="scWfPopupMissionLine">
-                <strong>{missionLabel}</strong>
+                <strong>
+                  {node.liveFissure
+                    ? `${fissureTierLabel(node.liveFissure.tier, en)}${en ? ' Fissure' : '裂缝'} · ${missionLabel}`
+                    : missionLabel}
+                </strong>
                 {node.active && (
                   <span className={'scWfPopupTargetBadge' + (node.allChecked ? ' is-done' : '')}>
                     {node.allChecked
@@ -1764,6 +2312,17 @@ export default function FarmRoutes({
                   </span>
                 )}
               </div>
+
+              {node.relicNames && node.relicNames.length > 0 && (
+                <div className="scWfPopupRelicStrip">
+                  {node.relicNames.slice(0, 3).map(rn => (
+                    <span key={rn} className="fwRelicTag">
+                      <img src={relicEraIconPath(rn)} alt="" />
+                      <span>{locationName(rn)}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="scWfPopupFactionLine">
                 <span>{profile.factionLabel}</span>
@@ -1803,7 +2362,7 @@ export default function FarmRoutes({
                   })}
                   {node.itemIds.length > 4 && (
                     <div className="scTipMuted">
-                      +{node.itemIds.length - 4} {L('项 · 点击固定面板', 'more · click to pin')}
+                      +{node.itemIds.length - 4}
                     </div>
                   )}
                 </div>
@@ -1817,7 +2376,7 @@ export default function FarmRoutes({
       <AnimatePresence>
         {(inspectorPinned || (rightDrawer !== null && rightDrawer !== 'planet-resources')) && (
           <m.div
-            className="scBriefingDrawer"
+            className={'scBriefingDrawer' + (activePlanetDef ? ' is-planet' : '')}
             initial={motion.reduced ? { opacity: 0 } : { opacity: 0, x: 26 }}
             animate={{ opacity: 1, x: 0 }}
             exit={motion.reduced ? { opacity: 0 } : { opacity: 0, x: 26 }}
@@ -1844,11 +2403,19 @@ export default function FarmRoutes({
                           : rightDrawer === 'special'
                             ? L('遗物 / 特殊来源', 'Relics / Special')
                             : rightDrawer === 'Duviri'
-                              ? L('双衍王境 · 刷取目标', 'Duviri · Targets')
+                              ? `${L('双衍王境', 'Duviri')} · ${en ? duviriState.profile.en : duviriState.profile.zh}`
                               : rightDrawer === 'Veil'
                                 ? L('九重天 · 比邻星', 'Railjack · Proxima')
                                 : L('1999 · 霍瓦尼亚', '1999 · Höllvania')}
                   </strong>
+                  {rightDrawer === 'Duviri' && !inspectorPinned && (
+                    <small>
+                      {L(
+                        `剩余 ${formatSpiralDuration(duviriState.remainingMs, false)} · 下个：${duviriState.nextProfile.zh}`,
+                        `${formatSpiralDuration(duviriState.remainingMs, true)} left · Next: ${duviriState.nextProfile.en}`,
+                      )}
+                    </small>
+                  )}
                   {selectedPlanetNode?.active && (
                     <small>
                       {[
@@ -1875,6 +2442,41 @@ export default function FarmRoutes({
                 <img src="/reference/ui/close.png" alt="" width="10" height="10" />
               </button>
             </div>
+
+            {rightDrawer === 'Duviri' && !inspectorPinned && (() => {
+              const { profile, kullervoGate, archarborGate } = duviriState;
+              const kNext = duviriMoodProfile(kullervoGate.nextOpenMood);
+              const aNext = duviriMoodProfile(archarborGate.nextOpenMood);
+              return (
+                <div className="scDuviriDrawerMood">
+                  <div className="scDuviriDrawerBanner">
+                    <img src={profile.bannerUrl} alt="" />
+                    <div className="scDuviriDrawerBannerScrim" />
+                    <span className="scDuviriDrawerMoodName" style={{ color: profile.accentColor }}>
+                      {en ? `${profile.en.toUpperCase()} SPIRAL` : `${profile.zh}心旋`}
+                    </span>
+                  </div>
+                  <div className="scDuviriGateList">
+                    <div className="scDuviriGateRow">
+                      <span>{L('库勒沃的牢房 · 库勒沃 / 锐铁', "Kullervo's Hold · Kullervo / Rauta")}</span>
+                      <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
+                        {kullervoGate.availableNow
+                          ? L('开放', 'OPEN')
+                          : `${formatSpiralDuration(kullervoGate.waitMs, en)} · ${en ? kNext.en : kNext.zh}`}
+                      </em>
+                    </div>
+                    <div className="scDuviriGateRow">
+                      <span>{L('阿克港 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
+                      <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
+                        {archarborGate.availableNow
+                          ? L('开放', 'OPEN')
+                          : `${formatSpiralDuration(archarborGate.waitMs, en)} · ${en ? aNext.en : aNext.zh}`}
+                      </em>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="scInspectorList">
               {inspectorPinned ? (
@@ -1946,10 +2548,24 @@ export default function FarmRoutes({
                     if (!need) return null;
                     const fallbackGoal =
                       need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
+                    const gate = rightDrawer === 'Duviri' ? classifyDuviriItemGate(id, need.assignedSource.nodeRaw) : null;
+                    const gateStatus = gate
+                      ? evaluateDuviriGate(gate, duviriState.profile.key, duviriState.cyc.expiry, duviriNow)
+                      : null;
+                    const nextMoodLabel = gateStatus
+                      ? en
+                        ? duviriMoodProfile(gateStatus.nextOpenMood).en
+                        : duviriMoodProfile(gateStatus.nextOpenMood).zh
+                      : '';
+                    const isSpiralLocked = Boolean(gateStatus && !gateStatus.availableNow);
                     return (
                       <div
                         key={`${stop.stationKey}:${id}`}
-                        className={'scInspectCard' + (need.checked ? ' is-checked' : '')}
+                        className={
+                          'scInspectCard' +
+                          (need.checked ? ' is-checked' : '') +
+                          (isSpiralLocked ? ' is-spiral-locked' : '')
+                        }
                       >
                         <div className="scInspectRow">
                           <button
@@ -1967,9 +2583,34 @@ export default function FarmRoutes({
                                 ? en
                                   ? `${stop.nameEn} · ${need.assignedSource.nodeRaw}`
                                   : `${stop.nameZh} · ${need.assignedSource.nodeRawZh ?? need.assignedSource.nodeRaw}`
-                                : locationName(need.assignedSource.nodeRaw)}
+                                : need.assignedSource.stationKind === 'resurgence'
+                                  ? en
+                                    ? `Varzia · ${need.assignedSource.nodeRaw}`
+                                    : `瓦奇娅 · ${need.assignedSource.nodeRawZh ?? locationName(need.assignedSource.nodeRaw)}`
+                                  : en
+                                    ? locationName(need.assignedSource.nodeRaw)
+                                    : need.assignedSource.nodeRawZh ??
+                                      (need.assignedSource.nodeRaw === 'Duviri'
+                                        ? '双衍王境'
+                                        : locationName(need.assignedSource.nodeRaw))}
                             </small>
                           </div>
+                          {need.assignedSource.ayaPrice ? (
+                            <span className="fwAyaTag">
+                              <img src="/reference/ui/aya.webp" alt="" />
+                              <span>{need.assignedSource.ayaPrice}</span>
+                            </span>
+                          ) : need.assignedSource.relicName && rightDrawer === 'special' ? (
+                            <span className="fwRelicTag">
+                              <img src={relicEraIconPath(need.assignedSource.relicEra ?? need.assignedSource.relicName)} alt="" />
+                              <span>{locationName(need.assignedSource.relicName)}</span>
+                            </span>
+                          ) : null}
+                          {isSpiralLocked && gateStatus && (
+                            <span className="scDuviriLockPill">
+                              {`${formatSpiralDuration(gateStatus.waitMs, en)} · ${nextMoodLabel}`}
+                            </span>
+                          )}
                           <span className="fwShortageVal">−{compactNumber(need.missing)}</span>
                         </div>
                       </div>

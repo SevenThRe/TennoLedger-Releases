@@ -212,6 +212,39 @@ test('R2-ORDIS-02: jsScanModel and static scanners block all 8 division/unicode/
 
   const scanned = stripJsCommentsForSecurityScan(vectors[0].code);
   assert.ok(scanned.maskedStrings.includes('fetch'), 'Division after } must not mask subsequent fetch()');
+
+  // Optional chaining staged-action classification (tenno?.actions?.stage / tenno?.actions?.['stage'])
+  assert.equal(
+    classifyCustomToolSafetyTier({ sandboxCode: 'tenno?.actions?.stage({ kind: "x" });' }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({ sandboxCode: `tenno?.actions?.['stage']({ kind: "x" });` }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({ sandboxCode: 'return tenno?.datasets?.catalog().length;' }),
+    'read',
+  );
+
+  // Static template literal concatenation and static interpolation folding
+  for (const tplAttack of [
+    'const c = ({})[`con` + `structor`];',
+    'const c = ({})["con" + `structor`];',
+    'const c = ({})[`__pro` + `to__`];',
+    'const c = ({})[`con${"structor"}`];',
+  ]) {
+    assert.equal(inspectSandboxCodeSafety(tplAttack).ok, false, `must reject: ${tplAttack}`);
+    assert.ok(scanForbiddenSandboxConstructs(tplAttack).length > 0, `forge must reject: ${tplAttack}`);
+  }
+  assert.equal(
+    classifyCustomToolSafetyTier({ sandboxCode: 'tenno[`act` + `ions`][`st` + `age`]({ kind: "x" });' }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({ sandboxCode: 'tenno[`act${"ions"}`][`st${"age"}`]({ kind: "x" });' }),
+    'safe_write',
+  );
 });
 
 test('R2-ORDIS-03: neutralizeWorkerScopeGlobals blocks addEventListener/dispatchEvent and prototype chain methods', () => {

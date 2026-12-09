@@ -123,13 +123,42 @@ function findRegexLiteralEnd(src: string, openSlashPos: number): number {
   return -1;
 }
 
+function wrapFoldedLiteral(merged: string): string {
+  if (!merged.includes('"') && !merged.includes('\n') && !merged.includes('\r')) {
+    return `"${merged}"`;
+  }
+  if (!merged.includes("'") && !merged.includes('\n') && !merged.includes('\r')) {
+    return `'${merged}'`;
+  }
+  if (!merged.includes('`') && !merged.includes('${')) {
+    return `\`${merged}\``;
+  }
+  return JSON.stringify(merged);
+}
+
 function foldConcatenatedStringLiterals(raw: string): string {
-  const pattern = /(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*\+\s*(['"])((?:\\.|(?!\3)[^\\\r\n])*)\3/g;
+  const staticTemplateInterpPattern =
+    /`((?:\\.|(?!\$\{)[^\\`])*)\$\{\s*(?:(['"])((?:\\.|(?!\2)[^\\\r\n])*)\2|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*\}((?:\\.|[^\\`])*)`/g;
+  const concatPattern =
+    /(?:(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*\+\s*(?:(['"])((?:\\.|(?!\4)[^\\\r\n])*)\4|`((?:\\.|(?!\$\{)[^\\`])*)`)/g;
   let current = raw;
   for (let pass = 0; pass < 8; pass += 1) {
-    const next = current.replace(
-      pattern,
-      (_m, q1: string, body1: string, _q2: string, body2: string) => `${q1}${body1}${body2}${q1}`,
+    let next = current.replace(
+      staticTemplateInterpPattern,
+      (_m, head: string, _q: string | undefined, qBody: string | undefined, tBody: string | undefined, tail: string) =>
+        `\`${head}${qBody ?? tBody ?? ''}${tail}\``,
+    );
+    next = next.replace(
+      concatPattern,
+      (
+        _m,
+        _q1: string | undefined,
+        body1: string | undefined,
+        tpl1: string | undefined,
+        _q2: string | undefined,
+        body2: string | undefined,
+        tpl2: string | undefined,
+      ) => wrapFoldedLiteral(`${body1 ?? tpl1 ?? ''}${body2 ?? tpl2 ?? ''}`),
     );
     if (next === current) break;
     current = next;

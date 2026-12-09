@@ -247,7 +247,7 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
 ];
 
 const STAGED_ACTION_HINT_RE =
-  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b|\bactions\s*(?:\?\.)?\s*(?:\.\s*stage\b|\[)|\btenno\s*(?:\?\.)?\s*\.\s*actions\b|\{\s*[^}]*\bactions\b[^}]*\}\s*=\s*tenno\b/;
+  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b|\bactions\s*(?:(?:\?\.|\.)\s*stage\b|(?:\?\.)?\s*\[)|\btenno\s*(?:\?\.|\.)\s*actions\b|\{\s*[^}]*\bactions\b[^}]*\}\s*=\s*tenno\b/;
 const STAGED_ACTION_RAW_HINT_RE = /\[\s*['"`](?:actions|stage)['"`]\s*\]/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

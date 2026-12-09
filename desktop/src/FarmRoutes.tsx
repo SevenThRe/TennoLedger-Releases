@@ -1715,22 +1715,16 @@ export default function FarmRoutes({
                   <span>{L('库勒沃的牢房 · 库勒沃 / 锐铁', "Kullervo's Hold · Kullervo / Rauta")}</span>
                   <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
                     {kullervoGate.availableNow
-                      ? L('当前可刷', 'OPEN')
-                      : L(
-                          `${formatSpiralDuration(kullervoGate.waitMs, false)}后·${kNext.zh}`,
-                          `${formatSpiralDuration(kullervoGate.waitMs, true)} · ${kNext.en}`,
-                        )}
+                      ? L('开放', 'OPEN')
+                      : `${formatSpiralDuration(kullervoGate.waitMs, en)} · ${en ? kNext.en : kNext.zh}`}
                   </em>
                 </div>
                 <div className="scDuviriGateRow">
-                  <span>{L('阿克港谜题岛 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
+                  <span>{L('阿克港 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
                   <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
                     {archarborGate.availableNow
-                      ? L('当前可刷', 'OPEN')
-                      : L(
-                          `${formatSpiralDuration(archarborGate.waitMs, false)}后·${aNext.zh}`,
-                          `${formatSpiralDuration(archarborGate.waitMs, true)} · ${aNext.en}`,
-                        )}
+                      ? L('开放', 'OPEN')
+                      : `${formatSpiralDuration(archarborGate.waitMs, en)} · ${en ? aNext.en : aNext.zh}`}
                   </em>
                 </div>
               </div>
@@ -2072,25 +2066,19 @@ export default function FarmRoutes({
                   </div>
                   <div className="scDuviriGateList">
                     <div className="scDuviriGateRow">
-                      <span>{L('库勒沃的牢房 (刀哥 / 锐铁)', "Kullervo's Hold (Kullervo / Rauta)")}</span>
+                      <span>{L('库勒沃的牢房 · 库勒沃 / 锐铁', "Kullervo's Hold · Kullervo / Rauta")}</span>
                       <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
                         {kullervoGate.availableNow
-                          ? L('当前可刷', 'OPEN')
-                          : L(
-                              `${formatSpiralDuration(kullervoGate.waitMs, false)}后·${kNext.zh}`,
-                              `${formatSpiralDuration(kullervoGate.waitMs, true)} · ${kNext.en}`,
-                            )}
+                          ? L('开放', 'OPEN')
+                          : `${formatSpiralDuration(kullervoGate.waitMs, en)} · ${en ? kNext.en : kNext.zh}`}
                       </em>
                     </div>
                     <div className="scDuviriGateRow">
-                      <span>{L('阿克港谜题岛 (遂心 / 刻珠)', 'Archarbor (Cinta / Enigma)')}</span>
+                      <span>{L('阿克港 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
                       <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
                         {archarborGate.availableNow
-                          ? L('当前可刷', 'OPEN')
-                          : L(
-                              `${formatSpiralDuration(archarborGate.waitMs, false)}后·${aNext.zh}`,
-                              `${formatSpiralDuration(archarborGate.waitMs, true)} · ${aNext.en}`,
-                            )}
+                          ? L('开放', 'OPEN')
+                          : `${formatSpiralDuration(archarborGate.waitMs, en)} · ${en ? aNext.en : aNext.zh}`}
                       </em>
                     </div>
                   </div>
@@ -2177,10 +2165,15 @@ export default function FarmRoutes({
                         ? duviriMoodProfile(gateStatus.nextOpenMood).en
                         : duviriMoodProfile(gateStatus.nextOpenMood).zh
                       : '';
+                    const isSpiralLocked = Boolean(gateStatus && !gateStatus.availableNow);
                     return (
                       <div
                         key={`${stop.stationKey}:${id}`}
-                        className={'scInspectCard' + (need.checked ? ' is-checked' : '')}
+                        className={
+                          'scInspectCard' +
+                          (need.checked ? ' is-checked' : '') +
+                          (isSpiralLocked ? ' is-spiral-locked' : '')
+                        }
                       >
                         <div className="scInspectRow">
                           <button
@@ -2202,25 +2195,17 @@ export default function FarmRoutes({
                                   ? locationName(need.assignedSource.nodeRaw)
                                   : need.assignedSource.nodeRawZh ??
                                     (need.assignedSource.nodeRaw === 'Duviri'
-                                      ? '双衍王境 · 探索 / 采集'
+                                      ? '双衍王境'
                                       : locationName(need.assignedSource.nodeRaw))}
                             </small>
                           </div>
+                          {isSpiralLocked && gateStatus && (
+                            <span className="scDuviriLockPill">
+                              {`${formatSpiralDuration(gateStatus.waitMs, en)} · ${nextMoodLabel}`}
+                            </span>
+                          )}
                           <span className="fwShortageVal">−{compactNumber(need.missing)}</span>
                         </div>
-                        {gateStatus && (
-                          <div className={'scDuviriItemGate' + (gateStatus.availableNow ? ' is-open' : ' is-locked')}>
-                            {gateStatus.availableNow
-                              ? L(
-                                  `当前心旋可刷 · ${gateStatus.gate.islandZh}`,
-                                  `Available now · ${gateStatus.gate.islandEn}`,
-                                )
-                              : L(
-                                  `当前心旋不可刷 · ${formatSpiralDuration(gateStatus.waitMs, false)}后${nextMoodLabel}开放`,
-                                  `Locked this spiral · ${formatSpiralDuration(gateStatus.waitMs, true)} until ${nextMoodLabel}`,
-                                )}
-                          </div>
-                        )}
                       </div>
                     );
                   }),

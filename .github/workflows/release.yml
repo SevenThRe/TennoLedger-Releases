@@ -1,0 +1,168 @@
+name: TennoLedger Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (X.Y.Z, leave empty to use desktop/package.json)"
+        required: false
+        type: string
+      notes:
+        description: "Release notes markdown (optional)"
+        required: false
+        type: string
+      publish:
+        description: "Publish to GitHub Release (and GitLab if GITLAB_TOKEN is set)"
+        required: false
+        default: true
+        type: boolean
+      skip_gitlab:
+        description: "Skip GitLab mirror release"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build, Verify & Publish Windows Release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release parameters
+        id: meta
+        shell: pwsh
+        run: |
+          $pkgVer = (Get-Content -LiteralPath "desktop/package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}" -match '^v(\d+\.\d+\.\d+)$') {
+            $ver = $matches[1]
+            if ($ver -ne $pkgVer) {
+              throw "Tag version ($ver) does not match desktop/package.json ($pkgVer). Run 'node tools/set-version.mjs $ver' before tagging."
+            }
+            $doPublish = "true"
+            $skipGitLab = "false"
+          } else {
+            $inputVer = "${{ inputs.version }}".Trim()
+            $ver = if ($inputVer) { $inputVer } else { $pkgVer }
+            if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version format: $ver" }
+            $doPublish = if ("${{ inputs.publish }}" -eq "false") { "false" } else { "true" }
+            $skipGitLab = if ("${{ inputs.skip_gitlab }}" -eq "true") { "true" } else { "false" }
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "publish=$doPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "skip_gitlab=$skipGitLab" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release version=$ver publish=$doPublish skip_gitlab=$skipGitLab sha=${{ github.sha }}"
+
+      - name: Validate signing secrets
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing required secret TAURI_SIGNING_PRIVATE_KEY. Configure it in Repository Settings -> Secrets and variables -> Actions."
+          }
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri -> target
+            collector-rs -> target
+
+      - name: Cache verified build resources archive
+        uses: actions/cache@v4
+        with:
+          path: builds/dependencies
+          key: build-resources-${{ hashFiles('tools/build-resources.json') }}
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Prepare release notes file
+        id: notes
+        shell: pwsh
+        env:
+          RELEASE_NOTES_INPUT: ${{ inputs.notes }}
+        run: |
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES_INPUT)) {
+            [IO.File]::WriteAllText($notesPath, $env:RELEASE_NOTES_INPUT.Trim() + "`n", [Text.UTF8Encoding]::new($false))
+            "path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Build and cryptographically verify signed release
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools/build-update.ps1', '-Version', '${{ steps.meta.outputs.version }}')
+          if (-not [string]::IsNullOrWhiteSpace('${{ steps.notes.outputs.path }}')) {
+            $args += @('-NotesFile', '${{ steps.notes.outputs.path }}')
+          }
+          & pwsh @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish release to GitHub (and GitLab if configured)
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          $args = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', 'tools/publish-update.ps1',
+            '-Version', '${{ steps.meta.outputs.version }}',
+            '-SourceCommit', '${{ github.sha }}',
+            '-Publish'
+          )
+          if ('${{ steps.meta.outputs.skip_gitlab }}' -eq 'true' -or [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)) {
+            Write-Host "Skipping GitLab mirror (skip_gitlab=${{ steps.meta.outputs.skip_gitlab }}, tokenConfigured=$(-not [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)))"
+            $args += '-SkipGitLab'
+          }
+          & pwsh @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload checksums & manifests summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manifests-${{ steps.meta.outputs.version }}
+          if-no-files-found: ignore
+          path: |
+            builds/updates/${{ steps.meta.outputs.version }}/latest.json
+            builds/updates/${{ steps.meta.outputs.version }}/incremental.json
+            builds/updates/${{ steps.meta.outputs.version }}/SHA256SUMS.txt

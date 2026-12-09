@@ -97,7 +97,7 @@ def _write_bytes(zf: zipfile.ZipFile, rel: str, payload: bytes) -> str:
     info = zipfile.ZipInfo(filename=rel, date_time=FIXED_ZIP_TIME)
     info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = 0o644 << 16
-    zf.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+    zf.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=3)
     return hashlib.sha256(payload).hexdigest()
 
 

@@ -106,15 +106,28 @@ if(-not $SkipPrepare){
 if(-not(Test-Path -LiteralPath (Join-Path $root 'desktop/node_modules'))){
  Push-Location (Join-Path $root 'desktop');try{& npm ci;if($LASTEXITCODE -ne 0){throw 'npm ci failed'}}finally{Pop-Location}
 }
-$key=Join-Path $KeyDirectory 'updater.key'
-$pubkey=(Get-Content -LiteralPath "$key.pub" -Raw).Trim()
 $config=Get-Content -LiteralPath (Join-Path $root 'desktop/src-tauri/tauri.conf.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($config.plugins.updater.pubkey -ne $pubkey){throw 'Signing key does not match embedded public key; do not rotate it during release'}
 if(-not $config.plugins.updater.endpoints.Count){throw 'Update endpoint is missing'}
-$secure=Import-Clixml -LiteralPath (Join-Path $KeyDirectory 'password.dpapi.xml')
-$password=[Net.NetworkCredential]::new('', $secure).Password
 $oldKey=$env:TAURI_SIGNING_PRIVATE_KEY;$oldPassword=$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 $oldProxy=$env:CARGO_HTTP_PROXY
+$tempKeyPath=$null
+if(-not [string]::IsNullOrWhiteSpace($oldKey)){
+ # CI mode: accept TAURI_SIGNING_PRIVATE_KEY (either existing file path or raw key material) + TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+ if(Test-Path -LiteralPath $oldKey){
+  $key=(Resolve-Path -LiteralPath $oldKey).Path
+ }else{
+  $tempKeyPath=Join-Path ([IO.Path]::GetTempPath()) ("tennoledger-updater-"+[Guid]::NewGuid().ToString('N')+".key")
+  [IO.File]::WriteAllText($tempKeyPath,$oldKey.Trim()+"`n",[Text.UTF8Encoding]::new($false))
+  $key=$tempKeyPath
+ }
+ $password=[string]$oldPassword
+}else{
+ $key=Join-Path $KeyDirectory 'updater.key'
+ $pubkey=(Get-Content -LiteralPath "$key.pub" -Raw).Trim()
+ if($config.plugins.updater.pubkey -ne $pubkey){throw 'Signing key does not match embedded public key; do not rotate it during release'}
+ $secure=Import-Clixml -LiteralPath (Join-Path $KeyDirectory 'password.dpapi.xml')
+ $password=[Net.NetworkCredential]::new('', $secure).Password
+}
 $target=if($env:CARGO_TARGET_DIR){[IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)}else{Join-Path $root 'desktop/src-tauri/target'}
 try {
  $env:TAURI_SIGNING_PRIVATE_KEY=$key;$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password;$env:CARGO_HTTP_PROXY=''
@@ -170,4 +183,4 @@ p.write_bytes(b.replace(old, new))
  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-update.ps1') -Manifest (Join-Path $output 'latest.json') -Python $Python
  if($LASTEXITCODE -ne 0){throw 'Signed installer failed cryptographic verification'}
  Write-Output "Signed standalone installer, portable archive, and updater artifacts verified: $output"
-} finally {$env:TAURI_SIGNING_PRIVATE_KEY=$oldKey;$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$oldPassword;$env:CARGO_HTTP_PROXY=$oldProxy;$password=$null}
+} finally {$env:TAURI_SIGNING_PRIVATE_KEY=$oldKey;$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$oldPassword;$env:CARGO_HTTP_PROXY=$oldProxy;$password=$null;if($tempKeyPath -and (Test-Path -LiteralPath $tempKeyPath)){Remove-Item -LiteralPath $tempKeyPath -Force -ErrorAction SilentlyContinue}}

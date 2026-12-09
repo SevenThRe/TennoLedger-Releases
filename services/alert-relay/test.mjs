@@ -3,10 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import {
   buildChannelDispatchRequest,
+  issueOwnerToken,
   matchRuleAgainstEvent,
+  resolvePublicHostAddresses,
   validateDeliveryTarget,
+  verifyOwnerToken,
 } from './model.mjs';
 import { createAlertRelayServer } from './server.mjs';
 
@@ -64,6 +68,8 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
   const dispatched = [];
   const evalToken = 'alert-evaluator-secret';
   const clientToken = 'alert-client-secret';
+  const ownerToken = issueOwnerToken('tenno-1', clientToken);
+  const attackerToken = issueOwnerToken('attacker-2', clientToken);
 
   const ctx = await start({
     dbPath,
@@ -78,22 +84,29 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
   });
 
   try {
-    // 0. Unauthenticated rule CRUD and delivery logs must be rejected (401)
     const unauthPost = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ownerId: 'tenno-1' }),
     });
     assert.equal(unauthPost.status, 401);
-    const unauthLogs = await fetch(`${ctx.baseUrl}/api/v1/deliveries`);
-    assert.equal(unauthLogs.status, 401);
-
-    // 1. Price below alert via Discord
-    const r1 = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+    const rawSharedPost = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${clientToken}`,
+      },
+      body: JSON.stringify({ ownerId: 'tenno-1' }),
+    });
+    assert.equal(rawSharedPost.status, 401);
+    const unauthLogs = await fetch(`${ctx.baseUrl}/api/v1/deliveries`);
+    assert.equal(unauthLogs.status, 401);
+
+    const r1 = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
       },
       body: JSON.stringify({
         ownerId: 'tenno-1',
@@ -106,24 +119,49 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
     });
     assert.equal(r1.status, 201);
     const created1 = (await r1.json()).rule;
-    assert.equal(created1.target, undefined); // secret target never echoed back
+    assert.equal(created1.target, undefined);
 
-    // Cross-tenant delete attempt with wrong ownerId must fail (404)
+    const crossList = await fetch(`${ctx.baseUrl}/api/v1/rules?ownerId=tenno-1`, {
+      headers: { Authorization: `Bearer ${attackerToken}` },
+    });
+    assert.equal(crossList.status, 403);
+    const crossCreate = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${attackerToken}`,
+      },
+      body: JSON.stringify({
+        ownerId: 'tenno-1',
+        ruleType: 'price_below',
+        channel: 'discord',
+        target: { webhookUrl: 'https://discord.com/api/webhooks/999/abc' },
+        condition: { itemSlug: 'arcane_energize', targetPlat: 400 },
+      }),
+    });
+    assert.equal(crossCreate.status, 403);
     const wrongOwnerDel = await fetch(
-      `${ctx.baseUrl}/api/v1/rules/${created1.id}?ownerId=attacker-2`,
+      `${ctx.baseUrl}/api/v1/rules/${created1.id}`,
       {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${clientToken}` },
+        headers: { Authorization: `Bearer ${attackerToken}` },
       },
     );
     assert.equal(wrongOwnerDel.status, 404);
+    const mismatchOwnerDel = await fetch(
+      `${ctx.baseUrl}/api/v1/rules/${created1.id}?ownerId=tenno-1`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${attackerToken}` },
+      },
+    );
+    assert.equal(mismatchOwnerDel.status, 403);
 
-    // 2. Steel Path Omnia Void Cascade fissure alert via Telegram
     const r2 = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${clientToken}`,
+        Authorization: `Bearer ${ownerToken}`,
       },
       body: JSON.stringify({
         ownerId: 'tenno-1',
@@ -196,10 +234,14 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
 
     const logRes = await (
       await fetch(`${ctx.baseUrl}/api/v1/deliveries?ownerId=tenno-1`, {
-        headers: { Authorization: `Bearer ${clientToken}` },
+        headers: { Authorization: `Bearer ${ownerToken}` },
       })
     ).json();
     assert.equal(logRes.deliveries.length, 3);
+    const crossLogs = await fetch(`${ctx.baseUrl}/api/v1/deliveries?ownerId=tenno-1`, {
+      headers: { Authorization: `Bearer ${attackerToken}` },
+    });
+    assert.equal(crossLogs.status, 403);
   } finally {
     await ctx.close();
     await rm(dir, { recursive: true, force: true });
@@ -232,11 +274,12 @@ test('SSRF defense rejects IPv6 bracketed loopback/private targets, CGNAT, and D
     },
   });
   try {
+    const ssrfOwnerTok = issueOwnerToken('tenno-ssrf', 'cli-tok');
     const createRes = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer cli-tok',
+        Authorization: `Bearer ${ssrfOwnerTok}`,
       },
       body: JSON.stringify({
         ownerId: 'tenno-ssrf',
@@ -284,11 +327,12 @@ test('evaluate dispatches matched webhooks with bounded concurrency and maps int
   });
   try {
     for (let i = 0; i < 8; i += 1) {
+      const tok = issueOwnerToken(`tenno-${i}`, 'cli-tok');
       const res = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer cli-tok',
+          Authorization: `Bearer ${tok}`,
         },
         body: JSON.stringify({
           ownerId: `tenno-${i}`,
@@ -331,8 +375,8 @@ test('evaluate dispatches matched webhooks with bounded concurrency and maps int
     },
   });
   try {
-    const res = await fetch(`${broken.baseUrl}/api/v1/rules?ownerId=tenno-1`, {
-      headers: { Authorization: 'Bearer cli-tok' },
+    const res = await fetch(`${broken.baseUrl}/api/v1/rules`, {
+      headers: { Authorization: `Bearer ${issueOwnerToken('tenno-1', 'cli-tok')}` },
     });
     assert.equal(res.status, 500);
     const body = await res.json();
@@ -365,7 +409,7 @@ test('concurrent /api/v1/evaluate calls claim cooldown atomically and block expa
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer cli-tok',
+        Authorization: `Bearer ${issueOwnerToken('tenno-race', 'cli-tok')}`,
       },
       body: JSON.stringify({
         ownerId: 'tenno-race',
@@ -398,6 +442,155 @@ test('concurrent /api/v1/evaluate calls claim cooldown atomically and block expa
     const totalTriggered = (await r1.json()).triggeredCount + (await r2.json()).triggeredCount;
     assert.equal(totalTriggered, 1);
     assert.equal(sent, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('pinned HTTPS dispatch prevents DNS rebinding TOCTOU and resolvePublicHostAddresses fails closed', async () => {
+  assert.equal(await resolvePublicHostAddresses('https://example.com/hook', undefined), null);
+  assert.equal(verifyOwnerToken('Bearer cli-tok', 'cli-tok'), null);
+
+  let dnsCalls = 0;
+  let capturedConnect = null;
+  const ctx = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    dnsLookup: async () => {
+      dnsCalls += 1;
+      return dnsCalls === 1
+        ? [{ address: '93.184.216.34', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }];
+    },
+    httpsRequestImpl: (opts, onResponse) => {
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.end = () => {
+        opts.lookup(opts.hostname, { all: false }, (err, addr, family) => {
+          assert.equal(err, null);
+          capturedConnect = { servername: opts.servername, addr, family };
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.headers = {};
+          res.destroy = () => {};
+          onResponse(res);
+          res.emit('end');
+        });
+      };
+      return req;
+    },
+  });
+  try {
+    const mintRes = await fetch(`${ctx.baseUrl}/api/v1/admin/owner-tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+      body: JSON.stringify({ ownerId: 'tenno-pin' }),
+    });
+    assert.equal(mintRes.status, 201);
+    const { token } = await mintRes.json();
+
+    const cr = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ruleType: 'price_below',
+        channel: 'bark',
+        target: { endpointUrl: 'https://rebind.example.com/key' },
+        condition: { itemSlug: 'arcane_energize', targetPlat: 500 },
+        cooldownSec: 60,
+      }),
+    });
+    assert.equal(cr.status, 201);
+
+    const evalRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+        body: JSON.stringify({ events: [{ kind: 'price_tick', itemSlug: 'arcane_energize', platinum: 300 }] }),
+      })
+    ).json();
+    assert.equal(evalRes.deliveries[0].status, 'sent');
+    assert.equal(dnsCalls, 1);
+    assert.deepEqual(capturedConnect, {
+      servername: 'rebind.example.com',
+      addr: '93.184.216.34',
+      family: 4,
+    });
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('alert-relay applies failure backoff on 429/404 and respects Retry-After without retry storms', async () => {
+  let now = 2_000_000_000;
+  let attempts429 = 0;
+  let attempts404 = 0;
+  const ctx = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    now: () => now,
+    fetchImpl: async url => {
+      if (url.includes('/429/')) {
+        attempts429 += 1;
+        return { ok: false, status: 429, headers: new Headers({ 'Retry-After': '120' }) };
+      }
+      attempts404 += 1;
+      return { ok: false, status: 404, headers: new Headers() };
+    },
+  });
+  try {
+    const tok = issueOwnerToken('tenno-backoff', 'cli-tok');
+    for (const [slug, path] of [
+      ['arcane_energize', '429'],
+      ['glaive_prime_set', '404'],
+    ]) {
+      const cr = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+        body: JSON.stringify({
+          ruleType: 'price_below',
+          channel: 'discord',
+          target: { webhookUrl: `https://discord.com/api/webhooks/${path}/tok` },
+          condition: { itemSlug: slug, targetPlat: 500 },
+          cooldownSec: 600,
+        }),
+      });
+      assert.equal(cr.status, 201);
+    }
+
+    const evalPayload = JSON.stringify({
+      events: [
+        { kind: 'price_tick', itemSlug: 'arcane_energize', platinum: 300 },
+        { kind: 'price_tick', itemSlug: 'glaive_prime_set', platinum: 100 },
+      ],
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+        body: evalPayload,
+      });
+    }
+    assert.equal(attempts429, 1);
+    assert.equal(attempts404, 1);
+
+    now += 60_000;
+    await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+      body: evalPayload,
+    });
+    assert.equal(attempts429, 1);
+    assert.equal(attempts404, 1);
+
+    now += 65_000;
+    await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer eval-tok' },
+      body: evalPayload,
+    });
+    assert.equal(attempts429, 2);
+    assert.equal(attempts404, 1);
   } finally {
     await ctx.close();
   }

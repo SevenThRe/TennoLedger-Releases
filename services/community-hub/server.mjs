@@ -72,6 +72,57 @@ function openHubDb(dbPath) {
       PRIMARY KEY (package_id, voter_id)
     );
   `);
+
+  const hasLegacyUniqueSlug = db
+    .prepare("PRAGMA index_list('packages')")
+    .all()
+    .some(idx => {
+      if (idx.origin !== 'u' || !idx.unique) return false;
+      const safeName = String(idx.name).replace(/'/g, "''");
+      const cols = db.prepare(`PRAGMA index_info('${safeName}')`).all();
+      return cols.length === 1 && cols[0].name === 'slug';
+    });
+  if (hasLegacyUniqueSlug) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        CREATE TABLE packages_migrated (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          title TEXT NOT NULL,
+          author TEXT NOT NULL,
+          version TEXT NOT NULL,
+          description TEXT NOT NULL,
+          tags_json TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          payload_sha256 TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          moderation_note TEXT NOT NULL DEFAULT '',
+          downloads INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO packages_migrated (
+          id, kind, slug, title, author, version, description, tags_json,
+          payload_json, payload_sha256, status, moderation_note, downloads, created_at, updated_at
+        )
+        SELECT
+          id, kind, slug, title, author, version, description, tags_json,
+          payload_json, payload_sha256, status, moderation_note, downloads, created_at, updated_at
+        FROM packages;
+        DROP TABLE packages;
+        ALTER TABLE packages_migrated RENAME TO packages;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_packages_active_slug
+          ON packages(slug) WHERE status != 'rejected';
+        CREATE INDEX IF NOT EXISTS idx_packages_status_kind ON packages(status, kind);
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
   return db;
 }
 
@@ -350,7 +401,28 @@ export function createCommunityHubServer(options = {}) {
           return;
         }
         const note = String(body?.note ?? '').trim().slice(0, 240);
-        moderateStmt.run(status, note, new Date(nowFn()).toISOString(), id);
+        if (status !== 'rejected') {
+          const activeConflict = getPkgBySlugStmt.get(existing.slug);
+          if (activeConflict && activeConflict.id !== id) {
+            respond(req, res, startedAt, 409, {
+              ok: false,
+              error: 'Package slug already exists',
+            });
+            return;
+          }
+        }
+        try {
+          moderateStmt.run(status, note, new Date(nowFn()).toISOString(), id);
+        } catch (err) {
+          if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
+            respond(req, res, startedAt, 409, {
+              ok: false,
+              error: 'Package slug already exists',
+            });
+            return;
+          }
+          throw err;
+        }
         respond(req, res, startedAt, 200, {
           ok: true,
           package: hydratePackage(getPkgByIdStmt.get(id)),

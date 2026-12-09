@@ -23,21 +23,24 @@ export function grouped(rows,group='daily',balance=false){
  const groups=new Map();for(const row of rows){const date=new Date(row.time);const time=group==='weekly'?row.time-(date.getUTCDay()+6)%7*dayMs:group==='monthly'?Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),1):Date.UTC(date.getUTCFullYear(),0,1);const bucket=groups.get(time)??[];bucket.push(row);groups.set(time,bucket);}
  return [...groups].map(([time,bucket])=>{const known=bucket.filter(r=>r.value!==null);return {date:key(time),endDate:bucket.at(-1).date,dates:bucket.map(r=>r.date),time,value:balance?bucket.at(-1).value:known.length?known.reduce((a,b)=>a+b.value,0):null,partial:bucket.some(r=>r.partial||r.value===null)};});
 }
-export function periodDetails(data,target,group='daily'){
+export function periodDetails(data,target,group='daily',range=null){
  const isObj=target&&typeof target==='object';
  const startDate=isObj?target.date:String(target??'');
  let matched=[];
- if(isObj&&Array.isArray(target.dates)&&target.dates.length){
-  const wanted=new Set(target.dates);
-  matched=data.generalDataPoints.filter(r=>wanted.has(r.ts.slice(0,10)));
- }else if(group==='daily'){
+ if(group==='daily'){
   matched=data.generalDataPoints.filter(r=>r.ts.slice(0,10)===startDate);
  }else{
   const start=parseDay(startDate);
   if(start!==null){
    const d=new Date(start);
-   const end=group==='weekly'?start+6*dayMs:group==='monthly'?Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0):Date.UTC(d.getUTCFullYear(),11,31);
-   matched=data.generalDataPoints.filter(r=>{const t=parseDay(r.ts.slice(0,10));return t!==null&&t>=start&&t<=end;});
+   const periodEnd=group==='weekly'?start+6*dayMs:group==='monthly'?Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0):Date.UTC(d.getUTCFullYear(),11,31);
+   const hasRange=range&&Number.isFinite(range.start)&&Number.isFinite(range.end);
+   const lo=hasRange?Math.max(start,range.start):start;
+   const hi=hasRange?Math.min(periodEnd,range.end):periodEnd;
+   matched=data.generalDataPoints.filter(r=>{const t=parseDay(r.ts.slice(0,10));return t!==null&&t>=lo&&t<=hi;});
+  }else if(isObj&&Array.isArray(target.dates)&&target.dates.length){
+   const wanted=new Set(target.dates);
+   matched=data.generalDataPoints.filter(r=>wanted.has(r.ts.slice(0,10)));
   }
  }
  const label=group==='monthly'?startDate.slice(0,7):group==='yearly'?startDate.slice(0,4):group==='weekly'&&matched.length>1?`${matched[0].ts.slice(0,10)} ~ ${matched.at(-1).ts.slice(0,10)}`:startDate;
@@ -50,8 +53,8 @@ export function periodDetails(data,target,group='daily'){
    values[field]={value:known.length?known.reduce((a,r)=>a+r[field],0):null,partial:matched.some(r=>r[field+'Partial']===true||r[field]===null)};
   }else{
    const balanceRows=matched.filter(r=>r.balanceSample!==false);
-   const last=balanceRows.at(-1)??matched.at(-1);
-   values[field]={value:last?last[field]??null:null,partial:matched.some(r=>r[field+'Partial']===true||r[field]===null)};
+   const last=balanceRows.at(-1)??null;
+   values[field]={value:last?last[field]??null:null,partial:balanceRows.length===0||balanceRows.some(r=>r[field+'Partial']===true||r[field]===null)};
   }
  }
  return {heading:matched.length>1?`${label} · UTC · ${matched.length} 天`:`${matched[0].ts.slice(0,10)} · UTC`,empty:false,count:matched.length,dates:matched.map(r=>r.ts.slice(0,10)),values};

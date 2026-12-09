@@ -3,14 +3,20 @@ import argparse, json, shutil
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent.parent
-DIRS={'desktop/src':{'.ts','.tsx','.css','.json'},'desktop/tests':{'.ts'},'desktop/src-tauri/src':{'.rs'},
+DIRS={'desktop/src':{'.ts','.tsx','.css','.json'},'desktop/tests':{'.ts'},
+      'desktop/tests/mounted':{'.mjs','.json'},'desktop/tests/evals':{'.ts','.json'},
+      'desktop/src-tauri/src':{'.rs'},
       'desktop/src-tauri/capabilities':{'.json'},'collector':{'.py','.ps1'},
       'collector-rs/src':{'.rs'},'collector-rs/tests':{'.rs'},
-      'services/stats-share':{'.mjs','.js','.css','.html','.json'},'tools/notifications':{'.ps1'}}
+      'services/stats-share':{'.mjs','.js','.css','.html','.json'},
+      'services/ordis-search':{'.mjs','.js','.json','.toml'},
+      'tools/notifications':{'.ps1'},
+      'tools/formal':{'.tla','.cfg','.ps1','.sh','.mjs'}}
 FILES=['README.md','LICENSE','desktop/package.json','desktop/package-lock.json','desktop/index.html',
        'desktop/tsconfig.json','desktop/vite.config.ts','desktop/src-tauri/Cargo.toml','desktop/src-tauri/Cargo.lock',
        'desktop/src-tauri/build.rs','desktop/src-tauri/tauri.conf.json','desktop/src-tauri/notification-host/Program.cs',
        'desktop/src-tauri/helper-bin/SOURCE.json','desktop/public/tenno-ledger.svg','desktop/public/mod-card-placeholder.svg',
+       'desktop/public/ordis-widget-host.js','desktop/public/ordis-pcm-worklet.js',
        'collector/fixtures/riven-capture-synthetic-event.json','collector/fixtures/riven-capture-synthetic.json',
        'collector/requirements.txt','collector/requirements-build.txt',
        'collector-rs/Cargo.toml','collector-rs/Cargo.lock','collector-rs/build-collector.ps1','collector-rs/assets/ppocr_keys_v1.txt',
@@ -26,8 +32,7 @@ FILES=['README.md','LICENSE','desktop/package.json','desktop/package-lock.json',
        'desktop/tests/browser/player-card.html','desktop/tests/browser/player-card.tsx',
        'desktop/tests/browser/relic-market.html','desktop/tests/browser/relic-market.html.tsx',
        'desktop/tests/browser/reward-latency-production.html','desktop/tests/browser/reward-latency-production.tsx',
-       'desktop/tests/MARKET-REGRESSION.md','desktop/tests/mounted/package.json',
-       'desktop/tests/mounted/package-lock.json','desktop/tests/mounted/composer.test.mjs']
+       'desktop/tests/MARKET-REGRESSION.md']
 IGNORE='''*.jsonl
 TennoLedger-debug-*.json
 *.dpapi
@@ -75,6 +80,8 @@ desktop/tests/fixtures/
 desktop/public/*
 !desktop/public/tenno-ledger.svg
 !desktop/public/mod-card-placeholder.svg
+!desktop/public/ordis-widget-host.js
+!desktop/public/ordis-pcm-worklet.js
 *.key
 *.sig
 *.sqlite3*

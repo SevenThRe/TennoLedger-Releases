@@ -3,10 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import {
   buildGatewayRequest,
   chunkDocument,
   isSafeUpstreamBaseUrl,
+  resolvePublicHostAddresses,
   scoreBm25Chunks,
   tokenizeHybrid,
 } from './model.mjs';
@@ -373,6 +375,124 @@ test('AI gateway blocks cross-provider key exfiltration, IPv6 SSRF vectors, and 
     const statuses = [c1.status, c2.status, c3.status].sort();
     assert.deepEqual(statuses, [200, 429, 429]);
     assert.equal(upstreamCalls, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AI gateway atomically reserves dailyTokenQuota under concurrency and rejects non-object messages with 400', async () => {
+  let upstreamCalls = 0;
+  const ctx = await start({
+    adminToken: 'adm',
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'openai',
+    upstreamApiKey: 'sk-test',
+    dailyRequestQuota: 100,
+    dailyTokenQuota: 100,
+    rateLimitPerMin: 50,
+    fetchImpl: async () => {
+      upstreamCalls += 1;
+      await new Promise(r => setTimeout(r, 40));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: 'ok' } }],
+          usage: { total_tokens: 80 },
+        }),
+      };
+    },
+  });
+  try {
+    for (const badMessages of [[null], [123], [['nested']]]) {
+      const badRes = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer gw-key' },
+        body: JSON.stringify({ messages: badMessages, rag: false }),
+      });
+      assert.equal(badRes.status, 400);
+    }
+    assert.equal(upstreamCalls, 0);
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer gw-key' },
+          body: JSON.stringify({ messages: [{ role: 'user', content: 'q' }], rag: false }),
+        }).then(async r => ({ status: r.status, body: await r.json() })),
+      ),
+    );
+    const okCount = responses.filter(r => r.status === 200).length;
+    const throttledCount = responses.filter(r => r.status === 429).length;
+    const totalBurned = responses.reduce((s, r) => s + (r.body.tokensUsed || 0), 0);
+    assert.equal(okCount, 1);
+    assert.equal(throttledCount, 4);
+    assert.equal(upstreamCalls, 1);
+    assert.equal(totalBurned, 80);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AI gateway pins validated DNS IP on HTTPS upstream requests and blocks redirects', async () => {
+  assert.equal(await resolvePublicHostAddresses('https://example.com/v1', undefined), null);
+  let dnsCalls = 0;
+  let captured = null;
+  const ctx = await start({
+    adminToken: 'adm',
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'openai-compatible',
+    upstreamBaseUrl: 'https://rebind.example.com/v1',
+    upstreamApiKey: 'sk-test',
+    dnsLookup: async () => {
+      dnsCalls += 1;
+      return dnsCalls === 1
+        ? [{ address: '93.184.216.34', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }];
+    },
+    httpsRequestImpl: (opts, onResponse) => {
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.end = () => {
+        opts.lookup(opts.hostname, { all: false }, (err, addr, family) => {
+          assert.equal(err, null);
+          captured = { servername: opts.servername, addr, family };
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.headers = {};
+          res.destroy = () => {};
+          onResponse(res);
+          res.emit(
+            'data',
+            Buffer.from(
+              JSON.stringify({
+                choices: [{ message: { content: 'pinned-ok' } }],
+                usage: { total_tokens: 12 },
+              }),
+            ),
+          );
+          res.emit('end');
+        });
+      };
+      return req;
+    },
+  });
+  try {
+    const res = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer gw-key' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], rag: false }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.reply, 'pinned-ok');
+    assert.equal(dnsCalls, 1);
+    assert.deepEqual(captured, {
+      servername: 'rebind.example.com',
+      addr: '93.184.216.34',
+      family: 4,
+    });
   } finally {
     await ctx.close();
   }

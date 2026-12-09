@@ -7,10 +7,22 @@
  *     `baro`, `invasion`, `archon_hunt`) rule matching with cooldown deduplication
  *   - Channel-specific outbound dispatch request builders
  */
-import { timingSafeEqual } from 'node:crypto';
-import { isPrivateOrReservedIp, isPublicHttpsUrl } from '../_shared/net-guard.mjs';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  isPrivateOrReservedIp,
+  isPublicHttpsUrl,
+  resolvePublicHostAddresses,
+  sendPinnedHttpsRequest,
+} from '../_shared/net-guard.mjs';
 
-export { isPrivateOrReservedIp, isPublicHttpsUrl };
+export {
+  isPrivateOrReservedIp,
+  isPublicHttpsUrl,
+  resolvePublicHostAddresses,
+  sendPinnedHttpsRequest,
+};
+
+export const OWNER_ID_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
 export const ALLOWED_CHANNELS = new Set(['discord', 'telegram', 'bark', 'webpush']);
 
@@ -48,6 +60,86 @@ export function isAuthorizedBearer(header, expectedToken) {
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(String(expectedToken), 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function issueOwnerToken(ownerId, secret) {
+  const cleanOwner = String(ownerId ?? '').trim();
+  if (!OWNER_ID_RE.test(cleanOwner)) {
+    throw new BadRequestError('Invalid ownerId');
+  }
+  const key = String(secret ?? '').trim();
+  if (!key) {
+    throw new Error('Owner token secret is not configured');
+  }
+  const encodedOwner = Buffer.from(cleanOwner, 'utf8').toString('base64url');
+  const sig = createHmac('sha256', key).update(`alert-owner:${cleanOwner}`).digest('base64url');
+  return `${encodedOwner}.${sig}`;
+}
+
+export function verifyOwnerToken(header, secret) {
+  const key = String(secret ?? '').trim();
+  if (!key) return null;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  const provided = header.slice(7).trim();
+  const dot = provided.indexOf('.');
+  if (dot <= 0 || dot !== provided.lastIndexOf('.')) return null;
+  const encodedOwner = provided.slice(0, dot);
+  const providedSig = provided.slice(dot + 1);
+  if (!encodedOwner || !providedSig) return null;
+  let decodedOwner;
+  try {
+    decodedOwner = Buffer.from(encodedOwner, 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+  if (
+    !OWNER_ID_RE.test(decodedOwner) ||
+    Buffer.from(decodedOwner, 'utf8').toString('base64url') !== encodedOwner
+  ) {
+    return null;
+  }
+  const expectedSig = createHmac('sha256', key)
+    .update(`alert-owner:${decodedOwner}`)
+    .digest('base64url');
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return decodedOwner;
+}
+
+export function parseRetryAfterMs(rawValue, nowMs = Date.now()) {
+  if (rawValue === undefined || rawValue === null) return 0;
+  const text = String(rawValue).trim();
+  if (!text) return 0;
+  if (/^\d+$/.test(text)) {
+    const secs = Number(text);
+    if (!Number.isFinite(secs) || secs <= 0) return 0;
+    return Math.min(86_400_000, Math.max(1_000, secs * 1000));
+  }
+  const parsedDate = Date.parse(text);
+  if (!Number.isFinite(parsedDate)) return 0;
+  const delta = parsedDate - nowMs;
+  if (delta <= 0) return 0;
+  return Math.min(86_400_000, Math.max(1_000, delta));
+}
+
+export function computeFailureBackoffMs({
+  httpStatus = 0,
+  ssrfBlocked = false,
+  retryAfterMs = 0,
+  cooldownSec = 900,
+  consecutiveFailures = 0,
+}) {
+  const cooldownMs = Math.max(30_000, parsePositiveInt(cooldownSec, 900, { min: 30, max: 86_400 }) * 1000);
+  const failures = Math.max(0, Math.min(10, Number(consecutiveFailures) || 0));
+  if (ssrfBlocked || (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429 && httpStatus !== 408)) {
+    return cooldownMs;
+  }
+  if (httpStatus === 429) {
+    const expMs = Math.min(cooldownMs, 60_000 * 2 ** Math.min(failures, 5));
+    return Math.max(retryAfterMs || 0, expMs);
+  }
+  return Math.min(cooldownMs, 15_000 * 2 ** Math.min(failures, 5));
 }
 
 export function extractClientIp(
@@ -159,7 +251,7 @@ export function validateAlertRule(body) {
     throw new BadRequestError('Invalid rule payload');
   }
   const ownerId = String(body.ownerId ?? '').trim();
-  if (!/^[a-zA-Z0-9._-]{3,64}$/.test(ownerId)) {
+  if (!OWNER_ID_RE.test(ownerId)) {
     throw new BadRequestError('Invalid ownerId');
   }
   const ruleType = String(body.ruleType ?? '').trim().toLowerCase();
@@ -204,6 +296,9 @@ export function validateAlertRule(body) {
 
 export function matchRuleAgainstEvent(rule, event, nowMs = Date.now()) {
   if (!rule || !event || typeof event !== 'object') return null;
+  if (rule.nextEligibleAtMs && nowMs < rule.nextEligibleAtMs) {
+    return null;
+  }
   if (rule.lastTriggeredAtMs && nowMs - rule.lastTriggeredAtMs < rule.cooldownSec * 1000) {
     return null;
   }

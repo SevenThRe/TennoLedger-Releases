@@ -32,7 +32,16 @@ try {
     Pop-Location
 }
 
-$exeSrc = Join-Path $crateDir 'target\release\myframe-collector.exe'
+$targetDir = if ($env:CARGO_TARGET_DIR) {
+    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) {
+        [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $crateDir $env:CARGO_TARGET_DIR))
+    }
+} else {
+    Join-Path $crateDir 'target'
+}
+$exeSrc = Join-Path $targetDir 'release\myframe-collector.exe'
 if (-not (Test-Path -LiteralPath $exeSrc)) {
     throw "Built binary not found: $exeSrc"
 }

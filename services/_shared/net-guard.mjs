@@ -1,3 +1,7 @@
+import https from 'node:https';
+
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 function parseIpv4Bytes(text) {
   const parts = text.split('.');
   if (parts.length !== 4) return null;
@@ -150,9 +154,15 @@ export function isPublicHttpsUrl(rawUrl) {
 }
 
 export async function resolvePublicHostAddresses(rawUrl, dnsLookupImpl) {
-  const parsed = new URL(rawUrl);
+  if (!isPublicHttpsUrl(rawUrl)) return null;
+  if (typeof dnsLookupImpl !== 'function') return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (!dnsLookupImpl) return [];
   const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
   if (
     !Array.isArray(resolved) ||
@@ -162,4 +172,157 @@ export async function resolvePublicHostAddresses(rawUrl, dnsLookupImpl) {
     return null;
   }
   return resolved.map(entry => String(entry.address));
+}
+
+function toHeaders(rawHeaders) {
+  const out = new Headers();
+  if (!rawHeaders || typeof rawHeaders !== 'object') return out;
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) out.append(key, String(item));
+    } else {
+      out.set(key, String(value));
+    }
+  }
+  return out;
+}
+
+function performPinnedHttpsRequest(
+  parsed,
+  pinnedAddress,
+  { method = 'POST', headers = {}, body, timeoutMs = 10_000, httpsRequestImpl = https.request },
+) {
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const family = pinnedAddress.includes(':') ? 6 : 4;
+  const reqHeaders = { ...headers };
+  if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'host')) {
+    reqHeaders.Host = parsed.host;
+  }
+  const bodyBuf = body === undefined || body === null
+    ? null
+    : Buffer.isBuffer(body)
+      ? body
+      : Buffer.from(String(body), 'utf8');
+  if (bodyBuf && !Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-length')) {
+    reqHeaders['Content-Length'] = String(bodyBuf.byteLength);
+  }
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) rejectPromise(err);
+      else resolvePromise(val);
+    };
+
+    const req = httpsRequestImpl(
+      {
+        protocol: 'https:',
+        hostname: host,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers: reqHeaders,
+        servername: host,
+        lookup: (_hostname, lookupOpts, cb) => {
+          if (typeof lookupOpts === 'function') {
+            lookupOpts(null, pinnedAddress, family);
+            return;
+          }
+          if (lookupOpts?.all) {
+            cb(null, [{ address: pinnedAddress, family }]);
+            return;
+          }
+          cb(null, pinnedAddress, family);
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      res => {
+        const status = Number(res.statusCode ?? 0);
+        if (status >= 300 && status < 400) {
+          res.destroy();
+          finish(new Error(`Blocked outbound redirect HTTP ${status}`));
+          return;
+        }
+        let total = 0;
+        const chunks = [];
+        res.on('data', chunk => {
+          total += chunk.length;
+          if (total > MAX_RESPONSE_BYTES) {
+            res.destroy();
+            finish(new Error('Outbound response too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('error', err => finish(err));
+        res.on('end', () => {
+          const textBody = Buffer.concat(chunks).toString('utf8');
+          finish(null, {
+            ok: status >= 200 && status < 300,
+            status,
+            headers: toHeaders(res.headers),
+            text: async () => textBody,
+            json: async () => JSON.parse(textBody),
+          });
+        });
+      },
+    );
+
+    req.on('error', err => finish(err));
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+export async function sendPinnedHttpsRequest(
+  rawUrl,
+  {
+    method = 'POST',
+    headers = {},
+    body,
+    timeoutMs = 10_000,
+    dnsLookupImpl = null,
+    fetchImpl = null,
+    httpsRequestImpl = https.request,
+  } = {},
+) {
+  if (!isPublicHttpsUrl(rawUrl)) {
+    const err = new Error('Blocked unsafe outbound URL');
+    err.code = 'SSRF_BLOCKED';
+    throw err;
+  }
+
+  let pinnedAddress = null;
+  if (dnsLookupImpl || !fetchImpl) {
+    const addresses = await resolvePublicHostAddresses(rawUrl, dnsLookupImpl);
+    if (!addresses || addresses.length === 0) {
+      const err = new Error('Blocked private or unresolvable host');
+      err.code = 'SSRF_BLOCKED';
+      throw err;
+    }
+    pinnedAddress = addresses[0];
+  }
+
+  if (typeof fetchImpl === 'function') {
+    return fetchImpl(rawUrl, {
+      method,
+      headers,
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      ...(pinnedAddress ? { pinnedAddress } : {}),
+    });
+  }
+
+  const parsed = new URL(rawUrl);
+  return performPinnedHttpsRequest(parsed, pinnedAddress, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    httpsRequestImpl,
+  });
 }

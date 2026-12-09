@@ -4,19 +4,19 @@ import re
 
 _PATTERNS = [
     re.compile(
-        r'(?:want to|would like to)\s+(buy|sell):?\s*(?:[x×]\s*\d+\s+)?'
+        r'(?:want to|would like to)\s+(buy|sell):?\s*([x×]\s*\d+\s+)?'
         r'(?:\[([^\[\]\r\n]+?)\]|["“]([^"“”\r\n]+?)["”])'
         r'([^\[\]"“”\r\n]{0,40}?)\bfor\s+(\d+)\s*(?:platinum|plat|p)\b',
         re.I,
     ),
     re.compile(
-        r'(购买|出售|收购)[:：]?\s*'
+        r'(购买|出售|收购)[:：]?\s*([x×]\s*\d+\s+)?'
         r'(?:[\[【]([^\[\]【】\r\n]+?)[\]】]|["“]([^"“”\r\n]+?)["”])'
         r'([^\[\]【】"“”\r\n]{0,40}?)(\d+)\s*白金',
         re.I,
     ),
 ]
-_QTY_RE = re.compile(r'(?:\bquantity\s*[:=]?\s*(\d+)|[x×]\s*(\d+)\b)', re.I)
+_QTY_RE = re.compile(r'(?:\bquantity\s*[:=]?\s*(\d+)\b|(?:^|[^a-zA-Z0-9_])[x×]\s*(\d+)\b)', re.I)
 _PARTNER_SPLIT_RE = re.compile(r'["“”\]】]')
 _HANDLE_ALLOWED = re.compile(r'^[A-Za-z0-9_.-]{2,32}$')
 
@@ -47,26 +47,34 @@ def _extract_partner(prefix):
     return None
 
 
+def _extract_quantity(prefix, gap):
+    for segment in (prefix, gap):
+        if not segment:
+            continue
+        qty_match = _QTY_RE.search(segment)
+        if qty_match:
+            raw_qty = int(qty_match.group(1) or qty_match.group(2))
+            if 1 <= raw_qty <= 999:
+                return raw_qty
+    return 1
+
+
 def candidates(text):
     result = []
     for pattern in _PATTERNS:
         for match in pattern.finditer(text):
             intent = match.group(1).lower()
-            name = match.group(2) if match.group(2) is not None else match.group(3)
+            qty_prefix = match.group(2) or ''
+            name = match.group(3) if match.group(3) is not None else match.group(4)
             if not name:
                 continue
-            gap = match.group(4) or ''
+            gap = match.group(5) or ''
             if _gap_crosses_whisper(gap):
                 continue
-            amount = int(match.group(5))
+            amount = int(match.group(6))
             if not 0 < amount <= 1000000000:
                 continue
-            qty_match = _QTY_RE.search(match.group(0))
-            quantity = 1
-            if qty_match:
-                raw_qty = int(qty_match.group(1) or qty_match.group(2))
-                if 1 <= raw_qty <= 999:
-                    quantity = raw_qty
+            quantity = _extract_quantity(qty_prefix, gap)
             fingerprint = hashlib.sha256(match.group(0).casefold().encode()).hexdigest()
             row = dict(
                 id=fingerprint,

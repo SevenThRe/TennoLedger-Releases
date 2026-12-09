@@ -88,6 +88,17 @@ def find_cached_archive(root, info):
             return candidate
     return None
 
+def validate_resource_index_entry(raw_bytes):
+    data = json.loads(raw_bytes.decode('utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('Stale or invalid resource-index.json in archive')
+    ids = data.get('ids')
+    foundry_items = data.get('foundryItems')
+    if not isinstance(ids, list) or len(ids) < 400 or not isinstance(foundry_items, dict) or not foundry_items:
+        raise ValueError('Stale resource-index.json in archive: missing foundryItems or incomplete ids')
+    return data
+
+
 def prepare(archive, expected):
     if digest(archive) != expected: raise ValueError('Build resources SHA256 mismatch')
     with zipfile.ZipFile(archive) as source:
@@ -105,6 +116,8 @@ def prepare(archive, expected):
             if not name.startswith(PREFIXES) and name not in EXTRA: raise ValueError('Unexpected resource destination: '+name)
             if stat.S_ISLNK(row.external_attr >> 16): raise ValueError('Resource symlinks are not allowed')
             seen.add(norm_key)
+        if 'desktop/public/resource-index.json' in seen:
+            validate_resource_index_entry(source.read('desktop/public/resource-index.json'))
         # Single-pass extraction: zipfile.ZipExtFile verifies each member's CRC32 during read,
         # avoiding a redundant full-archive testzip() pre-decompression pass.
         root_resolved=ROOT.resolve()

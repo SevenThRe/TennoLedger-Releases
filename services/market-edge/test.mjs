@@ -268,3 +268,36 @@ test('aggregateOhlcvCandles strips wash-trade spikes from high/close and evaluat
   assert.equal(wfmSlugs.synergyScore, shortSlugs.synergyScore);
   assert.equal(wfmSlugs.breakdown.negativeAssessment, 'harmless_boost');
 });
+
+test('flat-market IQR=0 rejects wash-trade spikes and >1M ticks never emit undefined OHLC candles', () => {
+  const stats = computeAntiManipulationStats([10, 10, 10, 10, 10, 99999]);
+  assert.equal(stats.outliersRemoved, 1);
+  assert.equal(stats.max, 10);
+  assert.equal(stats.mean, 10);
+  assert.equal(stats.median, 10);
+
+  const now = Date.parse('2026-06-10T12:00:00Z');
+  const flatCandles = aggregateOhlcvCandles(
+    [
+      { ts: '2026-06-10T01:00:00Z', platinum: 10 },
+      { ts: '2026-06-10T02:00:00Z', platinum: 10 },
+      { ts: '2026-06-10T03:00:00Z', platinum: 10 },
+      { ts: '2026-06-10T04:00:00Z', platinum: 10 },
+      { ts: '2026-06-10T05:00:00Z', platinum: 10 },
+      { ts: '2026-06-10T06:00:00Z', platinum: 99999 },
+    ],
+    '30d',
+    now,
+  );
+  assert.equal(flatCandles.length, 1);
+  assert.equal(flatCandles[0].high, 10);
+  assert.equal(flatCandles[0].close, 10);
+  assert.equal(flatCandles[0].outliersRemoved, 1);
+
+  const hugeCandles = aggregateOhlcvCandles(
+    [{ ts: '2026-06-10T01:00:00Z', platinum: 2_000_000, quantity: 3 }],
+    '30d',
+    now,
+  );
+  assert.deepEqual(hugeCandles, []);
+});

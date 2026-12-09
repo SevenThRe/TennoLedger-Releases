@@ -352,7 +352,12 @@ fn read_capped_text(mut resp: reqwest::blocking::Response) -> Result<String, Str
     resp.by_ref()
         .take(MAX_WIKI_RESPONSE_BYTES as u64)
         .read_to_end(&mut buf)
-        .map_err(|e| crate::i18n_error::with_detail("WIKI_FETCH_FAILED", e))?;
+        .map_err(|e| {
+            crate::i18n_error::with_detail(
+                "WIKI_FETCH_FAILED",
+                crate::assistant_proxy::redact::redact_secrets_in_text(&e.to_string()),
+            )
+        })?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -390,7 +395,12 @@ pub async fn fetch_wiki_article_summary(
         let page_resp = client
             .get(validated_url.clone())
             .send()
-            .map_err(|e| crate::i18n_error::with_detail("WIKI_FETCH_FAILED", e))?;
+            .map_err(|e| {
+                crate::i18n_error::with_detail(
+                    "WIKI_FETCH_FAILED",
+                    crate::assistant_proxy::redact::redact_reqwest_error(&e),
+                )
+            })?;
         if !page_resp.status().is_success() {
             return Err(crate::i18n_error::code("WIKI_ARTICLE_NOT_FOUND"));
         }

@@ -238,6 +238,7 @@ class UpdateHost {
  }
  static int RunNormalUpdate(string stage,string root,Plan plan,string targetExe) {
   UpdatePhase phase=UpdatePhase.Verified;
+  bool readyConfirmed=false;
   Process launched=null;
   var readyPath=Path.Combine(stage,"ready");
   try {
@@ -268,10 +269,10 @@ class UpdateHost {
    launched=Launch(root,plan.token,plan.portable);TryWritePid(stage,launched.Id);
    var until=DateTime.UtcNow.AddSeconds(60);
    while(DateTime.UtcNow<until&&!File.Exists(readyPath)&&!launched.HasExited)Thread.Sleep(200);
-   if(File.Exists(readyPath))phase=UpdatePhase.ReadyConfirmed;
+   if(File.Exists(readyPath)){readyConfirmed=true;phase=UpdatePhase.ReadyConfirmed;}
    bool confirmed=false;
    using(var ack=AcquireAckLock(stage)) {
-    if(File.Exists(readyPath)){phase=UpdatePhase.ReadyConfirmed;State(stage,"committed");phase=UpdatePhase.Committed;confirmed=true;}
+    if(File.Exists(readyPath)){readyConfirmed=true;phase=UpdatePhase.ReadyConfirmed;State(stage,"committed");phase=UpdatePhase.Committed;confirmed=true;}
     else {State(stage,"rolling-back");phase=UpdatePhase.RollingBack;}
    }
    if(!confirmed)throw new IOException("Updated application did not confirm startup");
@@ -279,9 +280,11 @@ class UpdateHost {
    return 0;
   } catch(Exception error) {
    try {
-    bool postReady=phase>=UpdatePhase.ReadyConfirmed;
-    if(!postReady) {
-     try {postReady=File.Exists(readyPath)&&ReadState(stage)!="rolling-back";}catch{}
+    bool postReady=readyConfirmed||phase==UpdatePhase.ReadyConfirmed||phase==UpdatePhase.Committed;
+    if(!postReady&&phase==UpdatePhase.Starting&&File.Exists(readyPath)) {
+     string curState;
+     try {curState=ReadState(stage);}catch{curState="starting";}
+     postReady=curState!="rolling-back"&&curState!="rolled-back";
     }
     if(postReady) {
      TryWriteError(stage,error.Message);
@@ -294,8 +297,16 @@ class UpdateHost {
       return 1;
      }
     }
+    if(phase==UpdatePhase.Starting&&File.Exists(readyPath)) {
+     string curState;
+     try {curState=ReadState(stage);}catch{curState="starting";}
+     if(curState!="rolling-back"&&curState!="rolled-back") {
+      TryWriteError(stage,error.Message);
+      return 1;
+     }
+    }
     TryWriteError(stage,error.Message);
-    bool mutating=phase>=UpdatePhase.Applying;
+    bool mutating=phase==UpdatePhase.Applying||phase==UpdatePhase.Starting||phase==UpdatePhase.RollingBack;
     bool restored=!mutating||Rollback(plan,root,stage);
     if(!mutating){State(stage,"rolled-back");phase=UpdatePhase.RolledBack;}
     if(restored){

@@ -85,15 +85,33 @@ impl Limiter {
             if let Some(until) = state.backoff_until {
                 if until > now {
                     if until > slot {
-                        slot = until;
-                    }
-                    let wait = slot.saturating_duration_since(now);
-                    if wait > self.interactive_fail_fast {
-                        let secs = until.saturating_duration_since(now).as_secs().max(1);
-                        return Err(crate::i18n_error::with_params(
-                            "WM_RATE_LIMIT_COOLDOWN",
-                            serde_json::json!({"seconds": secs}),
-                        ));
+                        let candidate = state.next_slot.max(until);
+                        let wait = candidate.saturating_duration_since(now);
+                        if wait > self.interactive_fail_fast {
+                            let secs = until.saturating_duration_since(now).as_secs().max(1);
+                            return Err(crate::i18n_error::with_params(
+                                "WM_RATE_LIMIT_COOLDOWN",
+                                serde_json::json!({"seconds": secs}),
+                            ));
+                        }
+                        slot = candidate;
+                        state.next_slot = candidate + self.slot_spacing;
+                        state.interactive_grace_until = Some(
+                            state
+                                .interactive_grace_until
+                                .map_or(slot + self.interactive_grace, |g| {
+                                    g.max(slot + self.interactive_grace)
+                                }),
+                        );
+                    } else {
+                        let wait = slot.saturating_duration_since(now);
+                        if wait > self.interactive_fail_fast {
+                            let secs = until.saturating_duration_since(now).as_secs().max(1);
+                            return Err(crate::i18n_error::with_params(
+                                "WM_RATE_LIMIT_COOLDOWN",
+                                serde_json::json!({"seconds": secs}),
+                            ));
+                        }
                     }
                 } else {
                     state.backoff_until = None;
@@ -286,5 +304,46 @@ mod tests {
         let cancel_start = Instant::now();
         assert!(!waiter.join().unwrap());
         assert!(cancel_start.elapsed() < Duration::from_millis(150));
+    }
+
+    #[test]
+    fn short_backoff_restaggers_queued_interactive_waiters() {
+        let limiter = Arc::new(Limiter::with_config(
+            Duration::from_millis(80),
+            Duration::from_millis(20),
+            Duration::from_secs(10),
+            Duration::from_millis(10),
+        ));
+        limiter.wait_interactive().unwrap();
+
+        let completion_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let l = Arc::clone(&limiter);
+            let times = Arc::clone(&completion_times);
+            handles.push(std::thread::spawn(move || {
+                l.wait_interactive().unwrap();
+                times.lock().unwrap().push(Instant::now());
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        {
+            let mut state = limiter.state.lock().unwrap();
+            let until = Instant::now() + Duration::from_millis(220);
+            state.backoff_until = Some(until);
+            state.next_slot = state.next_slot.max(until);
+            limiter.notify.notify_all();
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let mut times = completion_times.lock().unwrap().clone();
+        times.sort();
+        assert_eq!(times.len(), 4);
+        let spread = times[3].saturating_duration_since(times[0]);
+        assert!(
+            spread >= Duration::from_millis(180),
+            "queued waiters collapsed into a burst: spread={spread:?}"
+        );
     }
 }

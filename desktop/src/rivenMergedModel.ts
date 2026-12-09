@@ -1,4 +1,4 @@
-import type {Wanted} from './rivenModel.ts';
+import {formatAttribute,type Wanted} from './rivenModel.ts';
 import type {RivenSource} from './rivenSourcesModel.ts';
 // Explicit semantic contract checked against local rivensV2.rivenStats and SIMILAR_TAGS.
 // Do not infer these tags from display names or WFM prefix/suffix pairs.
@@ -61,6 +61,28 @@ export function alecaRivenTag(slug:string,melee:boolean){
  if(slug==='base_damage_/_melee_damage')return melee?'WeaponMeleeDamageMod':'WeaponDamageAmountMod';
  const faction=Object.hasOwn(RIVEN_FACTION_SUFFIX,slug)?RIVEN_FACTION_SUFFIX[slug]:undefined;
  return faction?(melee?'WeaponMeleeFactionDamage':'WeaponFactionDamage')+faction:Object.hasOwn(alecaRivenTags,slug)?alecaRivenTags[slug]||null:null;
+}
+const ALECA_TAG_TO_SLUG:Record<string,string>=(()=>{
+ const map:Record<string,string>={
+  WeaponDamageAmountMod:'base_damage_/_melee_damage',
+  WeaponMeleeDamageMod:'base_damage_/_melee_damage',
+ };
+ for(const [slug,suffix] of Object.entries(RIVEN_FACTION_SUFFIX)){
+  map['WeaponFactionDamage'+suffix]=slug;
+  map['WeaponMeleeFactionDamage'+suffix]=slug;
+ }
+ for(const [slug,tag] of Object.entries(alecaRivenTags)){
+  if(tag&&!map[tag])map[tag]=slug;
+ }
+ return map;
+})();
+export function slugForAlecaRivenTag(tag:string):string|null{
+ return Object.hasOwn(ALECA_TAG_TO_SLUG,tag)?ALECA_TAG_TO_SLUG[tag]:null;
+}
+export function formatMergedRivenAttribute(attr:{tag:string;value:number|null;positive:boolean}):string{
+ if(attr.value===null)return `${attr.positive?'+':'−'}—`;
+ const slug=slugForAlecaRivenTag(attr.tag)??attr.tag;
+ return formatAttribute({slug,name:'',value:attr.value,positive:attr.positive});
 }
 export function mergedRivenRequest(wanted:Wanted,melee:boolean,platform:string){
  if(platform!=='pc')throw Error('原版合并接口没有平台参数，仅按PC来源展示；当前平台可使用直连来源');

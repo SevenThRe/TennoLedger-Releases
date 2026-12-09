@@ -20,7 +20,7 @@ import {
 import {relicOwned} from '../src/relicAliases.ts';
 import {refinementLabel,relicEraLabel} from '../src/relicLabels.ts';
 import {searchText} from '../src/searchText.ts';
-import {saleValuation} from '../src/saleValuation.ts';
+import {inventoryEstimate,saleValuation} from '../src/saleValuation.ts';
 import {isRelicFavorite} from '../src/relicFavorites.ts';
 import {isInventoryAvailable} from '../src/resourceDemand.ts';
 
@@ -233,7 +233,7 @@ test('InventoryToolbar unlocks equipped filter and shows warframe.market login h
 
 test('InventoryRelics resolves relic listed status via listedBySlug for orderPlaced filtering',()=>{
  const mod=loadTsx('../src/InventoryRelics.tsx',{
-  './saleValuation':{saleValuation},
+  './saleValuation':{inventoryEstimate,saleValuation},
   './useAppPreferences':{useAppPreferences:()=>[{fullInventoryExperienceEnabled:true}]},
   './inventoryFiltersModel':{matchesInventoryFilters},
   './saleFilter':{relicListedCount},

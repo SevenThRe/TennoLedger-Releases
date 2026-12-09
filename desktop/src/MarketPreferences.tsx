@@ -26,6 +26,7 @@ import {
  type RepriceReference,
  type RepriceSideScope,
 } from './marketPricingStrategyModel';
+import './marketBulk.css';
 
 export function useMarketPreferences(){
  const read=()=>{try{return parseMarketPreferences(localStorage.getItem(marketPreferenceKey));}catch{return parseMarketPreferences(null);}};

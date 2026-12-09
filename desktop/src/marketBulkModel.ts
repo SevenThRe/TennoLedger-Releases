@@ -55,12 +55,72 @@ export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ow
  if(effective.length===2)return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:Math.round((effective[0].price+effective[1].price)/2);
  return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price;
 }
-export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;priceReasons?:ReadonlyMap<string,string>;priceDetails?:ReadonlyMap<string,string>;protectedPrices?:ReadonlyMap<string,number|null>;owned?:ReadonlyMap<string,number|null>;ownedDetails?:ReadonlyMap<string,string>;scope?:BulkScope}):BulkPlan{
+export type BulkStockPart={key:string;perUnit:number;available:number|null};
+export function parseInlinePriceDraft(rawValue:string):number|null{
+ if(!rawValue.trim())return null;
+ const parsed=Number(rawValue);
+ if(!Number.isFinite(parsed)||parsed<=0)return null;
+ return Math.max(1,Math.min(800000,Math.round(parsed)));
+}
+export function resolveEffectiveBulkPriceItems(
+ planItems:readonly BulkItem[],
+ allOrders:readonly BulkOrder[],
+ priceOverrides:Readonly<Record<string,number>>,
+ checkedIds:ReadonlySet<string>,
+ en=false,
+):BulkItem[]{
+ const L=(zh:string,english:string)=>en?english:zh;
+ const usedVariantPrices=new Set<string>();
+ const plannedIds=new Set(planItems.map(i=>i.order.id));
+ for(const o of allOrders){
+  if(!plannedIds.has(o.id)){
+   usedVariantPrices.add(bulkVariant(o)+':'+o.platinum);
+  }
+ }
+ for(const item of planItems){
+  const override=priceOverrides[item.order.id];
+  const basePrice=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
+  const isSelectable=basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
+  if(!isSelectable||!checkedIds.has(item.order.id)){
+   usedVariantPrices.add(bulkVariant(item.order)+':'+item.order.platinum);
+  }
+ }
+ return planItems.map(item=>{
+  const override=priceOverrides[item.order.id];
+  const basePrice=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
+  const isSelectable=basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
+  if(!isSelectable){
+   if(override!==undefined&&override===item.order.platinum){
+    return {...item,action:null,body:{},reason:L('价格未变','Price unchanged')};
+   }
+   return item;
+  }
+  if(!checkedIds.has(item.order.id)){
+   return {...item,action:null,body:{},reason:L('已手动取消勾选','Unchecked manually')};
+  }
+  const variant=bulkVariant(item.order);
+  if(allOrders.some(o=>o.id!==item.order.id&&bulkVariant(o)===variant&&o.platinum===basePrice)){
+   return {...item,action:null,body:{},reason:L('相同规格已有同价订单','Another order for the same variant already uses this price')};
+  }
+  const variantKey=variant+':'+basePrice;
+  if(usedVariantPrices.has(variantKey)){
+   return {...item,action:null,body:{},reason:L('本任务已有相同规格同价变更','Duplicate price for same variant in this batch')};
+  }
+  usedVariantPrices.add(variantKey);
+  return {...item,action:'update' as const,body:{platinum:basePrice},reason:''};
+ });
+}
+export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;priceReasons?:ReadonlyMap<string,string>;priceDetails?:ReadonlyMap<string,string>;protectedPrices?:ReadonlyMap<string,number|null>;owned?:ReadonlyMap<string,number|null>;ownedDetails?:ReadonlyMap<string,string>;stockParts?:ReadonlyMap<string,readonly BulkStockPart[]>;scope?:BulkScope}):BulkPlan{
  if(!context.accountId||!['pc','ps4','xbox','switch','mobile'].includes(context.platform))throw Error('请重新登录并读取当前市场账号');
  const ids=new Set<string>();
  const chosen=selected.filter(o=>{if(!o.id||ids.has(o.id))return false;ids.add(o.id);return true;});
  const reserved=new Map<string,number>();
- if(action==='fix')for(const o of all)if(!ids.has(o.id)&&o.type==='sell')reserved.set(bulkStockKey(o),(reserved.get(bulkStockKey(o))??0)+o.quantity);
+ const partReserved=new Map<string,number>();
+ if(action==='fix')for(const o of all)if(!ids.has(o.id)&&o.type==='sell'){
+  reserved.set(bulkStockKey(o),(reserved.get(bulkStockKey(o))??0)+o.quantity);
+  const parts=options.stockParts?.get(o.id);
+  if(parts)for(const p of parts)partReserved.set(p.key,(partReserved.get(p.key)??0)+o.quantity*Math.max(1,p.perUnit));
+ }
  const plannedPrices=new Set<string>();
  const items=chosen.map(original=>{
   const order=structuredClone(original),item:BulkItem={order,label:options.label(order),action:null,body:{},reason:'',source:action==='prices'?'WFM · 游戏中 · 相同规格（深度参考价）':action==='fix'?'本次完整库存':'当前订单'};
@@ -72,9 +132,22 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
    if(options.ownedDetails?.has(order.id))item.detail=options.ownedDetails.get(order.id);
    const owned=options.owned?.get(order.id),key=bulkStockKey(order),used=reserved.get(key)??0;
    if(owned==null||!Number.isSafeInteger(owned)||owned<0){item.reason='库存或物品规格待核实';return item;}
+   const parts=options.stockParts?.get(order.id);
+   let quantity=Math.min(order.quantity,Math.max(0,owned-used));
+   if(parts?.length){
+    for(const part of parts){
+     if(part.available==null||!Number.isSafeInteger(part.available)||part.available<0||!Number.isSafeInteger(part.perUnit)||part.perUnit<1){item.reason='库存或物品规格待核实';return item;}
+     const partUsed=partReserved.get(part.key)??0;
+     const maxByPart=Math.floor(Math.max(0,part.available-partUsed)/part.perUnit);
+     quantity=Math.min(quantity,maxByPart);
+    }
+   }
    item.inventoryOwned=owned;
-   let quantity=Math.min(order.quantity,Math.max(0,owned-used));if(quantity<Math.max(1,order.perTrade??1))quantity=0;
+   if(quantity<Math.max(1,order.perTrade??1))quantity=0;
    reserved.set(key,used+quantity);
+   if(parts?.length&&quantity>0){
+    for(const part of parts)partReserved.set(part.key,(partReserved.get(part.key)??0)+quantity*part.perUnit);
+   }
    if(quantity===order.quantity)item.reason='无需变更';else if(quantity===0)item.action='delete';else {item.action='update';item.body={quantity};}
    return item;
   }

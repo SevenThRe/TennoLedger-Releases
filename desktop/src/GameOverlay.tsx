@@ -13,16 +13,19 @@ import {useOrdisCompanionHidden} from './useOrdisIdlePrefs';
 import {buildIntactChanceMap,collectParentBlueprintIds,isRelicRewardInFoundry,mergeRelicRewardPrices,rankRelicRewardChoices,type LiveRewardQuoteLike,type RelicRewardCandidate} from './relicRewardAdvisorModel';
 import {parseRivenCapture,captureComparisonRows,capturePrimaryCard,captureCardSignature,captureSimilarRequest,type CaptureWeaponCatalogEntry} from './rivenCaptureModel';
 import {parseMergedRivens,type MergedRiven} from './rivenMergedModel';
-import {useEffect,useMemo,useRef,useState} from 'react';import {invoke} from '@tauri-apps/api/core';import {listen} from '@tauri-apps/api/event';import {getCurrentWindow} from '@tauri-apps/api/window';import {useTranslation} from 'react-i18next';import {native} from './api';import {overlayKind,overlayDefaults,formatRewardCopyText,nextRewardAutoCopy,buildOverlayRewardVaultedMap,isOverlayRewardVaulted,isOverlayItemFavorited,isOverlayComponentSufficient,resolveOverlaySetPrice,type OverlayKind,type OverlayPreferences,type RewardAutoCopyState} from './overlayModel';import {builtComponentIdsByReward,rewardOwnedCount} from './ownedRelicRewards';import type {Sources} from './masteryModel';import {useEscapeHandler} from './escapeStack';import {ThemeRuntime} from './useTheme';import {useCollectionSnapshot} from './useCollectionSnapshot';import type {Relic} from './relicModel';import {rewardQuote,cachedRewardQuote} from './priceService';import Artwork from './Artwork';import {craftingNames} from './itemNames';import type {DetailItem} from './ItemDetails';import './gameOverlay.css';
+import {useMarketSession} from './MarketAccount';
+import {localizeBackendError} from './backendErrorModel';
+import {mergeRelicAliases} from './relicAliases';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';import {invoke} from '@tauri-apps/api/core';import {listen} from '@tauri-apps/api/event';import {getCurrentWindow} from '@tauri-apps/api/window';import {useTranslation} from 'react-i18next';import {native} from './api';import {overlayKind,overlayDefaults,formatRewardCopyText,nextRewardAutoCopy,buildOverlayRewardVaultedMap,isOverlayRewardVaulted,isOverlayItemFavorited,isOverlayComponentSufficient,resolveOverlaySetPrice,type OverlayKind,type OverlayPreferences,type RewardAutoCopyState} from './overlayModel';import {builtComponentIdsByReward,rewardOwnedCount} from './ownedRelicRewards';import type {Sources} from './masteryModel';import {useEscapeHandler} from './escapeStack';import {ThemeRuntime} from './useTheme';import {useCollectionSnapshot} from './useCollectionSnapshot';import type {Relic} from './relicModel';import {rewardQuote,cachedRewardQuote} from './priceService';import Artwork from './Artwork';import {craftingNames} from './itemNames';import type {DetailItem} from './ItemDetails';import './gameOverlay.css';
 type OverlayCatalogItem=DetailItem&{vaulted?:boolean|null;maxRank?:number|null};
 type Data={expiresInMs?:number|null;kind:OverlayKind;payload:any;preview:boolean;preferences:OverlayPreferences};
 export default function GameOverlay(){useEffect(startMarketPrices,[]);const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a,kind=overlayKind(new URLSearchParams(location.search).get('overlay'));
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(''),[noticeExpired,setNoticeExpired]=useState(false);
  useEffect(()=>{if(kind!=='game-notification'||!data)return;setNoticeExpired(false);const timer=setTimeout(()=>setNoticeExpired(true),data.expiresInMs??6500);return()=>clearTimeout(timer);},[kind,data]);useEffect(()=>{document.documentElement.dataset.overlay='true';document.documentElement.dataset.overlayKind=kind??'';return()=>{delete document.documentElement.dataset.overlay;delete document.documentElement.dataset.overlayKind;};},[]);
- useEffect(()=>{if(!native){if(kind)void fetch('/qa/overlay-preview.json').then(r=>r.json()).then(samples=>setData({kind,preferences:overlayDefaults,preview:true,payload:samples[kind]})).catch(e=>setError(String(e)));return;}let live=true;const reload=()=>void invoke<Data>('overlay_content').then(v=>{if(live)setData(v);}).catch(e=>{if(live)setError(String(e));});reload();const off=listen('overlay-content-updated',reload);return()=>{live=false;void off.then(f=>f()).catch(()=>{});};},[kind]);
+ useEffect(()=>{if(!native){if(kind)void fetch('/qa/overlay-preview.json').then(r=>r.json()).then(samples=>setData({kind,preferences:overlayDefaults,preview:true,payload:samples[kind]})).catch(e=>setError(localizeBackendError(e,en?'en':'zh')));return;}let live=true;const reload=()=>void invoke<Data>('overlay_content').then(v=>{if(live)setData(v);}).catch(e=>{if(live)setError(localizeBackendError(e,en?'en':'zh'));});reload();const off=listen('overlay-content-updated',reload);return()=>{live=false;void off.then(f=>f()).catch(()=>{});};},[kind,en]);
  useEffect(()=>{if(!native)return;let last=0;const touch=()=>{if(Date.now()-last<5000)return;last=Date.now();void invoke('overlay_touch').catch(()=>{});};window.addEventListener('pointerdown',touch);window.addEventListener('keydown',touch);return()=>{window.removeEventListener('pointerdown',touch);window.removeEventListener('keydown',touch);};},[]);
  const lastCloseRef=useRef(0);
- const close=()=>{if(!native)return;const now=Date.now();if(now-lastCloseRef.current<250)return;lastCloseRef.current=now;void invoke('overlay_close').catch(e=>{setError(String(e));void getCurrentWindow().hide().catch(()=>{});});};useEscapeHandler(true,close);
+ const close=()=>{if(!native)return;const now=Date.now();if(now-lastCloseRef.current<250)return;lastCloseRef.current=now;void invoke('overlay_close').catch(e=>{setError(localizeBackendError(e,en?'en':'zh'));void getCurrentWindow().hide().catch(()=>{});});};useEscapeHandler(true,close);
  if(!kind)return <p>{L('覆盖层类型无效','Invalid overlay')}</p>;const titles:Record<OverlayKind,[string,string]>={'relic-rewards':['遗物奖励','Relic rewards'],'relic-recommendations':['遗物推荐','Relic recommendations'],'trade-finished':['交易完成','Trade completed'],'trade-whisper':['WM 交易来客','WFM Trade Whisper'],'riven-chat':['聊天紫卡','Chat Riven'],'riven-reroll':['洗练对比','Reroll comparison'],'game-notification':['游戏通知','In-game notification']};
  if(kind==='game-notification'&&noticeExpired)return null;
  if(kind==='game-notification'){const rawTitle=String(data?.payload?.title||''),rawBody=String(data?.payload?.body||''),previewTitle=data?.preview&&en&&rawTitle==='稀有奖励提醒'?'Rare reward alert':rawTitle,previewBody=data?.preview&&en&&rawBody.includes('此窗口为布局预览')?'Sample: a new invasion reward is active. Layout preview only; no real notification was sent.':rawBody;return <section className="gameOverlay compactGameNotice"><ThemeRuntime overlay/><div className="noticeContentWindow"><div className="noticeContentHolder"><div className="noticeSource"><img src="/tenno-ledger.svg" alt=""/><span>{previewTitle||L('游戏通知','Game notification')}</span></div><p>{error||(previewBody?previewBody.split(' · ').map(part=>en?part:missionZh[part]??part).join(' · '):L('读取中…','Loading…'))}</p></div></div></section>;}
@@ -32,7 +35,9 @@ export default function GameOverlay(){useEffect(startMarketPrices,[]);const {i18
 }
 function useCatalog(){const [items,setItems]=useState<Map<string,OverlayCatalogItem>>(new Map());useEffect(()=>{let live=true;void fetch('/catalog.json').then(r=>r.json()).then(d=>{if(live)setItems(new Map(d.items.map((i:OverlayCatalogItem)=>[i.id,i])));}).catch(()=>{});return()=>{live=false;};},[]);return items;}
 export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>void}){
- const priceState=useMarketPrices();
+ const session=useMarketSession(),platform=session.platform??'pc';
+ const priceState=useMarketPrices(platform);
+ const readCachedQuote=useCallback((slug:string)=>cachedRewardQuote(slug,platform),[platform]);
  const [ordisAppearance]=useOrdisAppearance();
  const ordisCompanionHidden=useOrdisCompanionHidden();
  const L=(a:string,b:string)=>en?b:a,items=useCatalog(),snapshot=useCollectionSnapshot(),displayName=useMemo(()=>craftingNames(items,en),[items,en]),[liveQuotes,setLiveQuotes]=useState<Record<string,LiveRewardQuoteLike>>({}),[liveSetPrices,setLiveSetPrices]=useState<Record<string,number|null>>({}),[copied,setCopied]=useState('');
@@ -43,13 +48,13 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
  const overlayInventory=useMemo(()=>data.preview?{complete:false,counts:data.payload?.sampleCounts??{}}:snapshot,[data.preview,data.payload?.sampleCounts,snapshot]);
  const cards:Array<{itemId:string|null;text:string;quantity?:number}>=(data.payload?.cards??[]).slice(0,4);
  const cardKey=JSON.stringify(cards.map(c=>[c.itemId,c.text]));
- const reference=rewardPrices(cards.flatMap(c=>c.itemId?[c.itemId]:[]),slugs,priceState.snapshot,cachedRewardQuote);
+ const reference=rewardPrices(cards.flatMap(c=>c.itemId?[c.itemId]:[]),slugs,priceState.snapshot,readCachedQuote,undefined,en);
  const prices=data.preview?data.payload?.samplePrices??{}:mergeRelicRewardPrices(reference.prices,liveQuotes,reference.fetchedAt);
  const matchedSets=useMemo(()=>cards.map(c=>c.itemId?sets.find(set=>set.parts?.some(part=>part.itemId===c.itemId)):undefined),[cardKey,sets]);
  const setSlugMap=useMemo(()=>Object.fromEntries(matchedSets.flatMap(set=>set?.slug?[[set.slug,set.slug]]:[])),[matchedSets]);
  const matchedSetSlugs=useMemo(()=>Object.keys(setSlugMap),[setSlugMap]);
  const setKey=JSON.stringify(matchedSetSlugs);
- const setReference=rewardPrices(matchedSetSlugs,setSlugMap,priceState.snapshot,cachedRewardQuote);
+ const setReference=rewardPrices(matchedSetSlugs,setSlugMap,priceState.snapshot,readCachedQuote,undefined,en);
  // OCR captureId changes on every frame; it must not clear prices or cancel
  // in-flight results when the same cards are still on screen.
  useEffect(()=>{
@@ -58,9 +63,9 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
   if(!slugsLoaded)return()=>{live=false;};
   const ids=native&&!data.preview?[...new Set(cards.flatMap(c=>c.itemId?[c.itemId]:[]))].filter(id=>id!=='/Lotus/Types/Recipes/Components/FormaBlueprint'&&slugs[id]):[];
   if(!ids.length){setQuotesSettledFor(cardKey);return()=>{live=false;};}
-  void Promise.allSettled(ids.map(id=>rewardQuote(slugs[id]).then(q=>{if(live&&(q.price!=null||q.fetchedAt))setLiveQuotes(p=>({...p,[id]:{price:q.price,fetchedAt:q.fetchedAt}}));}))).finally(()=>{if(live)setQuotesSettledFor(cardKey);});
+  void Promise.allSettled(ids.map(id=>rewardQuote(slugs[id],platform).then(q=>{if(live&&(q.price!=null||q.fetchedAt))setLiveQuotes(p=>({...p,[id]:{price:q.price,fetchedAt:q.fetchedAt}}));}))).finally(()=>{if(live)setQuotesSettledFor(cardKey);});
   return()=>{live=false;};
- },[cardKey,slugs,slugsLoaded,data.preview]);
+ },[cardKey,slugs,slugsLoaded,data.preview,platform]);
  useEffect(()=>{
   let live=true;
   const timers:number[]=[];
@@ -71,7 +76,7 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
   const poll=(delays:readonly number[])=>{
    if(!live||!pending.size)return;
    const batch=[...pending];
-   void Promise.allSettled(batch.map(slug=>rewardQuote(slug).then(q=>{
+   void Promise.allSettled(batch.map(slug=>rewardQuote(slug,platform).then(q=>{
     if(!live)return;
     if(q.price!=null&&Number.isFinite(q.price)&&q.price>0){
      pending.delete(slug);
@@ -85,7 +90,7 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
   };
   poll([1200,1800]);
   return()=>{live=false;for(const id of timers)clearTimeout(id);};
- },[setKey,data.preview]);
+ },[setKey,data.preview,platform]);
  const copyText=formatRewardCopyText(cards.map(c=>({itemId:c.itemId,text:c.text,name:c.itemId?displayName(c.itemId)||c.text:c.text,quantity:c.quantity,price:c.itemId?prices[c.itemId]??null:null})));
  const copy=(text=copyText)=>void navigator.clipboard.writeText(text).then(()=>setCopied(L('已复制','Copied'))).catch(()=>setCopied(L('复制失败','Copy failed')));
  const sessionKey=typeof data.payload?.rewardSession==='string'&&data.payload.rewardSession?data.payload.rewardSession:cardKey;
@@ -163,20 +168,27 @@ function TradeWhisper({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void})
  const L=(a:string,b:string)=>en?b:a;
  const items=useCatalog();
  const snapshot=useCollectionSnapshot();
- const priceState=useMarketPrices();
+ const session=useMarketSession(),platform=session.platform??'pc';
+ const priceState=useMarketPrices(platform);
  const [ordisAppearance]=useOrdisAppearance();
  const {reduced}=useMotion();
  const [sets,setSets]=useState<InventorySet[]>([]);
+ const [relics,setRelics]=useState<Relic[]>([]);
  const [copiedItem,setCopiedItem]=useState(false);
  const [copiedInvite,setCopiedInvite]=useState(false);
+ const itemCopyTimerRef=useRef<number|null>(null);
+ const inviteCopyTimerRef=useRef<number|null>(null);
 
  useEffect(()=>{
   let live=true;
   void fetch('/inventory-sets.json').then(r=>r.json()).then(d=>{if(live&&Array.isArray(d?.sets))setSets(d.sets);}).catch(()=>{});
+  void fetch('/relic-catalog.json').then(r=>r.json()).then(d=>{if(live&&Array.isArray(d?.items))setRelics(mergeRelicAliases(d.items));}).catch(()=>{});
   return()=>{live=false;};
  },[]);
 
  const parsed=useMemo(()=>parseTradeWhisperDetected(data.payload),[data.payload]);
+ const whisperCounts=data.preview?(data.payload?.sampleCounts??null):(snapshot?.counts??null);
+ const whisperComplete=data.preview?false:Boolean(snapshot?.complete);
  const resolved=useMemo(()=>{
   if(!parsed)return null;
   return resolveTradeWhisperItem({
@@ -184,14 +196,22 @@ function TradeWhisper({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void})
    wmRows:priceState.snapshot?.rows??null,
    catalogById:items,
    sets,
-   counts:snapshot?.counts??null,
+   relics,
+   counts:whisperCounts,
+   inventoryComplete:whisperComplete,
    en,
   });
- },[parsed,priceState.snapshot?.rows,items,sets,snapshot?.counts,en]);
+ },[parsed,priceState.snapshot?.rows,items,sets,relics,whisperCounts,whisperComplete,en]);
 
  useEffect(()=>{
+  if(itemCopyTimerRef.current!==null){window.clearTimeout(itemCopyTimerRef.current);itemCopyTimerRef.current=null;}
+  if(inviteCopyTimerRef.current!==null){window.clearTimeout(inviteCopyTimerRef.current);inviteCopyTimerRef.current=null;}
   setCopiedItem(false);
   setCopiedInvite(false);
+  return()=>{
+   if(itemCopyTimerRef.current!==null){window.clearTimeout(itemCopyTimerRef.current);itemCopyTimerRef.current=null;}
+   if(inviteCopyTimerRef.current!==null){window.clearTimeout(inviteCopyTimerRef.current);inviteCopyTimerRef.current=null;}
+  };
  },[resolved?.id]);
 
  if(!resolved)return <p>{L('等待交易私聊数据…','Waiting for trade whisper…')}</p>;
@@ -200,16 +220,18 @@ function TradeWhisper({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void})
  const copyItem=()=>{
   void copyOverlayClipboard(resolved.copySearchName).then(ok=>{
    if(!ok)return;
+   if(itemCopyTimerRef.current!==null)window.clearTimeout(itemCopyTimerRef.current);
    setCopiedItem(true);
-   window.setTimeout(()=>setCopiedItem(false),2400);
+   itemCopyTimerRef.current=window.setTimeout(()=>{itemCopyTimerRef.current=null;setCopiedItem(false);},2400);
   });
  };
  const copyInvite=()=>{
   if(!resolved.inviteCommand)return;
   void copyOverlayClipboard(resolved.inviteCommand).then(ok=>{
    if(!ok)return;
+   if(inviteCopyTimerRef.current!==null)window.clearTimeout(inviteCopyTimerRef.current);
    setCopiedInvite(true);
-   window.setTimeout(()=>setCopiedInvite(false),2400);
+   inviteCopyTimerRef.current=window.setTimeout(()=>{inviteCopyTimerRef.current=null;setCopiedInvite(false);},2400);
   });
  };
 
@@ -233,6 +255,7 @@ function TradeWhisper({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void})
     <div className="whisperItemCopy">
      <strong className="whisperItemTitle" title={resolved.localizedName}>
       {resolved.localizedName}
+      {resolved.qualifierLabel&&<span className="whisperQty">{resolved.qualifierLabel}</span>}
       {resolved.quantity>1&&<span className="whisperQty">×{resolved.quantity}</span>}
      </strong>
      <div className="whisperItemSub">
@@ -390,7 +413,7 @@ function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
    {error&&<p className="tradeCompactHint" role="alert">{error}</p>}
 
    <footer className="tradeCompactFoot">
-    <button type="button" className="tradeCompactLinkBtn" disabled={!native||data.preview||!p.id} onClick={()=>void invoke('overlay_open_market',{eventId:p.id}).catch(e=>setError(String(e)))}>
+    <button type="button" className="tradeCompactLinkBtn" disabled={!native||data.preview||!p.id} onClick={()=>void invoke('overlay_open_market',{eventId:p.id}).catch(e=>setError(localizeBackendError(e,en?'en':'zh')))}>
      {L('核对市场订单','Review orders')}
     </button>
     <small>{p.complete?L('游戏日志已确认','Log verified'):L('明细待核对','Needs review')}</small>

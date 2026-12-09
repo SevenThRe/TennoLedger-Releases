@@ -67,9 +67,9 @@ export function MarketAutoRepriceRuntime(){
 
   const sessionKey=`${ctx.accountId}:${ctx.platform}`;
   if(startupRepriceAttempted.has(sessionKey))return;
-  startupRepriceAttempted.add(sessionKey);
 
   let cancelled=false;
+  let committedAttempt=false;
   const activeCtx={...ctx};
   const activeGeneration=session.sessionGeneration;
 
@@ -99,25 +99,38 @@ export function MarketAutoRepriceRuntime(){
 
   const timer=window.setTimeout(()=>{
    void (async()=>{
+    if(!isCurrent()||startupRepriceAttempted.has(sessionKey))return;
+    startupRepriceAttempted.add(sessionKey);
     try{
-     if(!isCurrent())return;
      const livePrefs=parseMarketPreferences(localStorage.getItem(marketPreferenceKey));
      const strategy=livePrefs.reprice;
-     if(!strategy.autoRepriceOnStartup)return;
+     if(!strategy.autoRepriceOnStartup){
+      startupRepriceAttempted.delete(sessionKey);
+      return;
+     }
 
      const [itemsRes,mineRes]=await Promise.all([
       invoke<{data:unknown}>('market_request',{action:'items',key:'',platform:activeCtx.platform,token:'',body:{}}),
       request('mine'),
      ]);
-     if(!isCurrent())return;
-     if(!Array.isArray(itemsRes.data))return;
+     if(!isCurrent()){
+      startupRepriceAttempted.delete(sessionKey);
+      return;
+     }
+     if(!Array.isArray(itemsRes.data)){
+      startupRepriceAttempted.delete(sessionKey);
+      return;
+     }
 
      const itemsById=new Map<string,Row>();
      for(const item of itemsRes.data as Row[]){
       if(typeof item?.id==='string')itemsById.set(item.id,item);
      }
      const allOrders=decodeOrders(mineRes.data);
-     if(!allOrders.length)return;
+     if(!allOrders.length){
+      committedAttempt=true;
+      return;
+     }
 
      const candidateOrders=allOrders.filter(order=>{
       if(strategy.sideScope==='sell'&&order.type!=='sell')return false;
@@ -125,14 +138,20 @@ export function MarketAutoRepriceRuntime(){
       if(strategy.skipHiddenOrders&&order.visible===false)return false;
       return true;
      });
-     if(!candidateOrders.length)return;
+     if(!candidateOrders.length){
+      committedAttempt=true;
+      return;
+     }
 
      const slugs=[...new Set(
       candidateOrders
        .map(order=>itemsById.get(order.itemId)?.slug)
        .filter((s):s is string=>typeof s==='string'&&!!s),
      )];
-     if(!slugs.length)return;
+     if(!slugs.length){
+      committedAttempt=true;
+      return;
+     }
 
      const books=new Map<string,BulkQuote[]>();
      const bookTimes=new Map<string,string>();
@@ -158,7 +177,10 @@ export function MarketAutoRepriceRuntime(){
       }
      };
      await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,slugs.length)},worker));
-     if(!isCurrent())return;
+     if(!isCurrent()){
+      startupRepriceAttempted.delete(sessionKey);
+      return;
+     }
 
      const ownIds=new Set(allOrders.map(o=>o.id));
      const prices=new Map<string,number|null>();
@@ -208,6 +230,7 @@ export function MarketAutoRepriceRuntime(){
 
      const actionable=plan.items.filter(item=>item.action==='update');
      if(!actionable.length){
+      committedAttempt=true;
       if(protectedCount>0){
        showInfoToast(
         curEn
@@ -221,6 +244,7 @@ export function MarketAutoRepriceRuntime(){
       return;
      }
 
+     committedAttempt=true;
      const runner=new MarketBulkRunner();
      runnerRef.current=runner;
      const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
@@ -254,13 +278,16 @@ export function MarketAutoRepriceRuntime(){
      }finally{
       if(runnerRef.current===runner)runnerRef.current=null;
      }
-    }catch{}
+    }catch{
+     if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
+    }
    })();
   },STARTUP_SETTLE_DELAY_MS);
 
   return()=>{
    window.clearTimeout(timer);
    cancel();
+   if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
    window.removeEventListener('market-session-changed',cancel);
    window.removeEventListener('myframe-account-changed',cancel);
   };

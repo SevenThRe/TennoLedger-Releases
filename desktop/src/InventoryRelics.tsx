@@ -1,4 +1,4 @@
-import {saleValuation} from './saleValuation';
+import {inventoryEstimate} from './saleValuation';
 import {useAppPreferences} from './useAppPreferences';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {Relic,Inventory} from './relicModel';
@@ -33,7 +33,7 @@ export default function InventoryRelics({relics,snapshot,en,search,filters,prefe
  const L=(zh:string,english:string)=>en?english:zh;
  const [appPreferences]=useAppPreferences(),[showAll,setShowAll]=useState(false);
  const rows=useMemo(()=>relics.map(relic=>({relic,amount:relicOwned(snapshot,relic),price:prices[relic.id]??null,favorite:isRelicFavorite(favorites,relic,relics)})).filter(row=>row.amount!==null&&row.amount>0&&searchText(search,row.relic.name,row.relic.base,relicEraLabel(row.relic.era,en),refinementLabel(row.relic.refinement,en))&&matchesInventoryFilters(filters,{itemOwned:null,copies:row.amount,vaulted:row.relic.vaulted,listed:relicListedCount(row.relic.marketSlug,listedBySlug),prime:null,favorite:row.favorite,price:row.price,completeSet:null})).sort((a,b)=>{if(preferences.order==='name')return (preferences.descending?1:-1)*a.relic.name.localeCompare(b.relic.name);const av=preferences.order==='platPrice'?a.price:a.amount,bv=preferences.order==='platPrice'?b.price:b.amount;return av===null?bv===null?0:1:bv===null?-1:(preferences.descending?bv-av:av-bv)||a.relic.name.localeCompare(b.relic.name);}),[relics,snapshot,en,search,filters,preferences,prices,favorites,listedBySlug]);
- const totals=saleValuation(rows.map(row=>({quantity:row.amount,price:row.price})));
+ const totals=inventoryEstimate(rows.map(row=>({quantity:row.amount,price:row.price})));
  useEffect(()=>onTotals?.(totals.total),[totals.total,onTotals]);
  const visible=appPreferences.fullInventoryExperienceEnabled||showAll?rows:rows.slice(0,Math.min(100,limit));
  const quoteRelics=visible.map(row=>row.relic);

@@ -95,7 +95,7 @@ test('RelicRecommendationsOverlay, InventoryListing, and InventorySets have zero
 
  const setsMod=loadTsx('../src/InventorySets.tsx',{
   './useMarketPrices':{loadMarketPrices:async()=>({rows:[]}),useMarketPrices:()=>({snapshot:null,error:''})},
-  './saleValuation':{saleValuation:()=>({total:null,unknown:0})},
+  './saleValuation':{inventoryEstimate:()=>({total:null,pricedCount:0,unknown:0}),saleValuation:()=>({total:null,unknown:0})},
   './useAppPreferences':{useAppPreferences:()=>[{fullInventoryExperienceEnabled:true}]},
   '@tauri-apps/api/core':{invoke:async()=>null},
   './api':{native:false},
@@ -128,6 +128,8 @@ test('RelicRecommendationsOverlay, InventoryListing, and InventorySets have zero
 
  const recMod=loadTsx('../src/RelicRecommendationsOverlay.tsx',{
   './useMarketPrices':{useMarketPrices:()=>({snapshot:null,error:''})},
+  './MarketAccount':{useMarketSession:()=>({platform:'pc'})},
+  './backendErrorModel':{localizeBackendError:(e:unknown)=>String(e)},
   './relicPlannerFilters':{readPlannerOverlayFilters:()=>null,plannerOverlayKey:'k',plannerOverlayEvent:'e',relicFamilyCount:()=>0,matchesRelicTenCopies:()=>true},
   './ownedRelicRewards':{builtComponentIdsByReward:()=>new Map(),rewardOwnedCount:()=>null},
   './itemNames':{craftingNames:()=>()=>'',exactItemName:()=>null},

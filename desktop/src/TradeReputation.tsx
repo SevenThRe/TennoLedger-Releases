@@ -209,10 +209,21 @@ export default function TradeReputation({
  },[open,autoReviewEnabled,autoDelaySeconds,canWrite,disabled,eventId,scope,partner,context.accountId,context.platform]);
 
  useEffect(()=>{
-  if(!autoReviewEnabled||!canWrite||disabled){
+  if(lock.current)return;
+  if(!autoReviewEnabled||!canWrite){
    autoTimer.current?.cancel();
+   autoTimer.current=null;
+   return;
   }
- },[autoReviewEnabled,canWrite,disabled]);
+  if(disabled){
+   autoTimer.current?.cancel();
+   autoTimer.current=null;
+   if(!autoCancelledRef.current&&!finishedRef.current){
+    autoStartedForRef.current='';
+    setAutoView({phase:'idle',seconds:autoDelaySeconds});
+   }
+  }
+ },[autoReviewEnabled,canWrite,disabled,autoDelaySeconds]);
 
  return (
   <div className="tradeReputation">

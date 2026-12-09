@@ -14,7 +14,7 @@ export type ReserveEntry={
  safeToSell:number|null;
 };
 
-export type ReserveMap=ReadonlyMap<string,ReserveEntry>;
+export type ReserveMap=ReadonlyMap<string,ReserveEntry>&{readonly verified?:boolean};
 
 export function buildCraftingReserveMap(
  catalog:readonly FixCatalogItem[],
@@ -23,22 +23,27 @@ export function buildCraftingReserveMap(
  snapshot:DemandSnapshot|null,
  reserveMode:CraftingReserveMode,
 ):ReserveMap{
- if(!snapshot?.complete||!recipes||!sources?.marketSlugs)return new Map();
+ if(!snapshot?.complete||!recipes?.length||!catalog.length||!sources?.marketSlugs){
+  return Object.assign(new Map<string,ReserveEntry>(),{verified:false as const});
+ }
  const validCatalog=catalog.filter((i):i is {id:string;name:string;category?:string;maxRank?:number}=>typeof i.id==='string'&&!!i.id&&typeof i.name==='string');
  const items=new Map(validCatalog.map(i=>[i.id,i]));
  const rows=validCatalog
   .filter(i=>i.category==='component'&&!!sources.marketSlugs?.[i.id])
   .map(i=>({id:i.id,owned:snapshot.counts[i.id]??0}));
  const computed=saleSnapshot(rows,recipes,items,snapshot,reserveMode==='favorites');
- return new Map(
-  computed.map(r=>[
-   r.id,
-   {
-    owned:r.owned,
-    keepForCrafting:r.keepForCrafting,
-    safeToSell:r.safeToSell,
-   },
-  ]),
+ return Object.assign(
+  new Map(
+   computed.map(r=>[
+    r.id,
+    {
+     owned:r.owned,
+     keepForCrafting:r.keepForCrafting,
+     safeToSell:r.safeToSell,
+    },
+   ]),
+  ),
+  {verified:true as const},
  );
 }
 
@@ -68,6 +73,17 @@ export function resolveFixOrderAvailability(params:{
    keepForCrafting:0,
    detailZh:`总库存 ${rawOwned}`,
    detailEn:`Total stock ${rawOwned}`,
+  };
+ }
+
+ const reserveVerified=reserveMap.verified??reserveMap.size>0;
+ if(!reserveVerified){
+  return {
+   available:null,
+   rawOwned,
+   keepForCrafting:0,
+   detailZh:'制造预留待核实',
+   detailEn:'Crafting reserve unverified',
   };
  }
 
@@ -146,4 +162,63 @@ export function resolveFixOrderAvailability(params:{
   detailZh:`库存 ${rawOwned}`,
   detailEn:`Stock ${rawOwned}`,
  };
+}
+
+export type FixStockPart={
+ key:string;
+ perUnit:number;
+ available:number|null;
+};
+
+export function buildFixStockParts(
+ orders:readonly {id:string;type:'sell'|'buy'}[],
+ params:{
+  marketFor:(order:any)=>FixMarketItem|undefined;
+  setContracts:readonly InventorySet[];
+  reserveMap:ReserveMap;
+  counts?:Readonly<Record<string,number>>|null;
+  complete?:boolean;
+  respectCraftingReserve:boolean;
+ },
+):Map<string,FixStockPart[]>{
+ const out=new Map<string,FixStockPart[]>();
+ const {marketFor,setContracts,reserveMap,counts,complete,respectCraftingReserve}=params;
+ const reserveVerified=reserveMap.verified??reserveMap.size>0;
+ const partAvailable=(partId:string):number|null=>{
+  if(respectCraftingReserve){
+   if(!reserveVerified)return null;
+   const entry=reserveMap.get(partId);
+   if(entry)return entry.safeToSell;
+  }
+  if(!counts)return null;
+  if(Object.hasOwn(counts,partId)){
+   const n=counts[partId];
+   return typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:null;
+  }
+  return complete?0:null;
+ };
+ for(const order of orders){
+  if(order.type!=='sell')continue;
+  const market=marketFor(order);
+  const slug=String(market?.slug??'');
+  const gameRef=typeof market?.gameRef==='string'?market.gameRef:'';
+  if(slug.endsWith('_set')&&gameRef){
+   const matches=setContracts.filter(s=>s.slug===slug&&s.parentId===gameRef);
+   if(matches.length===1&&matches[0].parts?.length){
+    out.set(
+     order.id,
+     matches[0].parts.map(p=>({
+      key:p.itemId,
+      perUnit:Math.max(1,p.quantity),
+      available:partAvailable(p.itemId),
+     })),
+    );
+    continue;
+   }
+  }
+  if(gameRef&&(reserveMap.has(gameRef)||setContracts.some(s=>s.parts?.some(p=>p.itemId===gameRef)))){
+   out.set(order.id,[{key:gameRef,perUnit:1,available:partAvailable(gameRef)}]);
+  }
+ }
+ return out;
 }

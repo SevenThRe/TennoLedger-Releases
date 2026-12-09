@@ -251,7 +251,7 @@ export type ClipboardCompanionHint = {
 };
 
 const WFM_WHISPER_RE =
-  /^\/w\s+([^\s]+)\s+Hi!\s*I\s+want\s+to\s+(buy|sell):\s*"?([^"(\n]+?)"?(?:\s*\([^)]*\))?\s+for\s+(\d+)\s+platinum/i;
+  /^\/w\s+([^\s]+)\s+Hi!\s*I\s+want\s+to\s+(buy|sell):\s*(?:x(\d+)\s+)?["\[]?([^"\](\r\n]+?)(?:\s*\([^)\r\n]*\))?["\]]?(?:\s*\([^)\r\n]*\))?\s+for\s+(\d+)\s+platinum/i;
 
 const SENSITIVE_CLIPBOARD_RE =
   /(?:sk-[a-zA-Z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|AIza[0-9A-Za-z_-]{20,}|password\s*[:=])/i;
@@ -266,8 +266,8 @@ export function detectClipboardCompanionHint(rawText: string): ClipboardCompanio
   if (wfmMatch) {
     const player = wfmMatch[1].trim();
     const action = wfmMatch[2].toLowerCase();
-    const itemName = wfmMatch[3].trim();
-    const platinum = Number.parseInt(wfmMatch[4], 10);
+    const itemName = wfmMatch[4].trim();
+    const platinum = Number.parseInt(wfmMatch[5], 10);
     if (!itemName || !Number.isFinite(platinum) || platinum <= 0) return null;
     const isBuy = action === 'buy';
     return {

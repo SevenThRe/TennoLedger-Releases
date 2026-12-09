@@ -7,9 +7,11 @@ import {useMarketPreferences} from './MarketPreferences';
 import {readMarketBook,saveMarketBook,type CraftingReserveMode} from './marketPreferencesModel';
 import {
  buildCraftingReserveMap,
+ buildFixStockParts,
  resolveFixOrderAvailability,
  type FixCatalogItem,
  type FixSources,
+ type ReserveMap,
 } from './marketInventoryFixModel';
 import {fetchJsonCached} from './staticDataCache';
 import type {SaleRecipe} from './saleCrafting';
@@ -46,10 +48,11 @@ import type {MarketSession} from './MarketAccount';
 import {
  MarketBulkRunner,
  buildBulkPlan,
- bulkVariant,
  canUseGroupVisibility,
  groupVisibilityResults,
  isGroupEndpointUnsupported,
+ parseInlinePriceDraft,
+ resolveEffectiveBulkPriceItems,
  sameBulkContext,
  type BulkItem,
  type BulkAction,
@@ -59,6 +62,7 @@ import {
  type BulkResult,
  type BulkQuote,
 } from './marketBulkModel';
+import {marketSubtypeLabel} from './marketSpecial';
 import './marketBulk.css';
 
 type Row=Record<string,any>;
@@ -173,6 +177,8 @@ export default function MarketBulk({
  // Interactive per-row selections & manual platinum overrides in the preview modal.
  const [checkedIds,setCheckedIds]=useState<Set<string>>(()=>new Set());
  const [priceOverrides,setPriceOverrides]=useState<Record<string,number>>({});
+ const [priceDrafts,setPriceDrafts]=useState<Record<string,string>>({});
+ const [planAllOrders,setPlanAllOrders]=useState<BulkOrder[]>([]);
 
  const activeScope:'all'|'filtered'=hasFilteredSubset?scope:'all',targetRows=activeScope==='filtered'?filtered:rows;
  const labels:Record<BulkAction,string>={
@@ -303,6 +309,8 @@ export default function MarketBulk({
   setResults([]);
   setCheckedIds(new Set());
   setPriceOverrides({});
+  setPriceDrafts({});
+  setPlanAllOrders([]);
   setHistoryView(false);
   onRunning(true);
 
@@ -322,9 +330,9 @@ export default function MarketBulk({
     fixRecipesRef.current=fixRecipes;
    }
    if(!current())return;
-   const fixReserveMap=action==='fix'&&activeFix.respectReserve
+   const fixReserveMap:ReserveMap=action==='fix'&&activeFix.respectReserve
     ?buildCraftingReserveMap(catalog??[],fixRecipes,sources??null,(inventory as DemandSnapshot|null),activeFix.reserveMode)
-    :new Map();
+    :Object.assign(new Map(),{verified:false as const});
    const selected=scope==='all'?latest:latest.filter(o=>requested.has(o.id));
    const prices=new Map<string,number|null>();
    const priceReasons=new Map<string,string>();
@@ -441,6 +449,17 @@ export default function MarketBulk({
    }
    if(!current())return;
 
+   const stockParts=action==='fix'
+    ?buildFixStockParts(latest,{
+      marketFor,
+      setContracts:setContracts??[],
+      reserveMap:fixReserveMap,
+      counts:inventory?.counts??null,
+      complete:Boolean(inventory?.complete),
+      respectCraftingReserve:activeFix.respectReserve,
+     })
+    :undefined;
+
    const next=buildBulkPlan(action,selected,latest,ctx,{
     id:crypto.randomUUID(),
     createdAt:new Date().toISOString(),
@@ -452,6 +471,7 @@ export default function MarketBulk({
     protectedPrices,
     owned:counts,
     ownedDetails,
+    stockParts,
     scope,
    });
    if(action==='prices'){
@@ -469,6 +489,7 @@ export default function MarketBulk({
     if(item.action)initialChecked.add(item.order.id);
    }
    setCheckedIds(initialChecked);
+   setPlanAllOrders(latest);
    setPlan(next);
   }catch(e){
    if(current())setError(String(e));
@@ -485,28 +506,9 @@ export default function MarketBulk({
  const effectiveItems=useMemo(()=>{
   if(!plan)return [];
   if(plan.action!=='prices'||historyView||results.length>0)return plan.items;
-  const usedVariantPrices=new Set<string>();
-  return plan.items.map(item=>{
-   const override=priceOverrides[item.order.id];
-   const basePrice=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
-   const isSelectable=basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
-   if(!isSelectable){
-    if(override!==undefined&&override===item.order.platinum){
-     return {...item,action:null,body:{},reason:L('价格未变','Price unchanged')};
-    }
-    return item;
-   }
-   if(!checkedIds.has(item.order.id)){
-    return {...item,action:null,body:{},reason:L('已手动取消勾选','Unchecked manually')};
-   }
-   const variantKey=bulkVariant(item.order)+':'+basePrice;
-   if(usedVariantPrices.has(variantKey)){
-    return {...item,action:null,body:{},reason:L('本任务已有相同规格同价变更','Duplicate price for same variant in this batch')};
-   }
-   usedVariantPrices.add(variantKey);
-   return {...item,action:'update' as const,body:{platinum:basePrice},reason:''};
-  });
- },[plan,historyView,results.length,priceOverrides,checkedIds,en]);
+  const allOrders=planAllOrders.length?planAllOrders:(rows as BulkOrder[]);
+  return resolveEffectiveBulkPriceItems(plan.items,allOrders,priceOverrides,checkedIds,en);
+ },[plan,planAllOrders,rows,historyView,results.length,priceOverrides,checkedIds,en]);
 
  async function execute(){
   if(!plan||session.verified!==true||historyView||lock.current||!sameBulkContext(plan.context,contextRef.current))return;
@@ -540,7 +542,7 @@ export default function MarketBulk({
    if(alive.current&&run===generation.current)setResults(value);
   };
   let cachedInventory:Row|null=null,inventoryDirty=false,stopCollectionListener:(()=>void)|null=null;
-  let cachedReserveMap=new Map<string,{owned:number;keepForCrafting:number;safeToSell:number|null}>();
+  let cachedReserveMap:ReserveMap=Object.assign(new Map(),{verified:false as const});
   const fixOpts=appliedFixOptions??{respectReserve:preferences.bulkFixRespectReserve,reserveMode:preferences.craftingReserveMode};
   try{
    if(executionPlan.action==='fix'){
@@ -552,9 +554,7 @@ export default function MarketBulk({
       const idx=await fetchJsonCached<{recipes:SaleRecipe[]}>('/sale-crafting-index.json');
       fixRecipesRef.current=Array.isArray(idx?.recipes)?idx.recipes:null;
      }
-     cachedReserveMap=new Map(
-      buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode),
-     );
+     cachedReserveMap=buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode);
     }
    }
    let fallbackToPerOrder=false;
@@ -587,15 +587,13 @@ export default function MarketBulk({
      read:async()=>decodeOrders((await request(executionPlan.context,'mine')).data,en),
      validate:async item=>{
       if(executionPlan.action!=='fix')return null;
-      if(inventoryDirty){
-       inventoryDirty=false;
-       cachedInventory=await invoke<Row|null>('load_collection');
-       if(fixOpts.respectReserve){
-        cachedReserveMap=new Map(
-         buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode),
-        );
+       if(inventoryDirty){
+        inventoryDirty=false;
+        cachedInventory=await invoke<Row|null>('load_collection');
+        if(fixOpts.respectReserve){
+         cachedReserveMap=buildCraftingReserveMap(catalog??[],fixRecipesRef.current,sources??null,(cachedInventory as DemandSnapshot|null),fixOpts.reserveMode);
+        }
        }
-      }
       const rawOwned=cachedInventory?owned(item.order,cachedInventory):null;
       const available=resolveFixOrderAvailability({
        rawOwned,
@@ -711,14 +709,23 @@ export default function MarketBulk({
  };
 
  const setRowPriceOverride=(order:BulkOrder,rawValue:string)=>{
-  const parsed=Number(rawValue);
-  if(!Number.isFinite(parsed))return;
-  const clamped=Math.max(1,Math.min(800000,Math.round(parsed)));
+  setPriceDrafts(prev=>({...prev,[order.id]:rawValue}));
+  const clamped=parseInlinePriceDraft(rawValue);
+  if(clamped===null)return;
   setPriceOverrides(prev=>({...prev,[order.id]:clamped}));
   setCheckedIds(prev=>{
    const next=new Set(prev);
    if(clamped!==order.platinum)next.add(order.id);
    else next.delete(order.id);
+   return next;
+  });
+ };
+
+ const clearRowPriceDraft=(orderId:string)=>{
+  setPriceDrafts(prev=>{
+   if(!Object.hasOwn(prev,orderId))return prev;
+   const next={...prev};
+   delete next[orderId];
    return next;
   });
  };
@@ -1163,7 +1170,7 @@ export default function MarketBulk({
                    {item.order.type==='sell'?L('卖出','Sell'):L('买入','Buy')}
                   </span>
                   {item.order.rank!=null&&<span className="marketBulkSpecTag">R{item.order.rank}</span>}
-                  {item.order.subtype&&<span className="marketBulkSpecTag">{item.order.subtype}</span>}
+                  {item.order.subtype&&<span className="marketBulkSpecTag">{en?item.order.subtype:marketSubtypeLabel(item.order.subtype)}</span>}
                   {item.detail?<span className="marketBulkDetailNote">{item.detail}</span>:<span>{item.order.id}</span>}
                  </small>
                 </div>
@@ -1183,8 +1190,9 @@ export default function MarketBulk({
                   max={800000}
                   step={1}
                   aria-label={L('自定义目标白金','Custom target platinum')}
-                  value={effectivePlatinum}
+                  value={Object.hasOwn(priceDrafts,item.order.id)?priceDrafts[item.order.id]:String(effectivePlatinum)}
                   onChange={e=>setRowPriceOverride(item.order,e.target.value)}
+                  onBlur={()=>clearRowPriceDraft(item.order.id)}
                  />
                  <img className="marketBulkPtIcon" src="/reference/ui/platinum.png" alt=""/>
                  {delta!==null&&delta!==0&&(

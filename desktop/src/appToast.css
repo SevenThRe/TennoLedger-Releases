@@ -43,15 +43,15 @@
 }
 
 .appToast-success {
-  --toast-accent: #74dfa9;
+  --toast-accent: var(--ui-success, #74dfa9);
 }
 
 .appToast-warning {
-  --toast-accent: #f0c36d;
+  --toast-accent: var(--ui-warning, #f0c36d);
 }
 
 .appToast-error {
-  --toast-accent: #f38ba0;
+  --toast-accent: var(--ui-danger, #f38ba0);
 }
 
 .appToastIcon {
@@ -372,7 +372,7 @@
 }
 
 .notifCenterTabs button[aria-selected='true'] {
-  color: var(--color-text, #f0f2fa);
+  color: var(--color-text-bg, #fff);
   font-weight: 500;
 }
 
@@ -418,15 +418,15 @@
 }
 
 .notifCenterItem.tone-success {
-  --toast-accent: #74dfa9;
+  --toast-accent: var(--ui-success, #74dfa9);
 }
 
 .notifCenterItem.tone-warning {
-  --toast-accent: #f0c36d;
+  --toast-accent: var(--ui-warning, #f0c36d);
 }
 
 .notifCenterItem.tone-error {
-  --toast-accent: #f38ba0;
+  --toast-accent: var(--ui-danger, #f38ba0);
 }
 
 .notifCenterDot {

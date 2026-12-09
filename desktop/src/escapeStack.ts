@@ -15,23 +15,25 @@ export interface EscapeKeyEvent{
 }
 
 export interface EscapeStack{
- push(handler:EscapeHandler):()=>void;
+ push(handler:EscapeHandler,tag?:string):()=>void;
  handleKeyDown(event:EscapeKeyEvent):boolean;
  size():number;
+ topTag():string|undefined;
  clear():void;
 }
 
 interface StackEntry{
  id:number;
  handler:EscapeHandler;
+ tag?:string;
 }
 
 export function createEscapeStack():EscapeStack{
  const entries:StackEntry[]=[];
  let nextId=1;
 
- function push(handler:EscapeHandler):()=>void{
-  const entry:StackEntry={id:nextId++,handler};
+ function push(handler:EscapeHandler,tag?:string):()=>void{
+  const entry:StackEntry={id:nextId++,handler,tag};
   entries.push(entry);
   let removed=false;
   return()=>{
@@ -63,6 +65,7 @@ export function createEscapeStack():EscapeStack{
   push,
   handleKeyDown,
   size:()=>entries.length,
+  topTag:()=>entries[entries.length-1]?.tag,
   clear:()=>{entries.length=0;},
  };
 }
@@ -86,8 +89,8 @@ function syncWindowListener():void{
  }
 }
 
-export function pushEscapeHandler(handler:EscapeHandler):()=>void{
- const remove=globalEscapeStack.push(handler);
+export function pushEscapeHandler(handler:EscapeHandler,tag?:string):()=>void{
+ const remove=globalEscapeStack.push(handler,tag);
  syncWindowListener();
  return()=>{
   remove();
@@ -99,12 +102,20 @@ export function hasEscapeHandlers():boolean{
  return globalEscapeStack.size()>0;
 }
 
-export function useEscapeHandler(active:boolean,onEscape:EscapeHandler):void{
+export function escapeHandlerCount():number{
+ return globalEscapeStack.size();
+}
+
+export function topEscapeTag():string|undefined{
+ return globalEscapeStack.topTag();
+}
+
+export function useEscapeHandler(active:boolean,onEscape:EscapeHandler,tag?:string):void{
  const handlerRef=useRef(onEscape);
  handlerRef.current=onEscape;
 
  useEffect(()=>{
   if(!active)return;
-  return pushEscapeHandler(()=>handlerRef.current());
- },[active]);
+  return pushEscapeHandler(()=>handlerRef.current(),tag);
+ },[active,tag]);
 }

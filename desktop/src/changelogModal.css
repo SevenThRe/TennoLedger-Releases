@@ -165,7 +165,7 @@
   border: 1px solid var(--ui-line-strong, #ffffff24);
   border-radius: 7px;
   background: var(--color-tab, #432289);
-  color: var(--color-text, #fff);
+  color: var(--color-text-bg, #fff);
   font: inherit;
   font-size: 13px;
   cursor: pointer;

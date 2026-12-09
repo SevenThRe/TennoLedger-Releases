@@ -6,7 +6,21 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS arbitration_runs(scope TEXT NOT NULL,id TEXT NOT NULL,started TEXT NOT NULL,status TEXT NOT NULL,node TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(scope,id)); CREATE INDEX IF NOT EXISTS arbitration_runs_date ON arbitration_runs(scope,started DESC); CREATE TABLE IF NOT EXISTS arbitration_node_notes(scope TEXT NOT NULL,node TEXT NOT NULL,note TEXT NOT NULL,PRIMARY KEY(scope,node));").map_err(|e|e.to_string())
+    db.execute_batch("CREATE TABLE IF NOT EXISTS arbitration_runs(scope TEXT NOT NULL,id TEXT NOT NULL,started TEXT NOT NULL,status TEXT NOT NULL,node TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(scope,id)); CREATE INDEX IF NOT EXISTS arbitration_runs_date ON arbitration_runs(scope,started DESC); CREATE TABLE IF NOT EXISTS arbitration_node_notes(scope TEXT NOT NULL,node TEXT NOT NULL,note TEXT NOT NULL,PRIMARY KEY(scope,node)); CREATE TABLE IF NOT EXISTS corrupt_arbitration_runs(scope TEXT NOT NULL,id TEXT NOT NULL,quarantined_at TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(scope,id));").map_err(|e|e.to_string())
+}
+
+fn quarantine_corrupt_row(db: &Store, scope: &str, id: &str, payload: &str) {
+    let _ = db.db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS corrupt_arbitration_runs(scope TEXT NOT NULL,id TEXT NOT NULL,quarantined_at TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(scope,id));",
+    );
+    let _ = db.db.execute(
+        "INSERT OR REPLACE INTO corrupt_arbitration_runs(scope,id,quarantined_at,payload) VALUES(?1,?2,?3,?4)",
+        params![scope, id, chrono::Utc::now().to_rfc3339(), payload],
+    );
+    let _ = db.db.execute(
+        "DELETE FROM arbitration_runs WHERE scope=?1 AND id=?2",
+        params![scope, id],
+    );
 }
 pub fn validate(r: &Run) -> Result<(), String> {
     if r.id.len() != 69
@@ -140,13 +154,12 @@ pub fn recover(db: &Store) -> Result<(), String> {
             Ok(mut r) => {
                 r.status = "interrupted".into();
                 r.gap("程序退出后恢复的检查点");
-                save(db, &scope, &r)?;
+                if save(db, &scope, &r).is_err() {
+                    quarantine_corrupt_row(db, &scope, &id, &payload);
+                }
             }
             Err(_) => {
-                let _ = db.db.execute(
-                    "UPDATE arbitration_runs SET status='interrupted' WHERE scope=?1 AND id=?2",
-                    params![scope, id],
-                );
+                quarantine_corrupt_row(db, &scope, &id, &payload);
             }
         }
     }
@@ -183,8 +196,10 @@ pub fn list(db: &Store, scope: &str, f: &Filter) -> Result<Page, String> {
         .query_map([scope], |row| row.get::<_, String>(0))
         .map_err(|e| e.to_string())?
     {
-        let mut r: Run =
-            serde_json::from_str(&value.map_err(|e| e.to_string())?).map_err(|_| crate::i18n_error::code("ARB_RECORD_CORRUPTED"))?;
+        let raw = value.map_err(|e| e.to_string())?;
+        let Ok(mut r) = serde_json::from_str::<Run>(&raw) else {
+            continue;
+        };
         if (!f.status.is_empty() && f.status != r.status)
             || (f.favorites_only && !r.metadata.favorite)
             || (!needle.is_empty()
@@ -214,10 +229,14 @@ pub fn all(db: &Store, scope: &str) -> Result<Vec<Run>, String> {
     let rows = q
         .query_map([scope], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
-    rows.map(|v| {
-        serde_json::from_str(&v.map_err(|e| e.to_string())?).map_err(|_| crate::i18n_error::code("ARB_RECORD_CORRUPTED"))
-    })
-    .collect()
+    let mut out = Vec::new();
+    for v in rows {
+        let raw = v.map_err(|e| e.to_string())?;
+        if let Ok(run) = serde_json::from_str::<Run>(&raw) {
+            out.push(run);
+        }
+    }
+    Ok(out)
 }
 pub fn node_notes(
     db: &Store,
@@ -352,5 +371,53 @@ mod tests {
         assert_eq!(loaded.actual_vitus, Some(2));
         assert_eq!(loaded.vitus_start, Some(120));
         assert_eq!(loaded.vitus_end, Some(122));
+    }
+    #[test]
+    fn recover_quarantines_corrupt_rows_and_handles_64_note_recording_run() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO arbitration_runs(scope,id,started,status,node,payload) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    crate::account_scope::LEGACY,
+                    "corrupt-1",
+                    "2026-12-08T00:00:00Z",
+                    "recording",
+                    "SolNode25",
+                    "{bad"
+                ],
+            )
+            .unwrap();
+        recover(&store).unwrap();
+        assert_eq!(
+            list(&store, crate::account_scope::LEGACY, &Filter::default())
+                .unwrap()
+                .total,
+            0
+        );
+        assert!(store.export_backup().is_ok());
+
+        let mut p = Parser::new("live", "ee");
+        p.line("0.021 Sys [Diag]: Current time: [UTC: Sat Oct 24 15:09:14 2026]");
+        p.line("218.317 Script [Info]: ThemedSquadOverlay.lua: Mission name: Hyf (火卫二) - 仲裁");
+        p.line("218.317 Script [Info]: Host loading {\"name\":\"SolNode707_EliteAlert\"}");
+        let mut r = p.active.unwrap();
+        for i in 0..64 {
+            r.quality_notes.push(format!("note-{i}"));
+        }
+        save(&store, crate::account_scope::LEGACY, &r).unwrap();
+        let exported = store.export_backup().unwrap();
+        let decoded = crate::backup::decode(&exported).unwrap();
+
+        recover(&store).unwrap();
+        let recovered = get(&store, crate::account_scope::LEGACY, &r.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.status, "interrupted");
+        assert!(recovered.quality_notes.len() <= 64);
+
+        let mut fresh = Store::open(std::path::Path::new(":memory:")).unwrap();
+        fresh.restore_backup(&decoded).unwrap();
     }
 }

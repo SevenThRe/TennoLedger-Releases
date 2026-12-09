@@ -47,6 +47,13 @@ static HOOK_THREADS: std::sync::OnceLock<std::sync::Mutex<HookThreadHandles>> =
     std::sync::OnceLock::new();
 static WINDOW_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static BOUNDS_SEQ: AtomicU64 = AtomicU64::new(0);
+const MONITOR_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+struct CachedMonitors {
+    monitors: Vec<OrdisMonitorInfo>,
+    fetched_at: std::time::Instant,
+}
+static MONITOR_CACHE: std::sync::Mutex<Option<CachedMonitors>> = std::sync::Mutex::new(None);
+static LAST_APPLIED_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 static PERCHED_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static PERCHED_REL_WIN_X: AtomicI32 = AtomicI32::new(0);
 static PERCHED_REL_WIN_Y: AtomicI32 = AtomicI32::new(-96);
@@ -1525,6 +1532,34 @@ fn collect_monitors(app: &tauri::AppHandle) -> Vec<OrdisMonitorInfo> {
         .collect()
 }
 
+fn refresh_monitors_cache(app: &tauri::AppHandle) -> Vec<OrdisMonitorInfo> {
+    let monitors = collect_monitors(app);
+    if let Ok(mut cache) = MONITOR_CACHE.lock() {
+        *cache = Some(CachedMonitors {
+            monitors: monitors.clone(),
+            fetched_at: std::time::Instant::now(),
+        });
+    }
+    monitors
+}
+
+fn cached_monitors(app: &tauri::AppHandle) -> Vec<OrdisMonitorInfo> {
+    if let Ok(cache) = MONITOR_CACHE.lock() {
+        if let Some(entry) = cache.as_ref() {
+            if !entry.monitors.is_empty() && entry.fetched_at.elapsed() < MONITOR_CACHE_TTL {
+                return entry.monitors.clone();
+            }
+        }
+    }
+    refresh_monitors_cache(app)
+}
+
+fn invalidate_monitors_cache() {
+    if let Ok(mut cache) = MONITOR_CACHE.lock() {
+        *cache = None;
+    }
+}
+
 /// Clamps a physical window origin `(x, y)` of size `(width, height)` to the monitor
 /// containing its center (or nearest monitor if outside all monitors).
 pub fn clamp_bounds_to_monitors(
@@ -1533,6 +1568,17 @@ pub fn clamp_bounds_to_monitors(
     width: u32,
     height: u32,
     monitors: &[OrdisMonitorInfo],
+) -> (i32, i32) {
+    clamp_bounds_to_monitors_with_mode(x, y, width, height, monitors, false)
+}
+
+pub fn clamp_bounds_to_monitors_with_mode(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    monitors: &[OrdisMonitorInfo],
+    allow_straddle: bool,
 ) -> (i32, i32) {
     if monitors.is_empty() {
         return (x, y);
@@ -1548,12 +1594,14 @@ pub fn clamp_bounds_to_monitors(
     for m in monitors {
         let right = m.x.saturating_add(m.width.min(i32::MAX as u32) as i32);
         let bottom = m.y.saturating_add(m.height.min(i32::MAX as u32) as i32);
-        if cx >= m.x && cx <= right && cy >= m.y && cy <= bottom {
+        if cx >= m.x && cx < right && cy >= m.y && cy < bottom {
             best = m;
             break;
         }
-        let clamped_x = cx.clamp(m.x, right);
-        let clamped_y = cy.clamp(m.y, bottom);
+        let max_cx = right.saturating_sub(1).max(m.x);
+        let max_cy = bottom.saturating_sub(1).max(m.y);
+        let clamped_x = cx.clamp(m.x, max_cx);
+        let clamped_y = cy.clamp(m.y, max_cy);
         let dx = (cx as i64) - (clamped_x as i64);
         let dy = (cy as i64) - (clamped_y as i64);
         let dist = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
@@ -1565,6 +1613,17 @@ pub fn clamp_bounds_to_monitors(
 
     let mw = best.width.min(i32::MAX as u32) as i32;
     let mh = best.height.min(i32::MAX as u32) as i32;
+    if allow_straddle {
+        let max_cx = best.x.saturating_add(mw).saturating_sub(1).max(best.x);
+        let max_cy = best.y.saturating_add(mh).saturating_sub(1).max(best.y);
+        let clamped_cx = cx.clamp(best.x, max_cx);
+        let clamped_cy = cy.clamp(best.y, max_cy);
+        return (
+            clamped_cx.saturating_sub(w_i / 2),
+            clamped_cy.saturating_sub(h_i / 2),
+        );
+    }
+
     let max_x = best.x.saturating_add((mw - w_i).max(0));
     let max_y = best.y.saturating_add((mh - h_i).max(0));
     (x.clamp(best.x, max_x), y.clamp(best.y, max_y))
@@ -1590,6 +1649,7 @@ fn default_initial_bounds(monitors: &[OrdisMonitorInfo]) -> (i32, i32, f64) {
 
 #[cfg(windows)]
 fn apply_bounds_atomic(
+    app: Option<&tauri::AppHandle>,
     window: &tauri::WebviewWindow,
     x: i32,
     y: i32,
@@ -1598,27 +1658,81 @@ fn apply_bounds_atomic(
 ) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+        SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE,
     };
 
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let hwnd_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let size_unchanged = LAST_APPLIED_SIZE
+        .lock()
+        .map(|g| *g == Some((width, height)))
+        .unwrap_or(false);
+
+    if size_unchanged {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd_raw as *mut _),
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                width as i32,
+                height as i32,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
+    if let Some(handle) = app {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let dispatch_res = handle.run_on_main_thread(move || {
+            let res = unsafe {
+                SetWindowPos(
+                    HWND(hwnd_raw as *mut _),
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    width as i32,
+                    height as i32,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+                .map_err(|e| e.to_string())
+            };
+            let _ = tx.send(res);
+        });
+        if dispatch_res.is_ok() {
+            if let Ok(res) = rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                res?;
+                if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+                    *sz = Some((width, height));
+                }
+                return Ok(());
+            }
+        }
+    }
+
     unsafe {
         SetWindowPos(
-            HWND(hwnd.0),
+            HWND(hwnd_raw as *mut _),
             Some(HWND_TOPMOST),
             x,
             y,
             width as i32,
             height as i32,
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
         )
         .map_err(|e| e.to_string())?;
+    }
+    if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+        *sz = Some((width, height));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn apply_bounds_atomic(
+    _app: Option<&tauri::AppHandle>,
     window: &tauri::WebviewWindow,
     x: i32,
     y: i32,
@@ -1631,6 +1745,9 @@ fn apply_bounds_atomic(
     window
         .set_size(tauri::PhysicalSize::new(width, height))
         .map_err(|e| e.to_string())?;
+    if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+        *sz = Some((width, height));
+    }
     Ok(())
 }
 
@@ -1669,12 +1786,16 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
             notify_click_through_timer_sync();
         }
         reset_click_through_state();
+        refresh_monitors_cache(app);
+        if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+            *sz = None;
+        }
         sync_ordis_click_through(app);
         emit_state(app, false);
         return Ok(());
     }
 
-    let monitors = collect_monitors(app);
+    let monitors = refresh_monitors_cache(app);
     let (init_x, init_y, scale) = default_initial_bounds(&monitors);
     let init_phys = (DEFAULT_COMPACT_LOGICAL_SIZE * scale).round().max(64.0) as u32;
 
@@ -1696,7 +1817,10 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
     .build()
     .map_err(|e| e.to_string())?;
 
-    let _ = apply_bounds_atomic(&window, init_x, init_y, init_phys, init_phys);
+    if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+        *sz = None;
+    }
+    let _ = apply_bounds_atomic(Some(app), &window, init_x, init_y, init_phys, init_phys);
     window.show().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
@@ -1712,6 +1836,10 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
 pub fn hide_window(app: &tauri::AppHandle) -> Result<(), String> {
     let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_float_hwnd();
+    invalidate_monitors_cache();
+    if let Ok(mut sz) = LAST_APPLIED_SIZE.lock() {
+        *sz = None;
+    }
     if let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
         w.hide().map_err(|e| e.to_string())?;
     }
@@ -1740,7 +1868,7 @@ pub async fn ordis_float_hide(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn ordis_float_geometry(app: tauri::AppHandle) -> Result<OrdisWindowGeometry, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let monitors = collect_monitors(&app);
+        let monitors = refresh_monitors_cache(&app);
         let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
             let (x, y, scale_factor) = default_initial_bounds(&monitors);
             let size = (DEFAULT_COMPACT_LOGICAL_SIZE * scale_factor).round().max(64.0) as u32;
@@ -1780,9 +1908,12 @@ pub async fn ordis_float_set_bounds(
     y: i32,
     width: u32,
     height: u32,
+    dragging: Option<bool>,
+    allow_straddle: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(i32, i32), String> {
     let seq = next_bounds_seq(&BOUNDS_SEQ);
+    let straddle = dragging.unwrap_or(false) || allow_straddle.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let w_clamped = width.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
@@ -1790,12 +1921,19 @@ pub async fn ordis_float_set_bounds(
         let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
             return Err(crate::i18n_error::code("ORDIS_FLOAT_NOT_INITIALIZED"));
         };
-        let monitors = collect_monitors(&app);
-        let (cx, cy) = clamp_bounds_to_monitors(x, y, w_clamped, h_clamped, &monitors);
+        let monitors = cached_monitors(&app);
+        let (cx, cy) = clamp_bounds_to_monitors_with_mode(
+            x,
+            y,
+            w_clamped,
+            h_clamped,
+            &monitors,
+            straddle,
+        );
         if !is_bounds_seq_current(seq, &BOUNDS_SEQ) {
             return Ok((cx, cy));
         }
-        apply_bounds_atomic(&window, cx, cy, w_clamped, h_clamped)?;
+        apply_bounds_atomic(Some(&app), &window, cx, cy, w_clamped, h_clamped)?;
         Ok((cx, cy))
     })
     .await
@@ -3485,5 +3623,46 @@ mod tests {
         assert_eq!(try_commit_click_through(&mut st, true, 1, 2), None);
         assert!(!st.ignore);
         assert_eq!(st.applied_gen, 2);
+    }
+
+    #[test]
+    fn clamp_bounds_uses_half_open_right_seam_and_supports_drag_straddling() {
+        let monitors = vec![
+            OrdisMonitorInfo {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+                primary: true,
+            },
+            OrdisMonitorInfo {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+                primary: false,
+            },
+        ];
+        // At exact seam cx == 1920 (x = 1868, w = 104), half-open < selects monitor 2.
+        assert_eq!(
+            clamp_bounds_to_monitors(1868, 300, 104, 104, &monitors),
+            (1920, 300)
+        );
+        // During active drag (allow_straddle = true), crossing 1867 -> 1868 has zero jump.
+        assert_eq!(
+            clamp_bounds_to_monitors_with_mode(1867, 300, 104, 104, &monitors, true),
+            (1867, 300)
+        );
+        assert_eq!(
+            clamp_bounds_to_monitors_with_mode(1868, 300, 104, 104, &monitors, true),
+            (1868, 300)
+        );
+        // Off-screen drag still clamps window center inside valid virtual desktop.
+        assert_eq!(
+            clamp_bounds_to_monitors_with_mode(-200, 300, 104, 104, &monitors, true),
+            (-52, 300)
+        );
     }
 }

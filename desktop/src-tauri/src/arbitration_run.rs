@@ -157,7 +157,11 @@ impl Run {
     pub fn gap(&mut self, reason: &str) {
         self.has_gap = true;
         if !self.quality_notes.iter().any(|s| s == reason) {
-            self.quality_notes.push(reason.into());
+            if self.quality_notes.len() < 64 {
+                self.quality_notes.push(reason.into());
+            } else if let Some(last) = self.quality_notes.last_mut() {
+                *last = reason.into();
+            }
         }
         self.reward_cycles = None;
     }
@@ -348,14 +352,18 @@ impl Parser {
         });
     }
     fn end(&mut self, t: f64, status: &str) {
-        let utc = self.utc(t);
+        let end_t = self
+            .active
+            .as_ref()
+            .map_or(t, |r| r.last_log_seconds.max(t));
+        let utc = self.utc(end_t);
         if let Some(r) = &mut self.active {
             if r.status == "recording" || r.status == "ended" {
                 r.status = status.into();
-                r.gameplay_end = Some(t);
+                r.gameplay_end = Some(end_t);
                 r.end_utc = utc;
-                r.last_log_seconds = t;
-                r.event(t, "end", status);
+                r.last_log_seconds = end_t;
+                r.event(end_t, "end", status);
             }
         }
     }
@@ -1244,5 +1252,21 @@ mod tests {
         assert_eq!(c.intervals.len(), 1);
         assert_eq!(c.intervals[0].kind, "rotation");
         assert_eq!(c.reward_cycles, Some(1));
+    }
+    #[test]
+    fn parser_end_preserves_monotonic_last_log_seconds_and_caps_quality_notes() {
+        let mut p = parser();
+        p.feed(START.as_bytes());
+        p.line("260.500 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent3 Live 3 Spawned 1");
+        p.line("260.200 Sys [Info]: EOM missionLocationUnlocked=1");
+        let mut r = p.active.expect("ended run");
+        assert_eq!(r.status, "ended");
+        assert!(r.last_log_seconds >= 260.5);
+        assert!(r.last_log_seconds >= r.start_log_seconds);
+        for i in 0..70 {
+            r.gap(&format!("note-{i}"));
+        }
+        assert_eq!(r.quality_notes.len(), 64);
+        assert_eq!(r.quality_notes.last().map(String::as_str), Some("note-69"));
     }
 }

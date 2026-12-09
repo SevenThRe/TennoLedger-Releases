@@ -164,6 +164,7 @@ pub struct Tail {
     created: Option<SystemTime>,
     initialized: bool,
     prefix: Vec<u8>,
+    has_more: bool,
 }
 impl Tail {
     fn poll_with_bootstrap(
@@ -236,6 +237,7 @@ impl Tail {
             .read_to_end(&mut bytes)
             .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
         self.offset += bytes.len() as u64;
+        self.has_more = self.offset < meta.len();
         Ok((reset, header, bootstrap, bytes))
     }
 
@@ -325,13 +327,14 @@ fn feed_disk_then_live(
     bytes: &[u8],
     live_lines: &[dbwin_log::LiveLine],
     just_initialized: bool,
+    disk_caught_up: bool,
     disk_lines: &mut DiskLineSplitter,
     dedup: &mut dbwin_log::LineDeduplicator,
     parser: &mut Parser,
 ) -> (usize, usize) {
     dedup.clear_disk_fed();
     let disk_fed = disk_lines.feed_bytes(bytes, dedup, parser);
-    let live_fed = if just_initialized {
+    let live_fed = if just_initialized || !disk_caught_up {
         0
     } else {
         feed_live_lines(live_lines, dedup, parser)
@@ -484,7 +487,9 @@ impl Capture {
             let mut last_completed_emitted_id: Option<String> = None;
             let mut previous_status = String::new();
             loop {
-                let wait = if stream.live.is_active() {
+                let wait = if stream.tail.has_more {
+                    Duration::from_millis(10)
+                } else if stream.live.is_active() {
                     Duration::from_millis(200)
                 } else {
                     Duration::from_millis(500)
@@ -552,6 +557,7 @@ impl Capture {
                 let do_disk_poll = !was_initialized
                     || !batch.active
                     || batch.dropped > 0
+                    || stream.tail.has_more
                     || pid_changed
                     || arb_state.game_exiting
                     || stream
@@ -594,6 +600,7 @@ impl Capture {
                             &bytes,
                             &batch.lines,
                             just_initialized,
+                            !stream.tail.has_more,
                             &mut stream.disk_lines,
                             &mut stream.dedup,
                             &mut rt.parser,
@@ -1409,15 +1416,23 @@ pub async fn arbitration_import_chunk(
     .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
-pub fn arbitration_import_cancel(
+pub async fn arbitration_import_cancel(
     id: String,
-    capture: tauri::State<Arc<Capture>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
-    if rt.import.as_ref().is_some_and(|j| j.id == id) {
-        rt.import = None;
-    }
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = app.state::<Arc<Capture>>();
+        let mut rt = capture
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+        if rt.import.as_ref().is_some_and(|j| j.id == id) {
+            rt.import = None;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_import_finish(
@@ -1980,6 +1995,7 @@ mod tests {
             disk_recovery.as_bytes(),
             &live_after_drop,
             false,
+            true,
             &mut disk_lines,
             &mut dedup,
             &mut parser,
@@ -1987,6 +2003,90 @@ mod tests {
         assert_eq!(disk_fed, 25);
         assert_eq!(live_fed, live_after_drop.len() - 1);
         assert_eq!(parser.finished.len(), 1);
+    }
+
+    #[test]
+    fn dbwin_drop_burst_over_512kb_defers_live_until_disk_eof() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-arb-drop-cap-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("EE.log");
+        let start = concat!(
+            "0.021 Sys [Diag]: Current time: [UTC: Sat Oct 24 15:09:14 2026]\n",
+            "218.317 Script [Info]: ThemedSquadOverlay.lua: Mission name: Hyf (火卫二) - 仲裁\n",
+            "218.317 Script [Info]: Host loading {\"name\":\"SolNode707_EliteAlert\"}\n",
+            "221.862 Net [Info]: Starting session on HOST\n",
+            "223.455 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\n",
+            "231.292 Script [Info]: WaveDefend.lua: Defense wave: 1\n",
+        );
+        let mut f = std::fs::File::create(&path).unwrap();
+        write!(f, "{start}").unwrap();
+        f.flush().unwrap();
+
+        let mut tail = Tail::default();
+        let mut disk_lines = DiskLineSplitter::default();
+        let mut dedup = dbwin_log::LineDeduplicator::new(4096);
+        let mut parser = Parser::new("live-ee-log", "burst");
+        let (_, header, bootstrap, _) = tail.poll_with_bootstrap(&path).unwrap();
+        assert!(feed_bootstrap(&mut parser, &header, &bootstrap));
+        assert!(!tail.has_more);
+
+        let filler = "240.000 Game [Info]: Combat telemetry padding filler line 0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        let mut written = 0usize;
+        while written < 525 * 1024 {
+            f.write_all(filler.as_bytes()).unwrap();
+            written += filler.len();
+        }
+        let drone = "250.000 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent3 Live 3 Spawned 1";
+        let wave2 = "260.000 Script [Info]: WaveDefend.lua: Starting wave 2";
+        let eom = "270.000 Sys [Info]: EOM missionLocationUnlocked=1";
+        writeln!(f, "{drone}").unwrap();
+        writeln!(f, "{wave2}").unwrap();
+        writeln!(f, "{eom}").unwrap();
+        f.flush().unwrap();
+
+        let live_batch = vec![dbwin_log::LiveLine {
+            seq: 5000,
+            pid: 1,
+            text: eom.to_string(),
+        }];
+        let (_, _, _, bytes1) = tail.poll_with_bootstrap(&path).unwrap();
+        assert!(tail.has_more);
+        let (disk1, live1) = feed_disk_then_live(
+            &bytes1,
+            &live_batch,
+            false,
+            !tail.has_more,
+            &mut disk_lines,
+            &mut dedup,
+            &mut parser,
+        );
+        assert!(disk1 > 0);
+        assert_eq!(live1, 0);
+        assert_eq!(parser.active.as_ref().unwrap().status, "recording");
+
+        let (_, _, _, bytes2) = tail.poll_with_bootstrap(&path).unwrap();
+        assert!(!tail.has_more);
+        let (disk2, live2) = feed_disk_then_live(
+            &bytes2,
+            &live_batch,
+            false,
+            !tail.has_more,
+            &mut disk_lines,
+            &mut dedup,
+            &mut parser,
+        );
+        assert!(disk2 > 0);
+        assert_eq!(live2, 0);
+        let run = parser.active.as_ref().unwrap();
+        assert_eq!(run.status, "ended");
+        assert_eq!(run.drone_spawns, 1);
+        assert_eq!(run.waves_completed, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

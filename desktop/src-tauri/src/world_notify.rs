@@ -97,9 +97,8 @@ pub struct ClientTrace {
     pub hit_visible: Option<bool>,
 }
 #[tauri::command]
-pub fn world_notification_trace(
+pub async fn world_notification_trace(
     trace: ClientTrace,
-    state: tauri::State<ClientDiagnostics>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     if !["ready", "received", "rendered", "dismissed"].contains(&trace.stage.as_str())
@@ -107,18 +106,23 @@ pub fn world_notification_trace(
     {
         return Err(crate::i18n_error::code("NOTIFY_DIAG_FIELDS_INVALID"));
     }
-    if trace.stage == "ready" {
-        state.ready.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    let mut event = serde_json::to_value(trace).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let position = window.outer_position().ok();
-        let size = window.outer_size().ok();
-        let monitor = window.current_monitor().ok().flatten();
-        event["window"] = serde_json::json!({"x":position.map(|p|p.x),"y":position.map(|p|p.y),"width":size.map(|s|s.width),"height":size.map(|s|s.height),"scale":window.scale_factor().ok(),"monitorWorkArea":monitor.map(|m|serde_json::json!({"x":m.work_area().position.x,"y":m.work_area().position.y,"width":m.work_area().size.width,"height":m.work_area().size.height}))});
-    }
-    state.record(event);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ClientDiagnostics>();
+        if trace.stage == "ready" {
+            state.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let mut event = serde_json::to_value(trace).map_err(|e| e.to_string())?;
+        if let Some(window) = app.get_webview_window("main") {
+            let position = window.outer_position().ok();
+            let size = window.outer_size().ok();
+            let monitor = window.current_monitor().ok().flatten();
+            event["window"] = serde_json::json!({"x":position.map(|p|p.x),"y":position.map(|p|p.y),"width":size.map(|s|s.width),"height":size.map(|s|s.height),"scale":window.scale_factor().ok(),"monitorWorkArea":monitor.map(|m|serde_json::json!({"x":m.work_area().position.x,"y":m.work_area().position.y,"width":m.work_area().size.width,"height":m.work_area().size.height}))});
+        }
+        state.record(event);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 pub fn deliver(app: &tauri::AppHandle, notice: &Notice) -> Result<(), String> {
     if let Some(service)=app.try_state::<std::sync::Arc<crate::world::WorldService>>(){return service.deliver_notice(app,notice);}

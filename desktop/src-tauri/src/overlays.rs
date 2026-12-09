@@ -357,11 +357,11 @@ impl Service {
         if !KINDS.contains(&kind) {
             return Err(crate::i18n_error::code("OVERLAY_UNKNOWN"));
         }
-        let mut next = self
+        let mut prefs = self
             .preferences
             .lock()
-            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
-            .clone();
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?;
+        let mut next = prefs.clone();
         match offset {
             Some(pos) => {
                 next.positions.insert(kind.to_string(), pos);
@@ -371,20 +371,53 @@ impl Service {
             }
         }
         persist_preferences(db, &next)?;
-        *self.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = next.clone();
+        *prefs = next.clone();
+        if let Ok(mut pending) = self.pending_positions.lock() {
+            pending.remove(kind);
+        }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.remove(kind);
+        }
         Ok(next)
     }
     #[allow(dead_code)]
     pub fn reset_positions(&self, db: &rusqlite::Connection) -> Result<Preferences, String> {
-        let mut next = self
+        let mut prefs = self
             .preferences
             .lock()
-            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
-            .clone();
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?;
+        let mut next = prefs.clone();
         next.positions.clear();
         persist_preferences(db, &next)?;
-        *self.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = next.clone();
+        *prefs = next.clone();
+        if let Ok(mut pending) = self.pending_positions.lock() {
+            pending.clear();
+        }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.clear();
+        }
         Ok(next)
+    }
+    fn set_preferences_locked(
+        &self,
+        db: &rusqlite::Connection,
+        preferences: &Preferences,
+    ) -> Result<Preferences, String> {
+        let mut prefs = self
+            .preferences
+            .lock()
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?;
+        persist_preferences(db, preferences)?;
+        *prefs = preferences.clone();
+        if let Ok(mut pending) = self.pending_positions.lock() {
+            pending.clear();
+        }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.retain(|kind, layout| {
+                layout.custom_offset == preferences.positions.get(kind).copied()
+            });
+        }
+        Ok(preferences.clone())
     }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -608,15 +641,20 @@ impl Service {
                 if service.stopped.load(Ordering::SeqCst) {
                     break;
                 }
-                let drained_positions = {
-                    let mut pending = service
-                        .pending_positions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    std::mem::take(&mut *pending)
-                };
-                if !drained_positions.is_empty() {
+                let has_pending_positions = !service
+                    .pending_positions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
+                if has_pending_positions {
                     if let Ok(db) = app.state::<AppState>().0.lock() {
+                        let drained_positions = {
+                            let mut pending = service
+                                .pending_positions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            std::mem::take(&mut *pending)
+                        };
                         service.flush_pending_positions(&db, drained_positions);
                     }
                 }
@@ -699,7 +737,7 @@ impl Service {
                         }
                         let scale = preferences.scale as f64 / 100.;
                         let (width, height) = match *kind {
-                            "relic-rewards" => (1000., 260.),
+                            "relic-rewards" => (1000., 296.),
                             "relic-recommendations" => (760., 390.),
                             "trade-finished" => (444., 296.),
                             "trade-whisper" => (416., 188.),
@@ -1047,12 +1085,7 @@ pub async fn overlay_set_preferences(
         let state = app.state::<AppState>();
         let service = app.state::<Arc<Service>>();
         let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-        persist_preferences(&db.db, &preferences)?;
-        *service
-            .preferences
-            .lock()
-            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = preferences.clone();
-        Ok(preferences)
+        service.set_preferences_locked(&db.db, &preferences)
     })
     .await
     .map_err(|_| crate::i18n_error::code("OVERLAY_TASK_FAILED"))?
@@ -1498,5 +1531,33 @@ mod tests {
         let stored = read(&store.db).unwrap();
         assert!(!stored.enabled);
         assert_eq!(stored.positions.get("relic-rewards").copied(), Some([100, 120]));
+    }
+
+    #[test]
+    fn set_preferences_and_reset_positions_clear_pending_drag_offsets() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let service = Service::new(&store.db).unwrap();
+        service
+            .pending_positions
+            .lock()
+            .unwrap()
+            .insert("relic-rewards".into(), [120, 80]);
+
+        let reset = Preferences::default();
+        service.set_preferences_locked(&store.db, &reset).unwrap();
+        assert!(service.pending_positions.lock().unwrap().is_empty());
+
+        let drained = std::mem::take(&mut *service.pending_positions.lock().unwrap());
+        service.flush_pending_positions(&store, drained);
+        assert!(service.preferences.lock().unwrap().positions.is_empty());
+        assert!(read(&store.db).unwrap().positions.is_empty());
+
+        service
+            .pending_positions
+            .lock()
+            .unwrap()
+            .insert("trade-whisper".into(), [40, 50]);
+        service.reset_positions(&store.db).unwrap();
+        assert!(service.pending_positions.lock().unwrap().is_empty());
     }
 }

@@ -2,9 +2,8 @@ use super::{
     build_fts5_trigram_query, sanitize_scope, AssistantSessionStore, RRF_K, VECTOR_MATCH_THRESHOLD,
 };
 use crate::semantic_embed::{
-    active_embed_model_id, cosine_similarity, decode_f32_le, embed_local_text,
-    embed_local_text_with_model, encode_f32_le, l2_norm, rrf_fuse, LEGACY_LOCAL_EMBED_MODEL_ID,
-    LOCAL_EMBED_MODEL_ID, MULTILINGUAL_MODEL_ID,
+    cosine_similarity, decode_f32_le, embed_local_text_with_model, encode_f32_le, l2_norm,
+    rrf_fuse, LEGACY_LOCAL_EMBED_MODEL_ID, LOCAL_EMBED_MODEL_ID, MULTILINGUAL_MODEL_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -470,6 +469,18 @@ pub(super) fn init_style_tables(conn: &Connection) -> Result<(), String> {
              tokenize='trigram'
          );
 
+         CREATE TABLE IF NOT EXISTS ordis_style_seed_overrides (
+             account_scope    TEXT NOT NULL,
+             quote_id         TEXT NOT NULL,
+             deleted          INTEGER NOT NULL DEFAULT 0,
+             enabled          INTEGER,
+             user_pinned      INTEGER,
+             scene_tag        TEXT,
+             rhetoric_pattern TEXT,
+             updated_at_ms    INTEGER NOT NULL,
+             PRIMARY KEY (account_scope, quote_id)
+         );
+
          CREATE TABLE IF NOT EXISTS ordis_style_reflections (
              id                    TEXT NOT NULL,
              account_scope         TEXT NOT NULL,
@@ -688,7 +699,37 @@ pub(super) fn init_style_tables(conn: &Connection) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_ordis_style_quotes_lookup
              ON ordis_style_quotes(account_scope, style_profile_id, lang, enabled, scene_tag, mood_tag);
          CREATE INDEX IF NOT EXISTS idx_ordis_style_reflections_lookup
-             ON ordis_style_reflections(account_scope, style_profile_id, lang, created_at_ms DESC);",
+             ON ordis_style_reflections(account_scope, style_profile_id, lang, created_at_ms DESC);
+         INSERT OR IGNORE INTO ordis_style_seed_overrides (
+             account_scope, quote_id, deleted, enabled, user_pinned, scene_tag, rhetoric_pattern, updated_at_ms
+         )
+         SELECT account_scope, id, 1, 0, 0, NULL, NULL, last_seen_at_ms
+         FROM ordis_style_quotes
+         WHERE account_scope != '__global__' AND source = 'tombstone';
+         INSERT OR IGNORE INTO ordis_style_seed_overrides (
+             account_scope, quote_id, deleted, enabled, user_pinned, scene_tag, rhetoric_pattern, updated_at_ms
+         )
+         SELECT account_scope, id, 0, enabled, user_pinned, scene_tag, rhetoric_pattern, last_seen_at_ms
+         FROM ordis_style_quotes
+         WHERE account_scope != '__global__' AND source = 'seed';
+         DELETE FROM ordis_style_quotes_fts
+         WHERE account_scope != '__global__'
+           AND EXISTS (
+               SELECT 1 FROM ordis_style_quotes q
+               WHERE q.account_scope = ordis_style_quotes_fts.account_scope
+                 AND q.id = ordis_style_quotes_fts.quote_id
+                 AND q.source IN ('seed', 'tombstone')
+           );
+         DELETE FROM ordis_style_quote_vectors
+         WHERE account_scope != '__global__'
+           AND EXISTS (
+               SELECT 1 FROM ordis_style_quotes q
+               WHERE q.account_scope = ordis_style_quote_vectors.account_scope
+                 AND q.id = ordis_style_quote_vectors.quote_id
+                 AND q.source IN ('seed', 'tombstone')
+           );
+         DELETE FROM ordis_style_quotes
+         WHERE account_scope != '__global__' AND source IN ('seed', 'tombstone');",
     )
     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
     Ok(())
@@ -773,7 +814,8 @@ pub(super) fn reembed_style_quotes(tx: &Transaction<'_>, active_model: &str) -> 
         let mut stmt = tx
             .prepare(
                 "SELECT account_scope, id, style_profile_id, lang, clean_text, scene_tag, rhetoric_pattern
-                 FROM ordis_style_quotes",
+                 FROM ordis_style_quotes
+                 WHERE source != 'tombstone'",
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         let mapped = stmt
@@ -818,13 +860,13 @@ fn find_near_duplicate_observed(
     account_scope: &str,
     style_profile_id: &str,
     lang: &str,
+    model_id: &str,
     candidate_vec: &[f32],
     candidate_norm: f32,
 ) -> Result<Option<(String, Option<f64>, i64)>, String> {
     if candidate_norm <= 1e-6 {
         return Ok(None);
     }
-    let model_id = active_embed_model_id();
     let mut stmt = conn
         .prepare(
             "SELECT q.id, q.ocr_confidence, q.cadence_chars, v.vector_blob, v.vector_norm
@@ -955,13 +997,14 @@ fn upsert_style_quote_inner_with_cap(
 
     if source == "observed" {
         let embed_input = format!("{} {} {}", clean_text, scene_tag, rhetoric_pattern);
-        let cand_vec = embed_local_text(&embed_input);
+        let (model_id, cand_vec) = embed_local_text_with_model(&embed_input);
         let cand_norm = l2_norm(&cand_vec);
         if let Some((dup_id, prev_conf, prev_chars)) = find_near_duplicate_observed(
             conn,
             &effective_scope,
             &style_profile_id,
             &lang,
+            model_id,
             &cand_vec,
             cand_norm,
         )? {
@@ -1141,7 +1184,7 @@ fn upsert_style_quote_inner_with_cap(
                      WHERE account_scope = ?1
                        AND style_profile_id = ?2
                        AND lang = ?3
-                       AND source != 'seed'
+                       AND source NOT IN ('seed', 'tombstone')
                        AND id != ?5
                      ORDER BY user_pinned DESC, seen_count DESC, quality_score DESC, last_seen_at_ms DESC
                      LIMIT -1 OFFSET ?4",
@@ -1395,26 +1438,27 @@ impl AssistantSessionStore {
         {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                            glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                            has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                            user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
-                     FROM ordis_style_quotes q
-                     WHERE q.account_scope IN (?1, ?2)
-                       AND q.style_profile_id = ?3
-                       AND q.lang = ?4
-                       AND q.enabled = 1
-                       AND q.source != 'tombstone'
-                       AND NOT (
-                           q.account_scope = ?2
-                           AND ?1 != ?2
-                           AND EXISTS (
-                               SELECT 1 FROM ordis_style_quotes o
-                               WHERE o.account_scope = ?1
-                                 AND o.id = q.id
-                                 AND o.source IN ('tombstone', q.source)
-                           )
-                       )",
+                "SELECT q.id, q.account_scope, q.style_profile_id, q.lang, q.source, q.raw_text, q.clean_text,
+                        q.glitch_span,
+                        COALESCE(ov.rhetoric_pattern, q.rhetoric_pattern),
+                        COALESCE(ov.scene_tag, q.scene_tag),
+                        q.mood_tag, q.cadence_chars,
+                        q.has_glitch, q.ocr_confidence, q.quality_score, q.seen_count,
+                        COALESCE(ov.enabled, q.enabled),
+                        COALESCE(ov.user_pinned, q.user_pinned),
+                        q.content_hash, q.first_seen_at_ms, q.last_seen_at_ms
+                 FROM ordis_style_quotes q
+                 LEFT JOIN ordis_style_seed_overrides ov
+                   ON ov.account_scope = ?1
+                  AND ov.quote_id = q.id
+                  AND q.account_scope = ?2
+                  AND ?1 != ?2
+                 WHERE q.account_scope IN (?1, ?2)
+                   AND q.style_profile_id = ?3
+                   AND q.lang = ?4
+                   AND q.source != 'tombstone'
+                   AND COALESCE(ov.deleted, 0) = 0
+                   AND COALESCE(ov.enabled, q.enabled) = 1",
                 )
                 .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
             let rows = stmt
@@ -1468,11 +1512,14 @@ impl AssistantSessionStore {
             for row in rows {
                 let (qscope, qid, blob, _norm) =
                     row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let key = (qscope, qid);
+                if !quotes_by_key.contains_key(&key) {
+                    continue;
+                }
                 let vec = decode_f32_le(&blob);
                 if !vec.is_empty() {
                     let sim = cosine_similarity(&query_vec, &vec);
                     if (sim as f64) >= VECTOR_MATCH_THRESHOLD {
-                        let key = (qscope, qid);
                         vec_scores.insert(key.clone(), sim);
                         vec_ranked.push((key, sim));
                     }
@@ -1592,27 +1639,28 @@ impl AssistantSessionStore {
         if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                            glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                            has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                            user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
+                    "SELECT q.id, q.account_scope, q.style_profile_id, q.lang, q.source, q.raw_text, q.clean_text,
+                            q.glitch_span,
+                            COALESCE(ov.rhetoric_pattern, q.rhetoric_pattern),
+                            COALESCE(ov.scene_tag, q.scene_tag),
+                            q.mood_tag, q.cadence_chars,
+                            q.has_glitch, q.ocr_confidence, q.quality_score, q.seen_count,
+                            COALESCE(ov.enabled, q.enabled),
+                            COALESCE(ov.user_pinned, q.user_pinned),
+                            q.content_hash, q.first_seen_at_ms, q.last_seen_at_ms
                      FROM ordis_style_quotes q
+                     LEFT JOIN ordis_style_seed_overrides ov
+                       ON ov.account_scope = ?1
+                      AND ov.quote_id = q.id
+                      AND q.account_scope = ?2
+                      AND ?1 != ?2
                      WHERE q.account_scope IN (?1, ?2)
                        AND q.style_profile_id = ?3
                        AND q.lang = ?4
                        AND q.source = ?5
                        AND q.source != 'tombstone'
-                       AND NOT (
-                           q.account_scope = ?2
-                           AND ?1 != ?2
-                           AND EXISTS (
-                               SELECT 1 FROM ordis_style_quotes o
-                               WHERE o.account_scope = ?1
-                                 AND o.id = q.id
-                                 AND o.source IN ('tombstone', q.source)
-                           )
-                       )
-                     ORDER BY q.user_pinned DESC, q.seen_count DESC, q.last_seen_at_ms DESC
+                       AND COALESCE(ov.deleted, 0) = 0
+                     ORDER BY COALESCE(ov.user_pinned, q.user_pinned) DESC, q.seen_count DESC, q.last_seen_at_ms DESC
                      LIMIT ?6",
                 )
                 .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
@@ -1628,26 +1676,28 @@ impl AssistantSessionStore {
         } else {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                            glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                            has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                            user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
+                    "SELECT q.id, q.account_scope, q.style_profile_id, q.lang, q.source, q.raw_text, q.clean_text,
+                            q.glitch_span,
+                            COALESCE(ov.rhetoric_pattern, q.rhetoric_pattern),
+                            COALESCE(ov.scene_tag, q.scene_tag),
+                            q.mood_tag, q.cadence_chars,
+                            q.has_glitch, q.ocr_confidence, q.quality_score, q.seen_count,
+                            COALESCE(ov.enabled, q.enabled),
+                            COALESCE(ov.user_pinned, q.user_pinned),
+                            q.content_hash, q.first_seen_at_ms, q.last_seen_at_ms
                      FROM ordis_style_quotes q
+                     LEFT JOIN ordis_style_seed_overrides ov
+                       ON ov.account_scope = ?1
+                      AND ov.quote_id = q.id
+                      AND q.account_scope = ?2
+                      AND ?1 != ?2
                      WHERE q.account_scope IN (?1, ?2)
                        AND q.style_profile_id = ?3
                        AND q.lang = ?4
                        AND q.source != 'tombstone'
-                       AND NOT (
-                           q.account_scope = ?2
-                           AND ?1 != ?2
-                           AND EXISTS (
-                               SELECT 1 FROM ordis_style_quotes o
-                               WHERE o.account_scope = ?1
-                                 AND o.id = q.id
-                                 AND o.source IN ('tombstone', q.source)
-                           )
-                       )
-                     ORDER BY q.user_pinned DESC, CASE WHEN q.source = 'observed' THEN 0 WHEN q.source = 'curated' THEN 1 ELSE 2 END ASC,
+                       AND COALESCE(ov.deleted, 0) = 0
+                     ORDER BY COALESCE(ov.user_pinned, q.user_pinned) DESC,
+                              CASE WHEN q.source = 'observed' THEN 0 WHEN q.source = 'curated' THEN 1 ELSE 2 END ASC,
                               q.seen_count DESC, q.last_seen_at_ms DESC
                      LIMIT ?5",
                 )
@@ -1679,25 +1729,36 @@ impl AssistantSessionStore {
         let tx = conn
             .transaction()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
-        let existing: Option<StyleQuoteRecord> = tx
+        let existing: Option<(StyleQuoteRecord, bool)> = tx
             .query_row(
-                "SELECT id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                        glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                        has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                        user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
-                 FROM ordis_style_quotes
-                 WHERE id = ?1 AND account_scope IN (?2, ?3)
-                 ORDER BY CASE WHEN account_scope = ?2 THEN 0 ELSE 1 END ASC
+                "SELECT q.id, q.account_scope, q.style_profile_id, q.lang, q.source, q.raw_text, q.clean_text,
+                        q.glitch_span,
+                        COALESCE(ov.rhetoric_pattern, q.rhetoric_pattern),
+                        COALESCE(ov.scene_tag, q.scene_tag),
+                        q.mood_tag, q.cadence_chars,
+                        q.has_glitch, q.ocr_confidence, q.quality_score, q.seen_count,
+                        COALESCE(ov.enabled, q.enabled),
+                        COALESCE(ov.user_pinned, q.user_pinned),
+                        q.content_hash, q.first_seen_at_ms, q.last_seen_at_ms,
+                        COALESCE(ov.deleted, 0)
+                 FROM ordis_style_quotes q
+                 LEFT JOIN ordis_style_seed_overrides ov
+                   ON ov.account_scope = ?2
+                  AND ov.quote_id = q.id
+                  AND q.account_scope = ?3
+                  AND ?2 != ?3
+                 WHERE q.id = ?1 AND q.account_scope IN (?2, ?3)
+                 ORDER BY CASE WHEN q.account_scope = ?2 THEN 0 ELSE 1 END ASC
                  LIMIT 1",
                 params![id, safe_scope, GLOBAL_STYLE_SCOPE],
-                map_quote_row,
+                |r| Ok((map_quote_row(r)?, r.get::<_, i64>(21)? != 0)),
             )
             .optional()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
-        let Some(prev) = existing else {
+        let Some((prev, deleted)) = existing else {
             return Ok(false);
         };
-        if prev.source == "tombstone" {
+        if prev.source == "tombstone" || deleted {
             return Ok(false);
         }
         let next_enabled = update.enabled.unwrap_or(prev.enabled);
@@ -1714,37 +1775,28 @@ impl AssistantSessionStore {
             .unwrap_or_else(|| prev.rhetoric_pattern.clone());
         let index_fields_changed =
             next_scene != prev.scene_tag || next_rhetoric != prev.rhetoric_pattern;
-        let changed = if prev.account_scope == GLOBAL_STYLE_SCOPE && safe_scope != GLOBAL_STYLE_SCOPE
-        {
+        let is_global_override =
+            prev.account_scope == GLOBAL_STYLE_SCOPE && safe_scope != GLOBAL_STYLE_SCOPE;
+        let changed = if is_global_override {
             tx.execute(
-                "INSERT INTO ordis_style_quotes (
-                    id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                    glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                    has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                    user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                "INSERT INTO ordis_style_seed_overrides (
+                    account_scope, quote_id, deleted, enabled, user_pinned, scene_tag, rhetoric_pattern, updated_at_ms
+                 ) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_scope, quote_id) DO UPDATE SET
+                    deleted = 0,
+                    enabled = excluded.enabled,
+                    user_pinned = excluded.user_pinned,
+                    scene_tag = excluded.scene_tag,
+                    rhetoric_pattern = excluded.rhetoric_pattern,
+                    updated_at_ms = excluded.updated_at_ms",
                 params![
-                    prev.id,
                     safe_scope,
-                    prev.style_profile_id,
-                    prev.lang,
-                    prev.source,
-                    prev.raw_text,
-                    prev.clean_text,
-                    prev.glitch_span,
-                    next_rhetoric,
-                    next_scene,
-                    prev.mood_tag,
-                    prev.cadence_chars,
-                    if prev.has_glitch { 1 } else { 0 },
-                    prev.ocr_confidence,
-                    prev.quality_score,
-                    prev.seen_count,
+                    prev.id,
                     if next_enabled { 1 } else { 0 },
                     if next_pinned { 1 } else { 0 },
-                    prev.content_hash,
-                    prev.first_seen_at_ms,
-                    prev.last_seen_at_ms,
+                    next_scene,
+                    next_rhetoric,
+                    style_now_ms(),
                 ],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?
@@ -1764,15 +1816,10 @@ impl AssistantSessionStore {
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?
         };
-        let target_scope = if prev.account_scope == GLOBAL_STYLE_SCOPE && safe_scope != GLOBAL_STYLE_SCOPE {
-            &safe_scope
-        } else {
-            &prev.account_scope
-        };
-        if changed > 0 && (index_fields_changed || target_scope != &prev.account_scope) {
+        if changed > 0 && !is_global_override && index_fields_changed {
             sync_style_quote_fts_and_vector(
                 &tx,
-                target_scope,
+                &prev.account_scope,
                 &prev.id,
                 &prev.style_profile_id,
                 &prev.lang,
@@ -1796,64 +1843,46 @@ impl AssistantSessionStore {
         let tx = conn
             .transaction()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
-        let existing: Option<StyleQuoteRecord> = tx
+        let existing: Option<(StyleQuoteRecord, bool)> = tx
             .query_row(
-                "SELECT id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                        glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                        has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                        user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
-                 FROM ordis_style_quotes
-                 WHERE id = ?1 AND account_scope IN (?2, ?3)
-                 ORDER BY CASE WHEN account_scope = ?2 THEN 0 ELSE 1 END ASC
+                "SELECT q.id, q.account_scope, q.style_profile_id, q.lang, q.source, q.raw_text, q.clean_text,
+                        q.glitch_span, q.rhetoric_pattern, q.scene_tag, q.mood_tag, q.cadence_chars,
+                        q.has_glitch, q.ocr_confidence, q.quality_score, q.seen_count, q.enabled,
+                        q.user_pinned, q.content_hash, q.first_seen_at_ms, q.last_seen_at_ms,
+                        COALESCE(ov.deleted, 0)
+                 FROM ordis_style_quotes q
+                 LEFT JOIN ordis_style_seed_overrides ov
+                   ON ov.account_scope = ?2
+                  AND ov.quote_id = q.id
+                  AND q.account_scope = ?3
+                  AND ?2 != ?3
+                 WHERE q.id = ?1 AND q.account_scope IN (?2, ?3)
+                 ORDER BY CASE WHEN q.account_scope = ?2 THEN 0 ELSE 1 END ASC
                  LIMIT 1",
                 params![id, safe_scope, GLOBAL_STYLE_SCOPE],
-                map_quote_row,
+                |r| Ok((map_quote_row(r)?, r.get::<_, i64>(21)? != 0)),
             )
             .optional()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
-        let Some(target) = existing else {
+        let Some((target, already_deleted)) = existing else {
             return Ok(false);
         };
-        if target.source == "tombstone" {
+        if target.source == "tombstone" || already_deleted {
             return Ok(false);
         }
-        let has_global: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM ordis_style_quotes WHERE account_scope = ?1 AND id = ?2)",
-                params![GLOBAL_STYLE_SCOPE, id],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?
-            != 0;
-        let shadow_global = safe_scope != GLOBAL_STYLE_SCOPE
-            && (target.account_scope == GLOBAL_STYLE_SCOPE
-                || (has_global && target.source == "seed"));
+        let shadow_global =
+            safe_scope != GLOBAL_STYLE_SCOPE && target.account_scope == GLOBAL_STYLE_SCOPE;
         let changed = if shadow_global {
-            let now_ms = style_now_ms();
-            let tomb_hash = format!("__tombstone__:{id}");
             tx.execute(
-                "INSERT INTO ordis_style_quotes (
-                    id, account_scope, style_profile_id, lang, source, raw_text, clean_text,
-                    glitch_span, rhetoric_pattern, scene_tag, mood_tag, cadence_chars,
-                    has_glitch, ocr_confidence, quality_score, seen_count, enabled,
-                    user_pinned, content_hash, first_seen_at_ms, last_seen_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, 'tombstone', '', '', NULL, 'deadpan', 'orbiter_idle', 'idle', 0, 0, NULL, 0.0, 0, 0, 0, ?5, ?6, ?6)
-                 ON CONFLICT(account_scope, id) DO UPDATE SET
-                    source = 'tombstone',
-                    raw_text = '',
-                    clean_text = '',
+                "INSERT INTO ordis_style_seed_overrides (
+                    account_scope, quote_id, deleted, enabled, user_pinned, scene_tag, rhetoric_pattern, updated_at_ms
+                 ) VALUES (?1, ?2, 1, 0, 0, NULL, NULL, ?3)
+                 ON CONFLICT(account_scope, quote_id) DO UPDATE SET
+                    deleted = 1,
                     enabled = 0,
                     user_pinned = 0,
-                    content_hash = excluded.content_hash,
-                    last_seen_at_ms = excluded.last_seen_at_ms",
-                params![
-                    id,
-                    safe_scope,
-                    target.style_profile_id,
-                    target.lang,
-                    tomb_hash,
-                    now_ms,
-                ],
+                    updated_at_ms = excluded.updated_at_ms",
+                params![safe_scope, id, style_now_ms()],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?
         } else {
@@ -1864,20 +1893,15 @@ impl AssistantSessionStore {
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?
         };
-        let cleanup_scope = if shadow_global {
-            &safe_scope
-        } else {
-            &target.account_scope
-        };
-        if changed > 0 {
+        if changed > 0 && !shadow_global {
             tx.execute(
                 "DELETE FROM ordis_style_quotes_fts WHERE account_scope = ?1 AND quote_id = ?2",
-                params![cleanup_scope, id],
+                params![target.account_scope, id],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
             tx.execute(
                 "DELETE FROM ordis_style_quote_vectors WHERE account_scope = ?1 AND quote_id = ?2",
-                params![cleanup_scope, id],
+                params![target.account_scope, id],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         }
@@ -2238,6 +2262,7 @@ pub async fn ordis_style_reflection_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic_embed::{active_embed_model_id, embed_local_text};
     use std::path::Path;
 
     fn sample_quote(id: Option<&str>, source: &str, text: &str, scene: &str) -> StyleQuoteUpsertInput {
@@ -2855,5 +2880,115 @@ mod tests {
             )
             .unwrap();
         assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn global_seed_override_never_conflicts_with_account_quote_or_swallows_upserts() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let text = "指挥官，您的铸造厂刚刚完成了一项制造任务。";
+        store
+            .style_quote_seed_batch(
+                Some("acc-1"),
+                &[sample_quote(Some("seed_dup_1"), "seed", text, "foundry")],
+            )
+            .unwrap();
+        let observed = store
+            .style_quote_upsert(
+                Some("acc-1"),
+                &sample_quote(Some("obs_dup_1"), "observed", text, "foundry"),
+            )
+            .unwrap();
+        assert_eq!(observed.source, "observed");
+        assert!(store
+            .style_quote_update(
+                Some("acc-1"),
+                "seed_dup_1",
+                &StyleQuoteUpdateInput {
+                    enabled: Some(false),
+                    user_pinned: Some(true),
+                    scene_tag: Some("rare_drop".into()),
+                    rhetoric_pattern: None,
+                },
+            )
+            .unwrap());
+
+        let text2 = "指挥官，新的虚空遗物开启结果已记录。";
+        store
+            .style_quote_seed_batch(
+                Some("acc-1"),
+                &[sample_quote(Some("seed_dup_2"), "seed", text2, "relic")],
+            )
+            .unwrap();
+        assert!(store
+            .style_quote_update(
+                Some("acc-1"),
+                "seed_dup_2",
+                &StyleQuoteUpdateInput {
+                    enabled: Some(false),
+                    user_pinned: None,
+                    scene_tag: None,
+                    rhetoric_pattern: None,
+                },
+            )
+            .unwrap());
+        let curated = store
+            .style_quote_upsert(
+                Some("acc-1"),
+                &sample_quote(Some("cur_dup_2"), "curated", text2, "relic"),
+            )
+            .unwrap();
+        assert_eq!(curated.source, "curated");
+        assert!(curated.enabled);
+    }
+
+    #[test]
+    fn deleted_global_seed_survives_bucket_eviction_reembed_and_does_not_crowd_vector_search() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let mut seeds = Vec::new();
+        for i in 0..26 {
+            seeds.push(sample_quote(
+                Some(&format!("seed_del_{i}")),
+                "seed",
+                &format!("指挥官，铸造厂核心提示第 {i} 号已就绪。"),
+                "foundry",
+            ));
+        }
+        store.style_quote_seed_batch(Some("acc-t"), &seeds).unwrap();
+        for i in 0..25 {
+            assert!(store
+                .style_quote_delete(Some("acc-t"), &format!("seed_del_{i}"))
+                .unwrap());
+        }
+        {
+            let conn = store.db.lock().unwrap();
+            for i in 0..4 {
+                let input = sample_quote(
+                    Some(&format!("obs_ev_{i}")),
+                    "observed",
+                    &format!("指挥官，铸造厂专属记录第 {i} 条。"),
+                    "foundry",
+                );
+                upsert_style_quote_inner_with_cap(&conn, "acc-t", &input, false, 2).unwrap();
+            }
+        }
+        let listed = store
+            .style_quote_list(Some("acc-t"), "ordis", "zh", None, 100)
+            .unwrap();
+        assert!(!listed.iter().any(|q| q.id == "seed_del_0"));
+        assert!(listed.iter().any(|q| q.id == "seed_del_25"));
+
+        let hits = store
+            .style_quote_search(
+                Some("acc-t"),
+                "ordis",
+                "zh",
+                "指挥官，铸造厂核心提示",
+                Some("foundry"),
+                None,
+                5,
+            )
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| !h.quote.id.starts_with("seed_del_") || h.quote.id == "seed_del_25"));
     }
 }

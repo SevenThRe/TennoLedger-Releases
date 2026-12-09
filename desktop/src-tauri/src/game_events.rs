@@ -2033,8 +2033,11 @@ impl Watcher {
             let mut initialized = false;
             let mut last_pid = None;
             let mut last_disk_poll: Option<Instant> = None;
+            let mut disk_has_more = false;
             while !stopped.load(Ordering::SeqCst) {
-                let wait = if live.is_active() {
+                let wait = if disk_has_more {
+                    Duration::from_millis(10)
+                } else if live.is_active() {
                     Duration::from_millis(250)
                 } else {
                     Duration::from_millis(500)
@@ -2053,6 +2056,7 @@ impl Watcher {
                     || current != binding
                     || !batch.active
                     || batch.dropped > 0
+                    || disk_has_more
                     || pid_changed
                     || last_disk_poll.is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
                 if check_disk {
@@ -2076,6 +2080,7 @@ impl Watcher {
                         line_offset = offset;
                         pending.clear();
                         discard = false;
+                        disk_has_more = false;
                         parser = Parser::default();
                         parser.local_player_name =
                             crate::player_identity::read(&path).map(|id| id.name);
@@ -2088,6 +2093,7 @@ impl Watcher {
                         offset = meta.len();
                         pending.clear();
                         dedup.clear();
+                        disk_has_more = false;
                         live.skip_to_latest();
                         last_disk_poll = Some(Instant::now());
                         continue;
@@ -2096,50 +2102,64 @@ impl Watcher {
                         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
                     dedup.clear_disk_fed();
-                    let mut bytes = vec![];
+                    const CHUNK_BYTES: u64 = 262_144;
+                    const MAX_TICK_CATCHUP_BYTES: u64 = 16 * 1024 * 1024;
+                    let mut total_read = 0u64;
+                    let file_len = meta.len();
                     if file.seek(SeekFrom::Start(offset)).is_ok() {
-                        let _ = file.take(262144).read_to_end(&mut bytes);
-                    }
-                    for byte in bytes {
-                        offset += 1;
-                        if byte != b'\n' {
-                            if !discard {
-                                if pending.len() < 65536 {
-                                    pending.push(byte);
-                                } else {
-                                    pending.clear();
-                                    parser.trade = None;
-                                    discard = true;
-                                }
+                        while offset < file_len && total_read < MAX_TICK_CATCHUP_BYTES {
+                            let to_read = CHUNK_BYTES.min(MAX_TICK_CATCHUP_BYTES - total_read);
+                            let mut bytes = Vec::new();
+                            if (&file).take(to_read).read_to_end(&mut bytes).is_err()
+                                || bytes.is_empty()
+                            {
+                                break;
                             }
-                            continue;
+                            total_read += bytes.len() as u64;
+                            for byte in bytes {
+                                offset += 1;
+                                if byte != b'\n' {
+                                    if !discard {
+                                        if pending.len() < 65536 {
+                                            pending.push(byte);
+                                        } else {
+                                            pending.clear();
+                                            parser.trade = None;
+                                            discard = true;
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if discard {
+                                    discard = false;
+                                    pending.clear();
+                                    line_offset = offset;
+                                    continue;
+                                }
+                                let line = String::from_utf8_lossy(&pending).into_owned();
+                                pending.clear();
+                                crate::ordis_subtitle_observer::notify_transmission_hint(&app, &line);
+                                let at = chrono::Utc::now();
+                                let events =
+                                    feed_disk_line(&mut parser, &mut dedup, &line, line_offset, at);
+                                if !events.is_empty() {
+                                    dispatch_events(
+                                        &app,
+                                        scope,
+                                        stamp,
+                                        parser.era.as_deref(),
+                                        &catalog,
+                                        events,
+                                        at,
+                                    );
+                                }
+                                line_offset = offset;
+                            }
                         }
-                        if discard {
-                            discard = false;
-                            pending.clear();
-                            line_offset = offset;
-                            continue;
-                        }
-                        let line = String::from_utf8_lossy(&pending).into_owned();
-                        pending.clear();
-                        crate::ordis_subtitle_observer::notify_transmission_hint(&app, &line);
-                        let at = chrono::Utc::now();
-                        let events =
-                            feed_disk_line(&mut parser, &mut dedup, &line, line_offset, at);
-                        if !events.is_empty() {
-                            dispatch_events(
-                                &app,
-                                scope,
-                                stamp,
-                                parser.era.as_deref(),
-                                &catalog,
-                                events,
-                                at,
-                            );
-                        }
-                        line_offset = offset;
                     }
-                    if !batch.lines.is_empty() {
+                    let caught_up = offset >= file_len;
+                    disk_has_more = !caught_up;
+                    if caught_up && !batch.lines.is_empty() {
                         for entry in &batch.lines {
                             crate::ordis_subtitle_observer::notify_transmission_hint(&app, &entry.text);
                         }
@@ -2214,14 +2234,15 @@ fn recent_whisper_partner(scope: &str) -> Option<String> {
     (ts.elapsed() <= Duration::from_secs(45)).then(|| player.clone())
 }
 
-fn extract_delimited_item(text: &str) -> Option<(&str, &str)> {
+fn extract_delimited_item(text: &str) -> Option<(&str, &str, &str)> {
     for (open, close) in [('"', '"'), ('“', '”'), ('[', ']'), ('【', '】')] {
         if let Some(start) = text.find(open) {
+            let before = &text[..start];
             let rest = &text[start + open.len_utf8()..];
             if let Some(end) = rest.find(close) {
                 let item = rest[..end].trim();
                 if !item.is_empty() && item.chars().count() <= 120 {
-                    return Some((item, &rest[end + close.len_utf8()..]));
+                    return Some((before, item, &rest[end + close.len_utf8()..]));
                 }
             }
         }
@@ -2230,9 +2251,17 @@ fn extract_delimited_item(text: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_first_u64_before_unit(text: &str, units: &[&str]) -> Option<u64> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     for unit in units {
-        if let Some(pos) = lower.find(unit) {
+        let ascii_word = unit.bytes().all(|b| b.is_ascii_alphabetic());
+        for (pos, _) in lower.match_indices(unit) {
+            if ascii_word {
+                if let Some(next_ch) = lower[pos + unit.len()..].chars().next() {
+                    if next_ch.is_ascii_alphabetic() {
+                        continue;
+                    }
+                }
+            }
             let before = lower[..pos].trim_end();
             let digits: String = before
                 .chars()
@@ -2242,6 +2271,15 @@ fn parse_first_u64_before_unit(text: &str, units: &[&str]) -> Option<u64> {
                 .chars()
                 .rev()
                 .collect();
+            if digits.is_empty() {
+                continue;
+            }
+            let prefix_before_digits = &before[..before.len() - digits.len()];
+            if let Some(prev_ch) = prefix_before_digits.chars().next_back() {
+                if prev_ch.is_ascii_alphabetic() {
+                    continue;
+                }
+            }
             if let Ok(val) = digits.parse::<u64>() {
                 if val > 0 && val <= 1_000_000_000 {
                     return Some(val);
@@ -2252,24 +2290,40 @@ fn parse_first_u64_before_unit(text: &str, units: &[&str]) -> Option<u64> {
     None
 }
 
-fn parse_optional_quantity(text: &str) -> u32 {
-    let lower = text.to_lowercase();
+fn parse_explicit_quantity(text: &str) -> Option<u32> {
+    let lower = text.to_ascii_lowercase();
     for marker in ["quantity:", "quantity ", "×", "x"] {
-        if let Some(pos) = lower.find(marker) {
+        let starts_ascii = marker.bytes().next().is_some_and(|b| b.is_ascii_alphabetic());
+        for (pos, _) in lower.match_indices(marker) {
+            if starts_ascii {
+                if let Some(prev_ch) = lower[..pos].chars().next_back() {
+                    if prev_ch.is_ascii_alphabetic() {
+                        continue;
+                    }
+                }
+            }
             let after = lower[pos + marker.len()..].trim_start();
             let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                continue;
+            }
+            if let Some(next_ch) = after[digits.len()..].chars().next() {
+                if next_ch.is_ascii_alphabetic() {
+                    continue;
+                }
+            }
             if let Ok(qty) = digits.parse::<u32>() {
                 if (1..=999).contains(&qty) {
-                    return qty;
+                    return Some(qty);
                 }
             }
         }
     }
-    1
+    None
 }
 
 pub(crate) fn parse_wm_trade_inquiry(text: &str) -> Option<(String, String, u64, u32)> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let (intent, after_intent) = if let Some(pos) = lower.find("want to buy") {
         ("buy", &text[pos + "want to buy".len()..])
     } else if let Some(pos) = lower.find("would like to buy") {
@@ -2287,9 +2341,11 @@ pub(crate) fn parse_wm_trade_inquiry(text: &str) -> Option<(String, String, u64,
     } else {
         return None;
     };
-    let (item_name, tail) = extract_delimited_item(after_intent)?;
+    let (before_item, item_name, tail) = extract_delimited_item(after_intent)?;
     let platinum = parse_first_u64_before_unit(tail, &["platinum", "plat", "白金", "p"])?;
-    let quantity = parse_optional_quantity(tail);
+    let quantity = parse_explicit_quantity(tail)
+        .or_else(|| parse_explicit_quantity(before_item))
+        .unwrap_or(1);
     Some((intent.to_owned(), item_name.to_owned(), platinum, quantity))
 }
 
@@ -2361,22 +2417,35 @@ pub(crate) fn notify_trade_whisper(
 }
 
 #[tauri::command]
-pub fn game_recent_trade_finishes(
+pub async fn game_recent_trade_finishes(
     expected_scope: String,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<Finished>, String> {
-    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    initialize(&db.db)?;
-    let since = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
-    let mut q=db.db.prepare("SELECT payload FROM confirmed_game_events WHERE scope=?1 AND kind='trade' AND captured_at>=?2 ORDER BY captured_at DESC LIMIT 100").map_err(|e|e.to_string())?;
-    let rows = q
-        .query_map(rusqlite::params![expected_scope, since], |r| {
-            r.get::<_, String>(0)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        initialize(&db.db)?;
+        let since = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
+        let mut q = db
+            .db
+            .prepare("SELECT payload FROM confirmed_game_events WHERE scope=?1 AND kind='trade' AND captured_at>=?2 ORDER BY captured_at DESC LIMIT 100")
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(rusqlite::params![expected_scope, since], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        rows.map(|r| {
+            serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         })
-        .map_err(|e| e.to_string())?;
-    rows.map(|r| serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string()))
         .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[cfg(test)]
 mod tests {
@@ -3796,5 +3865,46 @@ mod tests {
         let ev2 = feed_live_lines(&mut parser, &mut dedup, &live_batch, at);
         dedup.clear_disk_fed();
         assert_eq!(ev2.len(), 1);
+    }
+
+    #[test]
+    fn parse_wm_trade_inquiry_handles_unicode_case_fold_and_p_x_words() {
+        assert_eq!(parse_wm_trade_inquiry("İwant to buy"), None);
+        assert_eq!(
+            parse_wm_trade_inquiry("İwant to buy：\"Torid\" 10p"),
+            Some(("buy".into(), "Torid".into(), 10, 1))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry("KKKKKKK想要 want to buy [Serration] 15p"),
+            Some(("buy".into(), "Serration".into(), 15, 1))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(r#"Hi! I want to buy: "Wisp Prime Chassis" price 15p"#),
+            Some(("buy".into(), "Wisp Prime Chassis".into(), 15, 1))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(r#"I want to buy [Serration] please 20p"#),
+            Some(("buy".into(), "Serration".into(), 20, 1))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(r#"Hi! I want to buy: "Mesa Prime Set" (PC) 65p"#),
+            Some(("buy".into(), "Mesa Prime Set".into(), 65, 1))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(
+                r#"Hi! I want to buy: "Serration" for 100 platinum (max rank) x2"#
+            ),
+            Some(("buy".into(), "Serration".into(), 100, 2))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(r#"Hi! I want to buy: "Arcane Energize" for 50p thx x3"#),
+            Some(("buy".into(), "Arcane Energize".into(), 50, 3))
+        );
+        assert_eq!(
+            parse_wm_trade_inquiry(
+                r#"Hi! I want to buy: x4 "Axi A10 Relic (Radiant)" for 25 platinum. (warframe.market)"#
+            ),
+            Some(("buy".into(), "Axi A10 Relic (Radiant)".into(), 25, 4))
+        );
     }
 }

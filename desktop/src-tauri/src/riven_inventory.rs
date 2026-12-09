@@ -109,7 +109,19 @@ fn resolved_weapon_category(
     catalog_category: Option<&str>,
     current: Option<&str>,
 ) -> Option<String> {
-    if compat.contains("/Archwing/") || current == Some("arch") {
+    if current == Some("arch")
+        || (compat.contains("/Archwing/")
+            && !matches!(
+                current,
+                Some("melee" | "rifle" | "shotgun" | "pistol" | "kitgun" | "zaw")
+            )
+            && !catalog_category.is_some_and(|c| {
+                matches!(
+                    c.to_ascii_lowercase().as_str(),
+                    "melee" | "rifle" | "shotgun" | "pistol" | "kitgun" | "zaw"
+                )
+            }))
+    {
         return Some("arch".into());
     }
     if compat.contains("/SentinelWeapons/")
@@ -249,17 +261,17 @@ pub struct RivenChallenge {
     pub required: Option<f64>,
 }
 fn veiled_challenge(fp:&Value,t:&Value,raw:bool)->RivenChallenge {
-    if raw {return RivenChallenge{id:"PREVEILED_ID".into(),group:"尚未生成挑战".into(),description:"装备紫卡以揭示挑战".into(),progress:None,required:None};}
+    if raw {return RivenChallenge{id:"PREVEILED_ID".into(),group:"Challenge not generated".into(),description:"Equip this Riven to reveal its challenge".into(),progress:None,required:None};}
     let challenge=&fp["challenge"];
     let id=challenge["Type"].as_str().unwrap_or("UNKNOWN");
     let data=&t["challenges"][id];
-    let template=data["description"].as_str().unwrap_or("未知挑战");
+    let template=data["description"].as_str().unwrap_or("Unknown challenge");
     let required=challenge["Required"].as_f64().filter(|x|x.is_finite()&&*x>=0.0);
     let progress=challenge["Progress"].as_f64().filter(|x|x.is_finite()&&*x>=0.0);
     let mut description=template.replace("|COUNT|",&required.map(|x|x.to_string()).unwrap_or("—".into()));
     if let Some(complication)=challenge["Complication"].as_str().filter(|s|!s.is_empty()) {
         description.push(' ');
-        description.push_str(data["complications"][complication]["description"].as_str().unwrap_or("（未知附加条件）"));
+        description.push_str(data["complications"][complication]["description"].as_str().unwrap_or("(Unknown condition)"));
     }
     RivenChallenge{id:id.into(),group:template.replace("|COUNT| ",""),description,progress,required}
 }
@@ -975,5 +987,31 @@ mod tests {
             validate(&unquarantined).unwrap_err(),
             "ERR::RIVEN_INVENTORY_INVALID"
         );
+    }
+
+    #[test]
+    fn corufell_resolves_to_melee_and_preveiled_uses_canonical_english() {
+        assert_eq!(
+            resolved_weapon_category(
+                "/Lotus/Weapons/Tenno/Archwing/Melee/ExaltedArchScythe/ExaltedAWScytheWeapon",
+                Some("Melee"),
+                Some("melee"),
+            )
+            .as_deref(),
+            Some("melee")
+        );
+        assert_eq!(
+            resolved_weapon_category(
+                "/Lotus/Weapons/Tenno/Archwing/Primary/ArchwingRifle",
+                Some("Arch-Gun"),
+                Some("arch"),
+            )
+            .as_deref(),
+            Some("arch")
+        );
+        let raw = veiled_challenge(&Value::Null, &Value::Null, true);
+        assert_eq!(raw.id, "PREVEILED_ID");
+        assert!(raw.group.is_ascii());
+        assert!(raw.description.is_ascii());
     }
 }

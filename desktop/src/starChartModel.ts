@@ -702,6 +702,202 @@ export function factionVisualProfile(
   };
 }
 
+export type DuviriMoodKey = 'fear' | 'joy' | 'anger' | 'envy' | 'sorrow';
+
+export const DUVIRI_MOOD_ORDER: readonly DuviriMoodKey[] = ['fear', 'joy', 'anger', 'envy', 'sorrow'];
+
+export type DuviriMoodProfile = {
+  key: DuviriMoodKey;
+  zh: string;
+  en: string;
+  courtierZh: string;
+  courtierEn: string;
+  accentColor: string;
+  buttonArtUrl: string;
+  bannerUrl: string;
+  damageIcon: DamageTipIcon;
+  kullervoAvailable: boolean;
+  archarborAvailable: boolean;
+};
+
+const DUVIRI_MOOD_PROFILES: Record<DuviriMoodKey, DuviriMoodProfile> = {
+  joy: {
+    key: 'joy',
+    zh: '喜悦',
+    en: 'Joy',
+    courtierZh: '玛蒂拉',
+    courtierEn: 'Mathila',
+    accentColor: '#e8c86e',
+    buttonArtUrl: '/starchart/nav-duviri-joy.webp',
+    bannerUrl: '/starchart/banners/duviri-joy.webp',
+    damageIcon: DMG_ICON.radiation,
+    kullervoAvailable: false,
+    archarborAvailable: true,
+  },
+  anger: {
+    key: 'anger',
+    zh: '愤怒',
+    en: 'Anger',
+    courtierZh: '洛顿',
+    courtierEn: 'Lodun',
+    accentColor: '#e86848',
+    buttonArtUrl: '/starchart/nav-duviri-anger.webp',
+    bannerUrl: '/starchart/banners/duviri-anger.webp',
+    damageIcon: DMG_ICON.heat,
+    kullervoAvailable: true,
+    archarborAvailable: false,
+  },
+  envy: {
+    key: 'envy',
+    zh: '嫉妒',
+    en: 'Envy',
+    courtierZh: '邦巴斯汀',
+    courtierEn: 'Bombastine',
+    accentColor: '#76c864',
+    buttonArtUrl: '/starchart/nav-duviri-envy.webp',
+    bannerUrl: '/starchart/banners/duviri-envy.webp',
+    damageIcon: DMG_ICON.toxin,
+    kullervoAvailable: false,
+    archarborAvailable: true,
+  },
+  sorrow: {
+    key: 'sorrow',
+    zh: '悲伤',
+    en: 'Sorrow',
+    courtierZh: '露西妮亚',
+    courtierEn: 'Luscinia',
+    accentColor: '#9eb4c4',
+    buttonArtUrl: '/starchart/nav-duviri-sorrow.webp',
+    bannerUrl: '/starchart/banners/duviri-sorrow.webp',
+    damageIcon: DMG_ICON.cold,
+    kullervoAvailable: true,
+    archarborAvailable: true,
+  },
+  fear: {
+    key: 'fear',
+    zh: '恐惧',
+    en: 'Fear',
+    courtierZh: '赛瑟尔',
+    courtierEn: 'Sythel',
+    accentColor: '#5ec8e8',
+    buttonArtUrl: '/starchart/nav-duviri-fear.webp',
+    bannerUrl: '/starchart/banners/duviri-fear.webp',
+    damageIcon: DMG_ICON.electricity,
+    kullervoAvailable: true,
+    archarborAvailable: false,
+  },
+};
+
+export function normalizeDuviriMood(mood: string): DuviriMoodKey {
+  const m = mood.toLowerCase();
+  if (m === 'joy' || m === 'anger' || m === 'envy' || m === 'sorrow' || m === 'fear') return m;
+  return 'fear';
+}
+
+export function duviriMoodProfile(mood: string): DuviriMoodProfile {
+  return DUVIRI_MOOD_PROFILES[normalizeDuviriMood(mood)];
+}
+
+export type DuviriSpiralGate = {
+  gateKey: 'kullervo' | 'archarbor';
+  allowedMoods: readonly DuviriMoodKey[];
+  islandZh: string;
+  islandEn: string;
+  noteZh: string;
+  noteEn: string;
+};
+
+export const DUVIRI_KULLERVO_GATE: DuviriSpiralGate = {
+  gateKey: 'kullervo',
+  allowedMoods: ['anger', 'sorrow', 'fear'],
+  islandZh: '库勒沃的牢房',
+  islandEn: "Kullervo's Hold",
+  noteZh: '仅愤怒 / 悲伤 / 恐惧心旋出现',
+  noteEn: 'Anger / Sorrow / Fear spirals only',
+};
+
+export const DUVIRI_ARCHARBOR_GATE: DuviriSpiralGate = {
+  gateKey: 'archarbor',
+  allowedMoods: ['joy', 'envy', 'sorrow'],
+  islandZh: '阿克港谜题岛',
+  islandEn: 'Archarbor Puzzle',
+  noteZh: '阿克港仅喜悦 / 嫉妒 / 悲伤出现',
+  noteEn: 'Archarbor spawns in Joy / Envy / Sorrow',
+};
+
+export function classifyDuviriItemGate(itemId: string, nodeRaw = ''): DuviriSpiralGate | null {
+  const leaf = itemId.split('/').at(-1) ?? itemId;
+  if (
+    /^PaxDuviricus/i.test(leaf) ||
+    /^DuviriKullervoDropItem$/i.test(leaf) ||
+    /kullervo/i.test(nodeRaw)
+  ) {
+    return DUVIRI_KULLERVO_GATE;
+  }
+  if (
+    /^DaxDuviriAsymmetricalLongBow/i.test(leaf) ||
+    /^DuviriPuzzleItem$/i.test(leaf) ||
+    /archarbor|enigma/i.test(nodeRaw)
+  ) {
+    return DUVIRI_ARCHARBOR_GATE;
+  }
+  return null;
+}
+
+export type DuviriGateStatus = {
+  gate: DuviriSpiralGate;
+  availableNow: boolean;
+  waitMs: number;
+  nextOpenMood: DuviriMoodKey;
+};
+
+const DUVIRI_STEP_MS = 7200000;
+
+export function evaluateDuviriGate(
+  gate: DuviriSpiralGate,
+  currentMood: DuviriMoodKey,
+  expiryIso: string,
+  nowMs: number,
+): DuviriGateStatus {
+  if (gate.allowedMoods.includes(currentMood)) {
+    return {
+      gate,
+      availableNow: true,
+      waitMs: 0,
+      nextOpenMood: currentMood,
+    };
+  }
+  const curIdx = DUVIRI_MOOD_ORDER.indexOf(currentMood);
+  const remCurrent = Math.max(0, new Date(expiryIso).getTime() - nowMs);
+  for (let step = 1; step <= DUVIRI_MOOD_ORDER.length; step++) {
+    const candidate = DUVIRI_MOOD_ORDER[(curIdx + step) % DUVIRI_MOOD_ORDER.length];
+    if (gate.allowedMoods.includes(candidate)) {
+      return {
+        gate,
+        availableNow: false,
+        waitMs: remCurrent + (step - 1) * DUVIRI_STEP_MS,
+        nextOpenMood: candidate,
+      };
+    }
+  }
+  return {
+    gate,
+    availableNow: false,
+    waitMs: remCurrent,
+    nextOpenMood: gate.allowedMoods[0],
+  };
+}
+
+export function formatSpiralDuration(ms: number, en: boolean): string {
+  const totalMin = Math.max(0, Math.ceil(ms / 60000));
+  if (totalMin < 1) return en ? '<1m' : '<1分';
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h <= 0) return en ? `${m}m` : `${m}分`;
+  if (m === 0) return en ? `${h}h` : `${h}小时`;
+  return en ? `${h}h ${m}m` : `${h}小时${m}分`;
+}
+
 export type PlanetMapEdge3D = {
   id: string;
   from: string;

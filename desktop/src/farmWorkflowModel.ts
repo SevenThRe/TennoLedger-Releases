@@ -220,7 +220,7 @@ export const PLANET_DEFS: readonly PlanetDef[] = [
   { key: 'Kuva Fortress', en: 'Kuva Fortress', zh: '赤毒要塞', aliases: ['kuva fortress', '赤毒要塞'] },
   { key: 'Zariman', en: 'Zariman', zh: '扎里曼', aliases: ['zariman', '扎里曼'] },
   { key: 'Entrati Labs', en: 'Entrati Labs', zh: '英择谛实验室', aliases: ['entrati labs', '英择谛实验室', 'sanctum anatomica', '解剖圣所', 'albrecht'] },
-  { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程'] },
+  { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程', "kullervo's hold", 'kullervo', 'archarbor', 'orowyrm', '库勒沃', '阿克港'] },
   { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', '霍瓦尼亚', '1999'] },
   { key: 'Veil', en: 'Veil Proxima', zh: '面纱比邻星', aliases: ['veil', 'veil proxima', '面纱比邻星', 'railjack', '九重天'] },
 ];
@@ -491,6 +491,7 @@ export function buildWorkflowSourceIndex(input: {
           relicOwnedCount: null,
         });
       } else {
+        if (/^in-game missions\s*\/\s*vendor offerings$/i.test(parsed.nodeRaw)) continue;
         const actKey = `activity:${parsed.nodeRaw.toLowerCase()}`;
         upsertOption({
           stationKey: actKey,
@@ -670,7 +671,6 @@ const VENDOR_PATTERNS: readonly { re: RegExp; en: string; zh: string }[] = [
   { re: /^IronframeBlueprint$/i, en: 'Fortuna · Vox Solaris (Little Duck)', zh: '福尔图娜 · 索拉里斯之声 (小鸭)' },
   { re: /^Trapper(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: 'Nightwave Cred Offerings', zh: '午夜电波声望商店' },
   { re: /^Styanax(Blueprint|(Helmet|Chassis|Systems)(Blueprint|Component))$/i, en: "Kahl's Garrison (Chipper)", zh: '卡尔驻军 (奇普)' },
-  { re: /^(PaxDuviricus|DuviriDragonDropItem)/i, en: 'Duviri · Acrithis', zh: '双衍王境 · 亚克里斯' },
   { re: /^(ThanotechBlueprint|NecromechBlueprint)$/i, en: 'Deimos · Necraloid', zh: '火卫二 · 殁世械灵' },
   { re: /^ConcreteFrameBlueprint$/i, en: 'Deimos · Cavia (Bird 3) / Quest', zh: '火卫二 · 科维兽 (鸟三) / 任务' },
   { re: /^Cyte09Blueprint$/i, en: 'Höllvania · The Hex (Amir) / Quest', zh: '霍瓦尼亚 · 六人组 (阿米尔) / 任务' },
@@ -772,7 +772,77 @@ export function classifyNonDropSource(
     };
   }
 
-  // 4. Syndicate / Hub Vendors (Vox Solaris, Nightwave, Kahl, Acrithis, Necraloid, Cavia, Hex)
+  // 3b. Duviri Spiral-gated equipment & resources (Kullervo/Rauta, Cinta, Pathos Clamps, Duviri flora)
+  if (/^PaxDuviricus/i.test(leaf) || /^DuviriKullervoDropItem$/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: "Duviri · Kullervo's Hold (Acrithis)",
+      nodeRawZh: '双衍王境 · 库勒沃的牢房 (亚克里斯)',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (/^DaxDuviriAsymmetricalLongBow/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Enigma Puzzles (Archarbor)',
+      nodeRawZh: '双衍王境 · 奥理谜题 (阿克港)',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (/^DuviriDragonDropItem$/i.test(leaf)) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Orowyrm',
+      nodeRawZh: '双衍王境 · 奥罗金巨龙',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+  if (
+    itemId.includes('/Gameplay/Duviri/') ||
+    /^DaxDuviri(MaceShield|TwoHandedKatana|Polearm|Hammer|Katana)/i.test(leaf) ||
+    /^DuviriDualSwords/i.test(leaf)
+  ) {
+    return {
+      stationKey: 'planet:Duviri',
+      stationKind: 'planet',
+      planetKey: 'Duviri',
+      stationNameEn: 'Duviri',
+      stationNameZh: '双衍王境',
+      nodeRaw: 'Duviri · Landscape / Acrithis',
+      nodeRawZh: '双衍王境 · 探索 / 亚克里斯',
+      rotation: null,
+      chance: null,
+      isPlanetPool: false,
+      relicName: null,
+      relicOwnedCount: null,
+    };
+  }
+
+  // 4. Syndicate / Hub Vendors (Vox Solaris, Nightwave, Kahl, Necraloid, Cavia, Hex)
   for (const vp of VENDOR_PATTERNS) {
     if (vp.re.test(leaf)) {
       return {

@@ -14,9 +14,16 @@ import {
 import type { DemandCatalog } from '../src/resourceDemand.ts';
 import {
   buildPlanetNodeMap3D,
+  classifyDuviriItemGate,
   computeCursorZoomPan,
   computePlanetFocusPose3D,
+  DUVIRI_ARCHARBOR_GATE,
+  DUVIRI_KULLERVO_GATE,
+  DUVIRI_MOOD_ORDER,
+  duviriMoodProfile,
+  evaluateDuviriGate,
   factionVisualProfile,
+  formatSpiralDuration,
   missionIconPath,
   normalizeStarChartPlanetKey,
   planetLevelRange,
@@ -413,4 +420,49 @@ test('planetLevelRange computes real Warframe enemy level bounds while skipping 
   };
   assert.deepEqual(planetLevelRange('Saturn', data), { minLevel: 21, maxLevel: 26 });
   assert.equal(planetLevelRange('Mercury', data), null);
+});
+
+test('Duviri mood profiles map all 5 spirals to distinct assets and accurately gate Kullervo and Cinta', () => {
+  for (const mood of DUVIRI_MOOD_ORDER) {
+    const p = duviriMoodProfile(mood);
+    assert.equal(p.key, mood);
+    assert.equal(p.buttonArtUrl, `/starchart/nav-duviri-${mood}.webp`);
+    assert.equal(p.bannerUrl, `/starchart/banners/duviri-${mood}.webp`);
+  }
+
+  // Kullervo's Hold: Anger / Sorrow / Fear only; Archarbor (Cinta): Joy / Envy / Sorrow only
+  assert.equal(duviriMoodProfile('joy').kullervoAvailable, false);
+  assert.equal(duviriMoodProfile('joy').archarborAvailable, true);
+  assert.equal(duviriMoodProfile('anger').kullervoAvailable, true);
+  assert.equal(duviriMoodProfile('anger').archarborAvailable, false);
+  assert.equal(duviriMoodProfile('sorrow').kullervoAvailable, true);
+  assert.equal(duviriMoodProfile('sorrow').archarborAvailable, true);
+
+  // Item gate classification
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Recipes/WarframeRecipes/PaxDuviricusBlueprint')?.gateKey, 'kullervo');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriKullervoDropItem')?.gateKey, 'kullervo');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Recipes/Weapons/DaxDuviriAsymmetricalLongBowPlayerWeaponBlueprint')?.gateKey, 'archarbor');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriPuzzleItem')?.gateKey, 'archarbor');
+  assert.equal(classifyDuviriItemGate('/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem'), null);
+
+  // Countdown evaluation: during Joy with 30m left, next spiral is Anger -> Kullervo opens in 30m!
+  const now = 1_750_000_000_000;
+  const expiry30m = new Date(now + 30 * 60_000).toISOString();
+  const kInJoy = evaluateDuviriGate(DUVIRI_KULLERVO_GATE, 'joy', expiry30m, now);
+  assert.equal(kInJoy.availableNow, false);
+  assert.equal(kInJoy.nextOpenMood, 'anger');
+  assert.equal(kInJoy.waitMs, 30 * 60_000);
+  assert.equal(formatSpiralDuration(kInJoy.waitMs, false), '30分');
+
+  // During Fear with 45m left, next spiral is Joy -> Archarbor (Cinta) opens in 45m!
+  const expiry45m = new Date(now + 45 * 60_000).toISOString();
+  const cInFear = evaluateDuviriGate(DUVIRI_ARCHARBOR_GATE, 'fear', expiry45m, now);
+  assert.equal(cInFear.availableNow, false);
+  assert.equal(cInFear.nextOpenMood, 'joy');
+  assert.equal(cInFear.waitMs, 45 * 60_000);
+
+  // Non-drop source routing puts Kullervo, Cinta, and Pathos Clamps directly into Duviri
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/WarframeRecipes/PaxDuviricusBlueprint', 'blueprint').planetKey, 'Duviri');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Recipes/Weapons/DaxDuviriAsymmetricalLongBowPlayerWeaponBlueprint', 'blueprint').planetKey, 'Duviri');
+  assert.equal(classifyNonDropSource('/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem', 'resource').planetKey, 'Duviri');
 });

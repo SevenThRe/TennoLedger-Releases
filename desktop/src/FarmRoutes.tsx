@@ -17,6 +17,7 @@ import {accountStorageKey} from './accountScopeModel';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {createTodoItem} from './todoModel';
 import {loadTodos,saveTodos} from './todoRuntime';
+import {duviriCycle} from './arbitrationModel';
 import type {LocationData} from './dropLocation';
 import type {DetailItem} from './ItemDetails';
 import type {PlannerMod,ModPlannerSnapshot} from './modPlannerModel';
@@ -35,7 +36,13 @@ import {
 } from './farmWorkflowModel';
 import {
   buildPlanetNodeMap3D,
+  classifyDuviriItemGate,
+  DUVIRI_ARCHARBOR_GATE,
+  DUVIRI_KULLERVO_GATE,
+  duviriMoodProfile,
+  evaluateDuviriGate,
   factionVisualProfile,
+  formatSpiralDuration,
   missionIconPath,
   normalizeStarChartPlanetKey,
   planetLevelRange,
@@ -291,6 +298,24 @@ export default function FarmRoutes({
   // Floating Warframe Hover Card State
   const [hoverPlanet, setHoverPlanet] = useState<{ key: string; x: number; y: number } | null>(null);
   const [hoverNode, setHoverNode] = useState<{ node: PlanetMapNode3D; x: number; y: number } | null>(null);
+  const [hoverDuviri, setHoverDuviri] = useState(false);
+
+  // Live Duviri Mood Spiral Clock (auto-updates every 30s)
+  const [duviriNow, setDuviriNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setDuviriNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const duviriState = useMemo(() => {
+    const cyc = duviriCycle(duviriNow);
+    const profile = duviriMoodProfile(cyc.state);
+    const nextProfile = duviriMoodProfile(cyc.nextState);
+    const remainingMs = Math.max(0, new Date(cyc.expiry).getTime() - duviriNow);
+    const kullervoGate = evaluateDuviriGate(DUVIRI_KULLERVO_GATE, profile.key, cyc.expiry, duviriNow);
+    const archarborGate = evaluateDuviriGate(DUVIRI_ARCHARBOR_GATE, profile.key, cyc.expiry, duviriNow);
+    return { cyc, profile, nextProfile, remainingMs, kullervoGate, archarborGate };
+  }, [duviriNow]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const zoomCommandRef = useRef<((action: 'in' | 'out' | 'reset') => void) | null>(null);
@@ -1565,11 +1590,18 @@ export default function FarmRoutes({
               const stops = externalRealmStops[realm.key];
               const count = stops.reduce((sum, s) => sum + (s.itemIds.length - s.checkedCount), 0);
               const active = rightDrawer === realm.key;
-              const title = en ? realm.en : realm.zh;
+              const isDuviri = realm.key === 'Duviri';
+              const artUrl = isDuviri ? duviriState.profile.buttonArtUrl : realm.cardArtUrl;
+              const title = isDuviri
+                ? `${en ? realm.en : realm.zh} · ${en ? duviriState.profile.en : duviriState.profile.zh}`
+                : en
+                  ? realm.en
+                  : realm.zh;
               return (
                 <button
                   key={realm.key}
                   type="button"
+                  data-duviri-mood={isDuviri ? duviriState.profile.key : undefined}
                   className={
                     'scRealmBannerCard' +
                     (active ? ' is-active' : '') +
@@ -1578,9 +1610,14 @@ export default function FarmRoutes({
                   title={title}
                   aria-label={title}
                   aria-pressed={active}
-                  onClick={() => setRightDrawer(curr => (curr === realm.key ? null : realm.key))}
+                  onMouseEnter={isDuviri ? () => setHoverDuviri(true) : undefined}
+                  onMouseLeave={isDuviri ? () => setHoverDuviri(false) : undefined}
+                  onClick={() => {
+                    if (isDuviri) setHoverDuviri(false);
+                    setRightDrawer(curr => (curr === realm.key ? null : realm.key));
+                  }}
                 >
-                  <img src={realm.cardArtUrl} alt="" className="scRealmCardArt" />
+                  <img src={artUrl} alt="" className="scRealmCardArt" />
                   {count > 0 && <b className="scRealmCardCount">{count}</b>}
                 </button>
               );
@@ -1639,6 +1676,81 @@ export default function FarmRoutes({
           </m.div>
         )}
       </AnimatePresence>
+
+      {/* FLOATING WARFRAME DUVIRI MOOD SPIRAL POPUP CARD */}
+      {!activePlanetDef && hoverDuviri && rightDrawer !== 'Duviri' && (() => {
+        const { profile, nextProfile, remainingMs, kullervoGate, archarborGate } = duviriState;
+        const duviriGoalIds = [...new Set(externalRealmStops.Duviri.flatMap(s => s.goalIds))];
+        const kNext = duviriMoodProfile(kullervoGate.nextOpenMood);
+        const aNext = duviriMoodProfile(archarborGate.nextOpenMood);
+        return (
+          <div className="scWfMissionPopup is-duviri-hover">
+            <div className="scWfPopupBanner">
+              <img src={profile.bannerUrl} alt="" className="scWfPopupBannerImg" />
+              <div className="scWfPopupBannerScrim" />
+              <div className="scWfPopupBannerBar">
+                <strong className="scWfPopupTitle">
+                  {en ? `DUVIRI · ${profile.en.toUpperCase()}` : `双衍王境 · ${profile.zh}`}
+                </strong>
+                <span className="scDuviriTimerChip">{formatSpiralDuration(remainingMs, en)}</span>
+              </div>
+            </div>
+
+            <div className="scWfPopupBody">
+              <div className="scWfPopupMissionLine">
+                <strong>
+                  {en
+                    ? `${profile.courtierEn} · Next: ${nextProfile.en}`
+                    : `${profile.courtierZh} · 下个心旋：${nextProfile.zh}`}
+                </strong>
+                <img
+                  src={profile.damageIcon.iconUrl}
+                  alt={en ? profile.damageIcon.en : profile.damageIcon.zh}
+                  className="scDuviriMoodDmgIcon"
+                />
+              </div>
+
+              <div className="scDuviriGateList">
+                <div className="scDuviriGateRow">
+                  <span>{L('库勒沃的牢房 · 库勒沃 / 锐铁', "Kullervo's Hold · Kullervo / Rauta")}</span>
+                  <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
+                    {kullervoGate.availableNow
+                      ? L('当前可刷', 'OPEN')
+                      : L(
+                          `${formatSpiralDuration(kullervoGate.waitMs, false)}后·${kNext.zh}`,
+                          `${formatSpiralDuration(kullervoGate.waitMs, true)} · ${kNext.en}`,
+                        )}
+                  </em>
+                </div>
+                <div className="scDuviriGateRow">
+                  <span>{L('阿克港谜题岛 · 遂心 / 奥理刻珠', 'Archarbor · Cinta / Enigma')}</span>
+                  <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
+                    {archarborGate.availableNow
+                      ? L('当前可刷', 'OPEN')
+                      : L(
+                          `${formatSpiralDuration(archarborGate.waitMs, false)}后·${aNext.zh}`,
+                          `${formatSpiralDuration(archarborGate.waitMs, true)} · ${aNext.en}`,
+                        )}
+                  </em>
+                </div>
+              </div>
+
+              {duviriGoalIds.length > 0 && (
+                <div className="scWfPopupDrops">
+                  <div className="scTipGoals">
+                    {duviriGoalIds.slice(0, 4).map(gid => (
+                      <span key={gid} className="scTipGoalChip">
+                        <span className="scTipThumb">{artFor(gid)}</span>
+                        <span>{displayName(gid)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* FLOATING WARFRAME PLANET OVERVIEW POPUP CARD */}
       {!activePlanetDef && hoverPlanet && (() => {
@@ -1905,11 +2017,19 @@ export default function FarmRoutes({
                           : rightDrawer === 'special'
                             ? L('遗物 / 特殊来源', 'Relics / Special')
                             : rightDrawer === 'Duviri'
-                              ? L('双衍王境 · 刷取目标', 'Duviri · Targets')
+                              ? `${L('双衍王境', 'Duviri')} · ${en ? duviriState.profile.en : duviriState.profile.zh}`
                               : rightDrawer === 'Veil'
                                 ? L('九重天 · 比邻星', 'Railjack · Proxima')
                                 : L('1999 · 霍瓦尼亚', '1999 · Höllvania')}
                   </strong>
+                  {rightDrawer === 'Duviri' && !inspectorPinned && (
+                    <small>
+                      {L(
+                        `剩余 ${formatSpiralDuration(duviriState.remainingMs, false)} · 下个：${duviriState.nextProfile.zh}`,
+                        `${formatSpiralDuration(duviriState.remainingMs, true)} left · Next: ${duviriState.nextProfile.en}`,
+                      )}
+                    </small>
+                  )}
                   {selectedPlanetNode?.active && (
                     <small>
                       {[
@@ -1936,6 +2056,47 @@ export default function FarmRoutes({
                 <img src="/reference/ui/close.png" alt="" width="10" height="10" />
               </button>
             </div>
+
+            {rightDrawer === 'Duviri' && !inspectorPinned && (() => {
+              const { profile, kullervoGate, archarborGate } = duviriState;
+              const kNext = duviriMoodProfile(kullervoGate.nextOpenMood);
+              const aNext = duviriMoodProfile(archarborGate.nextOpenMood);
+              return (
+                <div className="scDuviriDrawerMood">
+                  <div className="scDuviriDrawerBanner">
+                    <img src={profile.bannerUrl} alt="" />
+                    <div className="scDuviriDrawerBannerScrim" />
+                    <span className="scDuviriDrawerMoodName" style={{ color: profile.accentColor }}>
+                      {en ? `${profile.en.toUpperCase()} SPIRAL` : `${profile.zh}心旋`}
+                    </span>
+                  </div>
+                  <div className="scDuviriGateList">
+                    <div className="scDuviriGateRow">
+                      <span>{L('库勒沃的牢房 (刀哥 / 锐铁)', "Kullervo's Hold (Kullervo / Rauta)")}</span>
+                      <em className={kullervoGate.availableNow ? 'is-open' : 'is-locked'}>
+                        {kullervoGate.availableNow
+                          ? L('当前可刷', 'OPEN')
+                          : L(
+                              `${formatSpiralDuration(kullervoGate.waitMs, false)}后·${kNext.zh}`,
+                              `${formatSpiralDuration(kullervoGate.waitMs, true)} · ${kNext.en}`,
+                            )}
+                      </em>
+                    </div>
+                    <div className="scDuviriGateRow">
+                      <span>{L('阿克港谜题岛 (遂心 / 刻珠)', 'Archarbor (Cinta / Enigma)')}</span>
+                      <em className={archarborGate.availableNow ? 'is-open' : 'is-locked'}>
+                        {archarborGate.availableNow
+                          ? L('当前可刷', 'OPEN')
+                          : L(
+                              `${formatSpiralDuration(archarborGate.waitMs, false)}后·${aNext.zh}`,
+                              `${formatSpiralDuration(archarborGate.waitMs, true)} · ${aNext.en}`,
+                            )}
+                      </em>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="scInspectorList">
               {inspectorPinned ? (
@@ -2007,6 +2168,15 @@ export default function FarmRoutes({
                     if (!need) return null;
                     const fallbackGoal =
                       need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
+                    const gate = rightDrawer === 'Duviri' ? classifyDuviriItemGate(id, need.assignedSource.nodeRaw) : null;
+                    const gateStatus = gate
+                      ? evaluateDuviriGate(gate, duviriState.profile.key, duviriState.cyc.expiry, duviriNow)
+                      : null;
+                    const nextMoodLabel = gateStatus
+                      ? en
+                        ? duviriMoodProfile(gateStatus.nextOpenMood).en
+                        : duviriMoodProfile(gateStatus.nextOpenMood).zh
+                      : '';
                     return (
                       <div
                         key={`${stop.stationKey}:${id}`}
@@ -2028,11 +2198,29 @@ export default function FarmRoutes({
                                 ? en
                                   ? `${stop.nameEn} · ${need.assignedSource.nodeRaw}`
                                   : `${stop.nameZh} · ${need.assignedSource.nodeRawZh ?? need.assignedSource.nodeRaw}`
-                                : locationName(need.assignedSource.nodeRaw)}
+                                : en
+                                  ? locationName(need.assignedSource.nodeRaw)
+                                  : need.assignedSource.nodeRawZh ??
+                                    (need.assignedSource.nodeRaw === 'Duviri'
+                                      ? '双衍王境 · 探索 / 采集'
+                                      : locationName(need.assignedSource.nodeRaw))}
                             </small>
                           </div>
                           <span className="fwShortageVal">−{compactNumber(need.missing)}</span>
                         </div>
+                        {gateStatus && (
+                          <div className={'scDuviriItemGate' + (gateStatus.availableNow ? ' is-open' : ' is-locked')}>
+                            {gateStatus.availableNow
+                              ? L(
+                                  `当前心旋可刷 · ${gateStatus.gate.islandZh}`,
+                                  `Available now · ${gateStatus.gate.islandEn}`,
+                                )
+                              : L(
+                                  `当前心旋不可刷 · ${formatSpiralDuration(gateStatus.waitMs, false)}后${nextMoodLabel}开放`,
+                                  `Locked this spiral · ${formatSpiralDuration(gateStatus.waitMs, true)} until ${nextMoodLabel}`,
+                                )}
+                          </div>
+                        )}
                       </div>
                     );
                   }),

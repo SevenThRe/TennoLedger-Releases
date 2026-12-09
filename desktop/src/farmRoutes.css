@@ -1152,6 +1152,139 @@
   gap: 4px;
 }
 
+/* Duviri Mood Spiral Hover Popup & Drawer Spiral-Gating Strip */
+.scWfMissionPopup.is-duviri-hover {
+  top: 108px;
+  left: auto;
+  right: 14px;
+  width: 344px;
+}
+
+.scDuviriTimerChip {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.56);
+  background: rgba(11, 13, 21, 0.86);
+  color: #f4df96;
+  white-space: nowrap;
+  flex: none;
+}
+
+.scDuviriMoodDmgIcon {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  flex: none;
+}
+
+.scDuviriGateList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.scDuviriGateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #dcd4bc;
+}
+
+.scDuviriGateRow > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scDuviriGateRow > em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 1px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.scDuviriGateRow > em.is-open {
+  background: rgba(82, 196, 138, 0.16);
+  border: 1px solid rgba(110, 214, 160, 0.52);
+  color: #8ee4b5;
+}
+
+.scDuviriGateRow > em.is-locked {
+  background: rgba(226, 174, 88, 0.12);
+  border: 1px solid rgba(226, 174, 88, 0.42);
+  color: #f0ca82;
+}
+
+.scDuviriDrawerMood {
+  flex: none;
+  border-bottom: 1px solid rgba(208, 184, 114, 0.24);
+  background: rgba(14, 16, 26, 0.94);
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scDuviriDrawerBanner {
+  position: relative;
+  height: 54px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.34);
+  overflow: hidden;
+}
+
+.scDuviriDrawerBanner img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scDuviriDrawerBannerScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(11, 13, 21, 0.88) 0%, rgba(11, 13, 21, 0.15) 100%);
+}
+
+.scDuviriDrawerMoodName {
+  position: absolute;
+  left: 8px;
+  bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
+}
+
+.scDuviriItemGate {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 1px;
+}
+
+.scDuviriItemGate.is-open {
+  background: rgba(82, 196, 138, 0.14);
+  border: 1px solid rgba(110, 214, 160, 0.44);
+  color: #8ee4b5;
+}
+
+.scDuviriItemGate.is-locked {
+  background: rgba(226, 174, 88, 0.12);
+  border: 1px solid rgba(226, 174, 88, 0.4);
+  color: #f0ca82;
+}
+
 /* ============================================================
    ON-DEMAND TRANSLUCENT DRAWERS (LEFT TARGET POOL & RIGHT BRIEFING)
    ============================================================ */

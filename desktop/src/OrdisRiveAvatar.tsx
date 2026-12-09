@@ -1,5 +1,6 @@
 import {
   Alignment,
+  EventType,
   Fit,
   Layout,
   RuntimeLoader,
@@ -171,6 +172,7 @@ function OrdisRiveAvatarInner({
   fallback,
 }: OrdisRiveAvatarProps) {
   const [loaded, setLoaded] = useState(false);
+  const [firstFrameDrawn, setFirstFrameDrawn] = useState(false);
   const [failed, setFailed] = useState(false);
   const [chatterBobStep, setChatterBobStep] = useState<OrdisChatterBobStep>(0);
   const [headPatWarm, setHeadPatWarm] = useState(false);
@@ -251,6 +253,43 @@ function OrdisRiveAvatarInner({
       handleLoadError(`Companion Rive avatar ${petSpec.id} failed to load`);
     },
   });
+
+  useEffect(() => {
+    if (!loaded || firstFrameDrawn) return;
+    let cancelled = false;
+    let rafId = 0;
+    let fallbackTimer = 0;
+    const markDrawn = () => {
+      if (cancelled || !mountedRef.current) return;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        if (!cancelled && mountedRef.current) {
+          setFirstFrameDrawn(true);
+        }
+      });
+    };
+    const onAdvance = () => {
+      rive?.off(EventType.Advance, onAdvance);
+      markDrawn();
+    };
+    if (rive) {
+      rive.on(EventType.Advance, onAdvance);
+    }
+    fallbackTimer = window.setTimeout(markDrawn, 120);
+    return () => {
+      cancelled = true;
+      if (rive) {
+        rive.off(EventType.Advance, onAdvance);
+      }
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (fallbackTimer) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
+  }, [loaded, firstFrameDrawn, rive]);
 
   useEffect(() => {
     if (loaded || failed) return;
@@ -904,6 +943,7 @@ function OrdisRiveAvatarInner({
   }
 
   const interactive = Boolean(onPartInteract);
+  const ready = loaded && firstFrameDrawn;
   const rootStyle: CSSProperties & Record<string, string | number> = {
     width: size,
     height: size,
@@ -937,10 +977,14 @@ function OrdisRiveAvatarInner({
           filter: 'blur(6px)',
         }}
       />
-      {!loaded && fallback}
+      {!ready && fallback}
       <span
         ref={canvasWrapRef}
-        className={`ordisRiveCanvasWrap ${loaded ? 'is-ready' : 'is-loading'}`}
+        className={`ordisRiveCanvasWrap ${ready ? 'is-ready' : 'is-loading'}`}
+        style={{
+          opacity: ready ? 1 : 0,
+          visibility: ready ? 'visible' : 'hidden',
+        }}
         aria-hidden="true"
       >
         <RiveComponent className="ordisRiveCanvas" />

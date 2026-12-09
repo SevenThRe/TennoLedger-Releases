@@ -1072,6 +1072,6 @@ test('Structural regression checks for Drawer, Companion, Director, VoiceSetting
   );
   assert.match(
     director,
-    /const startVoidPortalBlink = useCallback\([\s\S]{0,420}ordis_float_set_perched_target',\s*\{\s*hwnd:\s*null\s*\}/,
+    /const startVoidPortalBlink = useCallback\([\s\S]{0,480}ordis_float_set_perched_target',\s*\{\s*hwnd:\s*null\s*\}/,
   );
 });

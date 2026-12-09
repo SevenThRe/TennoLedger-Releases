@@ -236,7 +236,8 @@ export function sanitizeUntrustedWhisperText(
     return { clean: '', injectionDetected: false };
   }
   let text = raw
-    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   let injectionDetected = false;
@@ -278,10 +279,9 @@ export function parseTradeWhisperPayload(raw: unknown): TradeWhisperEventPayload
 
 function parseOfferPrice(text: string): number | null {
   const patterns = [
-    /\bfor\s+(\d{1,5})\s*(?:platinum|plat|p)\b/i,
-    /(?:出价|报价|给|价格|价)\s*(\d{1,5})\s*(?:白金|p)?/i,
-    /(\d{1,5})\s*(?:(?:platinum|plat)\b|白金)/i,
-    /\b(\d{1,5})p\b/i,
+    /\bfor\s+(\d{1,5})\s*(?:platinum|plat|pt|p)\b/i,
+    /(\d{1,5})\s*(?:(?:platinum|plat|pt|p)\b|白金)/i,
+    /(?:出价|报价|给|价格|价)\s*(\d{1,5})(?!\s*[个张套组把件颗槽块次份枚只\d])\s*(?:白金|pt|p)?/i,
   ];
   for (const re of patterns) {
     const m = text.match(re);
@@ -375,7 +375,9 @@ export function evaluateTradeWhisperAdvice(input: {
   player: string;
   rawText?: string | null;
   marketRows?: readonly GoalLiveMarketRow[] | null;
-  collection?: GoalLiveCollection | null;
+  collection?: (GoalLiveCollection & {
+    upgradeCountsByRank?: Record<string, Record<string, number> | null> | null;
+  }) | null;
   en: boolean;
 }): TradeWhisperAdvice {
   const playerSanitized = sanitizeUntrustedWhisperText(input.player, 48);
@@ -395,10 +397,32 @@ export function evaluateTradeWhisperAdvice(input: {
           matchedRow.i18n?.en?.name ||
           matchedRow.slug)
     : null;
-  const ownedCount =
-    matchedRow?.gameRef && input.collection?.counts
-      ? Math.max(0, Math.floor(input.collection.counts[matchedRow.gameRef] ?? 0))
-      : null;
+  let ownedCount: number | null = null;
+  if (matchedRow?.gameRef && input.collection) {
+    const ref = matchedRow.gameRef;
+    const rankMap =
+      input.collection.upgradeCountsByRank &&
+      Object.hasOwn(input.collection.upgradeCountsByRank, ref)
+        ? input.collection.upgradeCountsByRank[ref]
+        : undefined;
+    let rankTotal = 0;
+    let hasRankEntries = false;
+    if (rankMap && typeof rankMap === 'object') {
+      for (const val of Object.values(rankMap)) {
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+          rankTotal += Math.floor(val);
+          hasRankEntries = true;
+        }
+      }
+    }
+    const flatCount =
+      input.collection.counts && Object.hasOwn(input.collection.counts, ref)
+        ? Math.max(0, Math.floor(input.collection.counts[ref] ?? 0))
+        : 0;
+    if (hasRankEntries || input.collection.counts) {
+      ownedCount = hasRankEntries ? Math.max(rankTotal, flatCount) : flatCount;
+    }
+  }
 
   const stockTagEn = ownedCount !== null ? `, stock x${ownedCount}` : '';
   const stockTagZh = ownedCount !== null ? `，库存 x${ownedCount}` : '';

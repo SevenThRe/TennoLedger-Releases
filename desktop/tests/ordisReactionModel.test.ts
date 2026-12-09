@@ -748,6 +748,7 @@ test('evaluateTradeFinishedReaction accumulates existingPendingDedupe across bac
   assert.deepEqual(t2.pendingDedupe, {
     deltaPlatinum: 350,
     expiresAtMs: 15_000 + TRADE_DEDUPE_WINDOW_MS,
+    entries: [100, 250],
   });
 
   // Subsequent snapshot arriving with combined +350p delta is cleanly deduped

@@ -174,6 +174,7 @@ export function OrdisRegionSnipModal({
   const dialogRef = useRef<HTMLElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragOriginNormRef = useRef<{ nx: number; ny: number } | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
   const prevCommittedCropRef = useRef<NormalizedCropRect | null>(null);
   const [imgMetrics, setImgMetrics] = useState<CropBounds>({ width: 0, height: 0 });
   const [liveCrop, setLiveCrop] = useState<NormalizedCropRect | null>(null);
@@ -202,6 +203,7 @@ export function OrdisRegionSnipModal({
 
   useEffect(() => {
     dragOriginNormRef.current = null;
+    activePointerIdRef.current = null;
     prevCommittedCropRef.current = null;
     setLiveCrop(null);
     setDragging(false);
@@ -266,6 +268,7 @@ export function OrdisRegionSnipModal({
       y: clampNumber(event.clientY - rect.top, 0, rect.height),
     };
     prevCommittedCropRef.current = liveCrop;
+    activePointerIdRef.current = event.pointerId;
     dragOriginNormRef.current = {
       nx: pt.x / rect.width,
       ny: pt.y / rect.height,
@@ -283,7 +286,11 @@ export function OrdisRegionSnipModal({
 
   const cancelPointerDrag = (event?: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragging && !dragOriginNormRef.current) return;
+    if (event && activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) {
+      return;
+    }
     dragOriginNormRef.current = null;
+    activePointerIdRef.current = null;
     setDragging(false);
     const bounds = resolveCurrentBounds();
     const restored = prevCommittedCropRef.current;
@@ -299,6 +306,9 @@ export function OrdisRegionSnipModal({
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragging || !dragOriginNormRef.current) return;
+    if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) {
+      return;
+    }
     if ((event.buttons & 1) === 0) {
       cancelPointerDrag(event);
       return;
@@ -315,10 +325,17 @@ export function OrdisRegionSnipModal({
 
   const finishPointerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
+    if (
+      event.button !== 0 ||
+      (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current)
+    ) {
+      return;
+    }
     const originNorm = dragOriginNormRef.current;
     const bounds = resolveCurrentBounds() ?? imgMetrics;
     const pt = localPointFromEvent(event);
     dragOriginNormRef.current = null;
+    activePointerIdRef.current = null;
     setDragging(false);
     if (typeof event.currentTarget.releasePointerCapture === 'function') {
       try {

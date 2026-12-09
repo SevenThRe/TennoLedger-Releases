@@ -14,6 +14,7 @@ import {
   clampDesktopPetPosition,
   defaultDesktopPetPosition,
   pickMonitorForPoint,
+  pickMonitorForWindowRect,
   type OrdisDesktopPosition,
   type OrdisFloatWindowFrame,
   type ScreenMonitorWorkArea,
@@ -32,6 +33,7 @@ import {
   type CompanionShowcaseActionId,
 } from '../companionPetRegistryModel';
 import {
+  PERCH_DETACH_HEADROOM_RATIO,
   computeActiveWindowAvoidanceOffset,
   computeDesktopFlingBounds,
   type DesktopWindowRect,
@@ -456,6 +458,7 @@ export type UseOrdisAutonomousDirectorParams = {
   dragSessionRef: MutableRefObject<DragSessionState | null>;
   edgeRoamRafRef: MutableRefObject<number>;
   flingRafRef: MutableRefObject<number>;
+  onCancelFlingCommitRef: MutableRefObject<(() => void) | null>;
   autonomousMovingRef: MutableRefObject<boolean>;
   lastInteractionAtRef: MutableRefObject<number>;
   lastRoamOrShowAtRef: MutableRefObject<number>;
@@ -535,6 +538,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     dragSessionRef,
     edgeRoamRafRef,
     flingRafRef,
+    onCancelFlingCommitRef,
     autonomousMovingRef,
     lastInteractionAtRef,
     lastRoamOrShowAtRef,
@@ -719,6 +723,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
 
   const cancelAutonomousMove = useCallback(() => {
     const wasMoving = autonomousMovingRef.current;
+    const wasFlinging = flingRafRef.current !== 0;
     if (edgeRoamRafRef.current) {
       window.cancelAnimationFrame(edgeRoamRafRef.current);
       edgeRoamRafRef.current = 0;
@@ -727,11 +732,16 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       window.cancelAnimationFrame(flingRafRef.current);
       flingRafRef.current = 0;
     }
+    const pendingFlingCommit = onCancelFlingCommitRef.current;
+    onCancelFlingCommitRef.current = null;
+    if (wasFlinging && pendingFlingCommit) {
+      pendingFlingCommit();
+    }
     for (const id of voidPortalTimersRef.current) {
       clearTimeout(id);
     }
     voidPortalTimersRef.current = [];
-    if (wasMoving) {
+    if (wasMoving || wasFlinging) {
       setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
       setBehaviorFacing(null);
     }
@@ -747,6 +757,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     bumpIdleCycle,
     edgeRoamRafRef,
     flingRafRef,
+    onCancelFlingCommitRef,
     setDiveTiltOverride,
     setDragInertia,
     setFlightVelocity,
@@ -1110,7 +1121,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       detail: string;
       entities?: readonly string[];
       fallbackQuip: OrdisQuip;
-    }): Promise<{ quip: OrdisQuip; text: string; suppressed: boolean }> => {
+    }): Promise<{ quip: OrdisQuip; text: string; suppressed: boolean; audioOnly: boolean }> => {
       const fallbackText = [
         params.fallbackQuip.text,
         params.fallbackQuip.glitchText ?? '',
@@ -1146,16 +1157,18 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         priority: params.priority,
         userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
       });
+      const initialAudioOnly = !interruptibility.allowVisualBubble && interruptibility.allowAudio;
       if (params.kind !== 'foundry_ready') {
         if (
           interruptibility.action === 'suppress_combat' ||
-          interruptibility.action === 'suppress_busy'
+          interruptibility.action === 'suppress_busy' ||
+          (!interruptibility.allowVisualBubble && !interruptibility.allowAudio)
         ) {
-          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true, audioOnly: false };
         }
         if (interruptibility.deferUntilOrbiter) {
           enqueueDeferred();
-          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true, audioOnly: false };
         }
       }
       const globalCooldownMs = resolveProactiveSpeechCooldownMs(idlePrefsRef.current);
@@ -1168,23 +1181,33 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         lastAnyProactiveMsRef.current > 0 &&
         nowMs - lastAnyProactiveMsRef.current < globalCooldownMs
       ) {
-        return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+        return { quip: params.fallbackQuip, text: fallbackText, suppressed: true, audioOnly: false };
       }
       const cfg = activeAssistantConfigRef.current;
       if (cfg.proactiveLlmEnabled !== true) {
         if (isAmbientRemark) {
           lastAnyProactiveMsRef.current = nowMs;
         }
-        return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+        return {
+          quip: params.fallbackQuip,
+          text: fallbackText,
+          suppressed: false,
+          audioOnly: initialAudioOnly,
+        };
       }
       if (proactiveEvalInFlightRef.current) {
         if (params.kind !== 'foundry_ready') {
           if (params.priority === 'high' || params.priority === 'critical') {
             enqueueDeferred();
           }
-          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+          return { quip: params.fallbackQuip, text: fallbackText, suppressed: true, audioOnly: false };
         }
-        return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+        return {
+          quip: params.fallbackQuip,
+          text: fallbackText,
+          suppressed: false,
+          audioOnly: initialAudioOnly,
+        };
       }
       proactiveEvalInFlightRef.current = true;
       try {
@@ -1205,7 +1228,12 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           if (isAmbientRemark) {
             lastAnyProactiveMsRef.current = nowMs;
           }
-          return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+          return {
+            quip: params.fallbackQuip,
+            text: fallbackText,
+            suppressed: false,
+            audioOnly: initialAudioOnly,
+          };
         }
         const lang: 'zh' | 'en' = enRef.current ? 'en' : 'zh';
         const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
@@ -1236,10 +1264,17 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           nowMs,
           persistEpisode: true,
         });
+        const outcomeAudioOnly =
+          !outcome.interruptibility.allowVisualBubble && outcome.interruptibility.allowAudio;
         if (!outcome.verdict.speak) {
           if (outcome.verdict.defer && params.kind !== 'foundry_ready') {
             enqueueDeferred();
-            return { quip: params.fallbackQuip, text: fallbackText, suppressed: true };
+            return {
+              quip: params.fallbackQuip,
+              text: fallbackText,
+              suppressed: true,
+              audioOnly: false,
+            };
           }
           const blockedByEnvOrCooldown =
             outcome.interruptibility.action === 'suppress_combat' ||
@@ -1252,6 +1287,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
             quip: params.fallbackQuip,
             text: fallbackText,
             suppressed: blockedByEnvOrCooldown && params.kind !== 'foundry_ready',
+            audioOnly: outcomeAudioOnly,
           };
         }
         lastMonologueByKindRef.current[params.kind] = nowMs;
@@ -1261,9 +1297,15 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
             quip: outcome.quip,
             text: outcome.text ?? fallbackText,
             suppressed: false,
+            audioOnly: outcomeAudioOnly,
           };
         }
-        return { quip: params.fallbackQuip, text: fallbackText, suppressed: false };
+        return {
+          quip: params.fallbackQuip,
+          text: fallbackText,
+          suppressed: false,
+          audioOnly: outcomeAudioOnly,
+        };
       } finally {
         proactiveEvalInFlightRef.current = false;
       }
@@ -2151,7 +2193,13 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
               fallbackQuip: { text: welcomeText },
             }).then(res => {
               if (!alive || res.suppressed || hiddenRef.current || quickAskOpenRef.current) return;
-              showBubble('ready', res.quip, 7500, false);
+              deliverProactiveNotice({
+                priority: 'normal',
+                kind: 'ready',
+                quip: res.quip,
+                durationMs: 7500,
+                speakText: res.text,
+              });
             });
           }
         }
@@ -2199,12 +2247,12 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     };
   }, [
     accountScope,
+    deliverProactiveNotice,
     enRef,
     evaluateProactiveEventQuip,
     hiddenRef,
     quickAskOpenRef,
     setEmotionState,
-    showBubble,
   ]);
 
   const triggerPokeGlitch = useCallback(() => {
@@ -2530,7 +2578,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         lastAnyBubbleAtRef.current > 0
           ? Math.max(0, Date.now() - lastAnyBubbleAtRef.current)
           : targetInterval;
-      const delay = Math.max(targetInterval, targetInterval - sinceLastBubble + 30_000);
+      const delay = Math.max(30_000, targetInterval - sinceLastBubble);
       timerId = setTimeout(() => {
         if (!alive || document.visibilityState !== 'visible') return;
         speakIdleChatter();
@@ -2737,7 +2785,13 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         fallbackQuip: { text },
       }).then(res => {
         if (disposed || res.suppressed || quickAskOpenRef.current) return;
-        showBubble('ready', res.quip, 8500, false);
+        deliverProactiveNotice({
+          priority: 'normal',
+          kind: 'ready',
+          quip: res.quip,
+          durationMs: 8500,
+          speakText: res.text,
+        });
       });
     });
     const offRivenOpen = listen<{
@@ -2815,7 +2869,13 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         fallbackQuip: { text },
       }).then(res => {
         if (disposed || res.suppressed || quickAskOpenRef.current) return;
-        showBubble('weird', res.quip, 7200, false);
+        deliverProactiveNotice({
+          priority: 'normal',
+          kind: 'weird',
+          quip: res.quip,
+          durationMs: 7200,
+          speakText: res.text,
+        });
       });
     });
     return () => {
@@ -2827,6 +2887,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
   }, [
     hidden,
     accountScope,
+    deliverProactiveNotice,
     enRef,
     envPrefsRef,
     evaluateProactiveEventQuip,
@@ -2836,7 +2897,6 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     pushAmbientEvent,
     quickAskOpenRef,
     setPendingImages,
-    showBubble,
     triggerTelemetryScan,
   ]);
 
@@ -2997,11 +3057,11 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
             perchedWalkRef.current.winX = tw.x;
             perchedWalkRef.current.winY = tw.y;
             const mons = desktopMonitorsRef.current;
-            const monitor = pickMonitorForPoint(tw.x, tw.y, mons);
+            const monitor = pickMonitorForWindowRect(tw, mons);
             const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
             const petSizePhys = Math.round(petSizeRef.current * scale);
             const minTop = monitor ? monitor.y : 0;
-            if (tw.y - minTop < Math.round(petSizePhys * 0.65)) {
+            if (tw.y - minTop < Math.round(petSizePhys * PERCH_DETACH_HEADROOM_RATIO)) {
               perchedWindowRef.current = null;
               setIsPerchedOnWindow(false);
               void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
@@ -3319,6 +3379,8 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           });
           if (outcomeStatus === 'suppressed') {
             deferredProactiveQueueRef.current = [nextNotice, ...deferredProactiveQueueRef.current];
+          } else if (outcomeStatus === 'shown' || outcomeStatus === 'audio_only') {
+            lastAnyProactiveMsRef.current = Date.now();
           }
         }
       }
@@ -3336,6 +3398,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         collection: collectionRef.current
           ? {
               counts: collectionRef.current.counts,
+              upgradeCountsByRank: collectionRef.current.upgradeCountsByRank,
               pendingRecipes: collectionRef.current.pendingRecipes,
               masteryRank: collectionRef.current.masteryRank,
             }
@@ -3622,34 +3685,54 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         // Fall back to deterministic local quip
       }
 
-      const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
-      const outcome = await runInnerMonologueEvaluation({
-        accountScope,
-        candidate: {
-          id: `goal-monologue-${first.goal.id}-${nowMs}`,
-          kind: 'goal_triggered',
-          priority: 'high',
-          title,
-          detail,
-          entities: [first.goal.title],
-          createdAtMs: nowMs,
-        },
-        desktop: desktopInterruptibilityRef.current,
-        missionPhase: missionPhaseRef.current,
-        userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
-        lastSpokenByKindMs: lastMonologueByKindRef.current,
-        lastAnyProactiveMs: lastAnyProactiveMsRef.current,
-        minGlobalCooldownMs: resolveProactiveSpeechCooldownMs(idlePrefsRef.current),
-        thresholdBoost: resolveInnerMonologueThresholdBoost(idlePrefsRef.current),
-        memories,
-        emotionState: emotionStateRef.current,
-        lang,
-        config: activeCfg,
-        profileId: activeCfg?.id,
-        hasSavedKey,
-        nowMs,
-        persistEpisode: true,
-      });
+      if (proactiveEvalInFlightRef.current) {
+        deferredProactiveQueueRef.current = [
+          ...deferredProactiveQueueRef.current.slice(-4),
+          {
+            priority: 'high',
+            expiresAtMs: deferredNoticeExpiresAt('goal', nowMs),
+            kind: 'goal',
+            quip: { text: detail },
+            durationMs: 10_000,
+            speakText: detail,
+          },
+        ];
+        return;
+      }
+
+      proactiveEvalInFlightRef.current = true;
+      let outcome: Awaited<ReturnType<typeof runInnerMonologueEvaluation>>;
+      try {
+        const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
+        outcome = await runInnerMonologueEvaluation({
+          accountScope,
+          candidate: {
+            id: `goal-monologue-${first.goal.id}-${nowMs}`,
+            kind: 'goal_triggered',
+            priority: 'high',
+            title,
+            detail,
+            entities: [first.goal.title],
+            createdAtMs: nowMs,
+          },
+          desktop: desktopInterruptibilityRef.current,
+          missionPhase: missionPhaseRef.current,
+          userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+          lastSpokenByKindMs: lastMonologueByKindRef.current,
+          lastAnyProactiveMs: lastAnyProactiveMsRef.current,
+          thresholdBoost: resolveInnerMonologueThresholdBoost(idlePrefsRef.current),
+          memories,
+          emotionState: emotionStateRef.current,
+          lang,
+          config: activeCfg,
+          profileId: activeCfg?.id,
+          hasSavedKey,
+          nowMs,
+          persistEpisode: true,
+        });
+      } finally {
+        proactiveEvalInFlightRef.current = false;
+      }
 
       if (!alive) return;
       if (outcome.verdict.defer) {
@@ -3804,16 +3887,23 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       ]
         .join('')
         .trim();
+      const defeatPriority: ProactivePriority = recent.length >= 2 ? 'high' : 'normal';
       void evaluateProactiveEventQuip({
         kind: 'defeat_streak',
-        priority: recent.length >= 2 ? 'high' : 'normal',
+        priority: defeatPriority,
         title: enRef.current ? 'Operator combat setback' : '指挥官战斗受挫',
         detail: defeatDetail,
         entities: parsed.killer ? [parsed.killer] : undefined,
         fallbackQuip: plan.quip,
       }).then(res => {
         if (disposed || res.suppressed || quickAskOpenRef.current) return;
-        showBubble('weird', res.quip, plan.durationMs, false);
+        deliverProactiveNotice({
+          priority: defeatPriority,
+          kind: 'weird',
+          quip: res.quip,
+          durationMs: plan.durationMs,
+          speakText: res.text,
+        });
       });
     };
 
@@ -3839,6 +3929,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
   }, [
     hidden,
     accountScope,
+    deliverProactiveNotice,
     enRef,
     evaluateProactiveEventQuip,
     flashSmug,
@@ -3846,7 +3937,6 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     pushAmbientEvent,
     quickAskOpenRef,
     setEmotionState,
-    showBubble,
     wakeIfDozing,
   ]);
 
@@ -4074,6 +4164,20 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         fallbackQuip: { text },
       }).then(res => {
         if (hiddenRef.current || res.suppressed) return;
+        if (res.audioOnly) {
+          if (voicePrefsRef.current.ttsEnabled && res.text) {
+            void speakOrdisText(res.text, voicePrefsRef.current, enRef.current ? 'en' : 'zh').catch(() => {});
+          }
+          if (res.text) {
+            recordCompanionUtterance({
+              id: `audio-${Date.now()}-${quipSeedRef.current}`,
+              kind: 'foundry',
+              text: res.text,
+              atMs: Date.now(),
+            });
+          }
+          return;
+        }
         showBubble('foundry', res.quip, 7200, false, {
           actionKind: 'foundry',
           actionLabel: enRef.current ? 'Click to inspect Foundry →' : '点击查看铸造厂 →',
@@ -4092,6 +4196,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
       reducedRef,
       showBubble,
       startBehavior,
+      voicePrefsRef,
       wakeIfDozing,
     ],
   );
@@ -4652,7 +4757,13 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           fallbackQuip: { text: dropHighlight.text },
         }).then(res => {
           if (hiddenRef.current || res.suppressed || quickAskOpenRef.current) return;
-          showBubble('weird', res.quip, 8000, false);
+          deliverProactiveNotice({
+            priority: 'normal',
+            kind: 'weird',
+            quip: res.quip,
+            durationMs: 8000,
+            speakText: res.text,
+          });
         });
       }
 
@@ -4676,6 +4787,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     collection,
     accountScope,
     aiQuipPackRef,
+    deliverProactiveNotice,
     enRef,
     evaluateProactiveEventQuip,
     flashHappy,
@@ -4685,7 +4797,6 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
     pushAmbientEvent,
     quickAskOpenRef,
     reactionPrefsRef,
-    showBubble,
     triggerTelemetryScan,
   ]);
 

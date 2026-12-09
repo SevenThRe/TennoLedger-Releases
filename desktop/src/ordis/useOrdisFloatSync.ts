@@ -186,6 +186,7 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
     desktopMonitorsRef,
     desktopPos,
     setDesktopPos,
+    desktopPosRef,
     dragPos,
     dragging,
     hovered,
@@ -261,17 +262,17 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
   }, []);
 
   useEffect(() => {
-    setStored(prev => {
-      if (prev.hidden === hidden) return prev;
-      const next: OrdisStoredState = {
-        ...prev,
-        appearance: ordisAppearanceRef.current,
-        hidden,
-      };
-      writeStoredOrdisState(next);
-      return next;
-    });
-  }, [hidden, ordisAppearanceRef, setStored]);
+    const prev = storedRef.current;
+    if (prev.hidden === hidden) return;
+    const next: OrdisStoredState = {
+      ...prev,
+      appearance: ordisAppearanceRef.current,
+      hidden,
+    };
+    storedRef.current = next;
+    setStored(next);
+    writeStoredOrdisState(next);
+  }, [hidden, ordisAppearanceRef, setStored, storedRef]);
 
   useEffect(() => {
     lastRoamOrShowAtRef.current = Date.now();
@@ -502,16 +503,16 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
   ]);
 
   useEffect(() => {
-    if (!isDesktopMode) return;
-    setDesktopPos(prev => {
-      if (!prev) return prev;
-      const clamped = clampDesktopPetPosition(prev.petX, prev.petY, desktopMonitorsRef.current, petSize);
-      if (clamped.petX === prev.petX && clamped.petY === prev.petY) return prev;
-      const next = { ...prev, petX: clamped.petX, petY: clamped.petY };
-      writeDesktopPetPos(next);
-      return next;
-    });
-  }, [isDesktopMode, petSize, desktopMonitorsRef, setDesktopPos]);
+    if (!isDesktopMode || dragging) return;
+    const prev = desktopPosRef.current;
+    if (!prev) return;
+    const clamped = clampDesktopPetPosition(prev.petX, prev.petY, desktopMonitorsRef.current, petSize);
+    if (clamped.petX === prev.petX && clamped.petY === prev.petY) return;
+    const next: OrdisDesktopPosition = { ...prev, petX: clamped.petX, petY: clamped.petY };
+    desktopPosRef.current = next;
+    setDesktopPos(next);
+    writeDesktopPetPos(next);
+  }, [isDesktopMode, dragging, petSize, desktopMonitors.length, desktopMonitorsRef, desktopPosRef, setDesktopPos]);
 
   const renderedDesktopFrame = isDesktopMode ? (appliedDesktopFrame ?? desktopFrame) : null;
   const desktopBoundsMatched =
@@ -617,7 +618,7 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
     const prevApplied = appliedDesktopFrameRef.current;
     const resizing = isOrdisFloatFrameResizing(prevApplied, desktopFrame);
 
-    if (dragging || (!resizing && prevApplied !== null)) {
+    if (!resizing && (dragging || prevApplied !== null)) {
       commitAppliedFrame(desktopFrame, false);
     } else {
       pendingBoundsRef.current = { reqSeq, frame: desktopFrame };
@@ -670,6 +671,7 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
       y: desktopFrame.windowY,
       width: desktopFrame.windowPhysW,
       height: desktopFrame.windowPhysH,
+      dragging,
     })
       .then(() => {
         finishPendingCommit(true);
@@ -708,7 +710,7 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
         Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
           ? window.devicePixelRatio
           : (desktopFrameRef.current?.scaleFactor ?? 1);
-      const captureAll = dragging || quickSnipOpen || isDragOverImage;
+      const captureAll = dragSessionRef.current !== null || quickSnipOpen || isDragOverImage;
       const regions: OrdisHitRegion[] = [];
 
       if (!captureAll) {
@@ -717,6 +719,15 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
         if (petRect && petRect.width > 0 && petRect.height > 0) {
           const petEllipse = computePetEllipseHitRegion(petRect, 0.43);
           if (petEllipse) regions.push(petEllipse);
+        }
+
+        if (effectiveDockedEdge !== 'none') {
+          const bridgeEl = document.querySelector<HTMLElement>('.ordisDockHitBridge');
+          if (bridgeEl) {
+            const bridgeRect = bridgeEl.getBoundingClientRect();
+            const paddedBridge = computePaddedHitRect(bridgeRect, 4);
+            if (paddedBridge) regions.push(paddedBridge);
+          }
         }
 
         const hoverDockEl = document.querySelector<HTMLElement>('.ordisHoverDock');
@@ -851,15 +862,19 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
     if (isDesktopMode) {
       void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
     }
+    const preservedPetSize = normalizeOrdisPetSize(storedRef.current.petSize);
     const next: OrdisStoredState = {
       ...defaultOrdisState(),
       appearance: ordisAppearanceRef.current,
+      petSize: preservedPetSize,
     };
+    storedRef.current = next;
     setStored(next);
     writeStoredOrdisState(next);
     broadcastCompanionStateSync(next);
     if (isDesktopMode) {
-      const def = defaultDesktopPetPosition(desktopMonitorsRef.current, petSizeRef.current);
+      const def = defaultDesktopPetPosition(desktopMonitorsRef.current, preservedPetSize);
+      desktopPosRef.current = def;
       setDesktopPos(def);
       writeDesktopPetPos(def);
     }
@@ -867,14 +882,15 @@ export function useOrdisFloatSync(params: UseOrdisFloatSyncParams) {
   }, [
     broadcastCompanionStateSync,
     desktopMonitorsRef,
+    desktopPosRef,
     isDesktopMode,
     ordisAppearanceRef,
     perchedWindowRef,
-    petSizeRef,
     setDesktopPos,
     setIsPerchedOnWindow,
     setMenuPos,
     setStored,
+    storedRef,
   ]);
 
   const handleSelectPetSize = useCallback(

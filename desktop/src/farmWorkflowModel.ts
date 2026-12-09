@@ -294,7 +294,7 @@ export const PLANET_DEFS: readonly PlanetDef[] = [
   { key: 'Entrati Labs', en: 'Entrati Labs', zh: '英择谛实验室', aliases: ['entrati labs', '英择谛实验室', 'sanctum anatomica', '解剖圣所', 'albrecht'] },
   { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程', "kullervo's hold", 'kullervo', 'archarbor', 'orowyrm', '库勒沃', '阿克港'] },
   { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', '霍瓦尼亚', '1999'] },
-  { key: 'Veil', en: 'Veil Proxima', zh: '面纱比邻星', aliases: ['veil', 'veil proxima', '面纱比邻星', 'railjack', '九重天'] },
+  { key: 'Veil', en: 'Railjack · Proxima', zh: '九重天 · 比邻星', aliases: ['veil', 'veil proxima', 'proxima', '面纱比邻星', '比邻星', 'railjack', '九重天'] },
 ];
 
 const PLANET_BY_KEY = new Map(PLANET_DEFS.map(p => [p.key, p]));
@@ -353,6 +353,74 @@ export function parseLocationPlanets(descZh?: string | null, descEn?: string | n
   return [...planets];
 }
 
+// All 48 Warframe Railjack Proxima CrewBattleNode mission names (official drop tables omit "Proxima" for Earth/Venus/Saturn/Neptune/Pluto)
+export const RAILJACK_NODE_NAMES: ReadonlySet<string> = new Set([
+  'arc silver',
+  'arva vector',
+  'beacon shield ring',
+  'bendar cluster',
+  'bifrost echo',
+  'brom cluster',
+  'calabash',
+  'enkidu ice drifts',
+  'erato',
+  'falling glory',
+  "fenton's field",
+  'flexa',
+  'free flight',
+  "ganalen's grave",
+  'gian point',
+  'h-2 cloud',
+  'iota temple',
+  "kasio's rest",
+  'khufu envoy',
+  "korm's belt",
+  'kuva lich confrontation',
+  'lu-yan',
+  'luckless expanse',
+  'lupal pass',
+  "mammon's prospect",
+  'mordo cluster',
+  'nodo gap',
+  'nsu grid',
+  'nu-gua mines',
+  'numina',
+  'obol crossing',
+  'ogal cluster',
+  'orvin-haarc',
+  'peregrine axis',
+  'profit margin',
+  'r-9 cloud',
+  'ruse war field',
+  'rya',
+  'sambir cloud',
+  "scoria's angel",
+  'seven sirens',
+  'sister of parvos confrontation',
+  'sover strait',
+  'sovereign grasp',
+  'technocyte coda concert',
+  'the kuva wytch',
+  'vand cluster',
+  'vesper strait',
+]);
+
+const RAILJACK_LOCATION_RE = /\bproxima\b|比邻星|九重天|\brailjack\b|\bvoid storm\b|\((skirmish|volatile|orphix)\)/i;
+
+export function isRailjackLocation(rawLocation: string): boolean {
+  const loc = rawLocation.trim();
+  if (!loc) return false;
+  if (RAILJACK_LOCATION_RE.test(loc)) return true;
+  const slashIdx = loc.indexOf('/');
+  const afterSlash = slashIdx >= 0 ? loc.slice(slashIdx + 1) : loc;
+  const nodeBase = afterSlash
+    .replace(/,\s*Rotation\s+[A-Z0-9]+\s*$/i, '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .trim()
+    .toLowerCase();
+  return nodeBase.length > 0 && RAILJACK_NODE_NAMES.has(nodeBase);
+}
+
 function parseDropPlanetAndNode(rawLocation: string): {
   planetKey: string | null;
   nodeRaw: string;
@@ -364,6 +432,12 @@ function parseDropPlanetAndNode(rawLocation: string): {
   if (rotMatch) {
     rotation = rotMatch[1].toUpperCase();
     loc = loc.slice(0, rotMatch.index).trim();
+  }
+
+  // Railjack Proxima missions must always route to the Railjack external realm ('Veil'),
+  // never onto Origin System planets (Earth/Venus/Saturn/Neptune/Pluto).
+  if (isRailjackLocation(loc)) {
+    return { planetKey: 'Veil', nodeRaw: loc, rotation };
   }
 
   const slashIdx = loc.indexOf('/');

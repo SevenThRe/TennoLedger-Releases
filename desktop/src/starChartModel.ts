@@ -1,5 +1,10 @@
 import type { LocationData } from './dropLocation.ts';
-import type { WorkflowStopMission, WorkflowStopNode } from './farmWorkflowModel.ts';
+import {
+  isRailjackLocation,
+  RAILJACK_NODE_NAMES,
+  type WorkflowStopMission,
+  type WorkflowStopNode,
+} from './farmWorkflowModel.ts';
 
 export type StarChartPlanetKind = 'sphere' | 'void-rift' | 'zariman-tear' | 'kuva-fortress';
 
@@ -1184,6 +1189,51 @@ export type PlanetLiveFissureInput = {
   itemIds: string[];
 };
 
+export function isOriginStarChartWorldNode(
+  id: string,
+  entry: {
+    planet?: string;
+    name?: string;
+    missionType?: string;
+    minLevel?: number;
+    maxLevel?: number;
+  },
+): boolean {
+  if (id.startsWith('CrewBattleNode')) return false;
+  if (id.startsWith('PvpNode')) return false;
+  if (id.endsWith('Junction')) return false;
+  if (id.startsWith('EventNode') && id !== 'EventNode763') return false;
+  const p = entry.planet || '';
+  if (/\bproxima\b/i.test(p)) return false;
+  const name = (entry.name || '').trim();
+  if (!name || /^SolNode\d+$/i.test(name)) return false;
+  if (RAILJACK_NODE_NAMES.has(name.toLowerCase())) return false;
+  const mType = entry.missionType ?? '';
+  if (
+    mType === 'Ancient Retribution' ||
+    mType === 'Unknown' ||
+    mType === 'Conclave' ||
+    mType === 'MT_JUNCTION' ||
+    mType === 'Junction' ||
+    mType === 'Skirmish' ||
+    mType === 'Volatile' ||
+    mType === 'Orphix'
+  ) {
+    return false;
+  }
+  // Exclude defunct Star Chart 2.0 SolNodes removed from the live map (no level range and not a hub/relay)
+  if (
+    id.startsWith('SolNode') &&
+    entry.minLevel == null &&
+    entry.maxLevel == null &&
+    mType !== 'Relay' &&
+    mType !== 'MT_PVP'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function buildPlanetNodeMap3D(input: {
   planetKey: string;
   stops: readonly WorkflowStopNode[];
@@ -1198,13 +1248,13 @@ export function buildPlanetNodeMap3D(input: {
   const edges: PlanetMapEdge3D[] = [];
   const planetPoolSet = new Set<string>();
 
-  // 1. Collect all real missions on this planet (merging Deimos + Entrati Labs) & separate planet resource pools
+  // 1. Collect all real Origin System missions on this planet (merging Deimos + Entrati Labs) & separate planet resource pools
   const rawMissions: WorkflowStopMission[] = [];
   for (const s of stops) {
     for (const m of s.missions) {
       if (m.isPlanetPool) {
         for (const id of m.itemIds) planetPoolSet.add(id);
-      } else {
+      } else if (!isRailjackLocation(m.nodeRaw)) {
         rawMissions.push(m);
       }
     }
@@ -1278,17 +1328,21 @@ export function buildPlanetNodeMap3D(input: {
   }[] = [];
 
   if (worldNodes?.nodes) {
+    // Prefer canonical *HUB entries before legacy SolNode duplicates (e.g. VenusHUB over SolNode239)
+    const sortedEntries = Object.entries(worldNodes.nodes).sort(([aId], [bId]) => {
+      const aHub = /hub/i.test(aId) ? 0 : 1;
+      const bHub = /hub/i.test(bId) ? 0 : 1;
+      return aHub - bHub;
+    });
     const seen = new Set<string>();
-    for (const [id, entry] of Object.entries(worldNodes.nodes)) {
+    for (const [id, entry] of sortedEntries) {
+      if (!isOriginStarChartWorldNode(id, entry)) continue;
       const p = entry.planet || '';
       const matchesPlanet =
         p === planetKey ||
-        p === `${planetKey} Proxima` ||
-        (planetKey === 'Deimos' && (p === 'Entrati Labs' || p.includes('Deimos')));
+        (planetKey === 'Deimos' && (p === 'Entrati Labs' || p === 'Dark Refractory, Deimos'));
       if (!matchesPlanet) continue;
       const mType = entry.missionType ?? '';
-      if (!entry.name || mType === 'Ancient Retribution' || mType === 'Unknown') continue;
-      if (/^SolNode\d+$/i.test(entry.name)) continue;
       const lower = entry.name.toLowerCase();
       if (seen.has(lower)) continue;
       seen.add(lower);
@@ -1364,6 +1418,7 @@ export function buildPlanetNodeMap3D(input: {
 
   // Overlay live matching Void Fissures onto this planet so fissure nodes switch to official fissure icon & highlight!
   for (const fissure of liveFissures) {
+    if (isRailjackLocation(`${fissure.planet}/${fissure.node}`)) continue;
     if (normalizeStarChartPlanetKey(fissure.planet) !== planetKey) continue;
     const fLower = fissure.node.trim().toLowerCase();
     if (!fLower) continue;

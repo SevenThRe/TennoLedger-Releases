@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildFarmWorkflow,
   buildWorkflowCatalog,
   buildWorkflowSourceIndex,
   classifyNonDropSource,
   collectConnectedNodeIds,
+  isRailjackLocation,
   parseLocationPlanets,
+  RAILJACK_NODE_NAMES,
   suggestAutoGoalIds,
   type WorkflowItemMeta,
   type WorkflowSnapshot,
@@ -259,9 +262,9 @@ test('starChartModel 3D topology deduplicates rotations and isolates planet reso
     ],
     worldNodes: {
       nodes: {
-        SolNode228: { name: 'Plains Of Eidolon', zh: '夜灵平野', planet: 'Earth', planetZh: '地球', missionType: 'Free Roam' },
-        SolNode24: { name: 'Oro', zh: 'Oro', planet: 'Earth', planetZh: '地球', missionType: 'Assassination', nextNodes: ['SolNode26'] },
-        SolNode26: { name: 'Lith', zh: 'Lith', planet: 'Earth', planetZh: '地球', missionType: 'Defense' },
+        SolNode228: { name: 'Plains Of Eidolon', zh: '夜灵平野', planet: 'Earth', planetZh: '地球', missionType: 'Free Roam', minLevel: 10, maxLevel: 30 },
+        SolNode24: { name: 'Oro', zh: 'Oro', planet: 'Earth', planetZh: '地球', missionType: 'Assassination', minLevel: 5, maxLevel: 7, nextNodes: ['SolNode26'] },
+        SolNode26: { name: 'Lith', zh: 'Lith', planet: 'Earth', planetZh: '地球', missionType: 'Defense', minLevel: 1, maxLevel: 3 },
       },
     },
     checkedSet: new Set(),
@@ -648,4 +651,68 @@ test('buildWorkflowSourceIndex handles Aya Resurgence, Vaulted Primes, Live Fiss
   });
   assert.ok(wfCatalog.some(e => e.id === '/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod'));
   assert.ok(wfCatalog.some(e => e.id === '/Lotus/Upgrades/Mods/Expert/PrimedFlowMod'));
+});
+
+test('Origin System planets exclude all Railjack Proxima, PvP, defunct SC2.0, and duplicate Event/Relay nodes', () => {
+  const worldNodes = JSON.parse(
+    readFileSync(new URL('../public/world-nodes.json', import.meta.url), 'utf8'),
+  );
+
+  // 1. Bare & Proxima Railjack drops route strictly to planet:Veil (Railjack), never Origin planets
+  const rjSamples = [
+    'Venus/Falling Glory (Defense), Rotation A',
+    'Earth/Sover Strait (Skirmish)',
+    "Saturn/Kasio's Rest (Skirmish)",
+    'Neptune/Arva Vector (Caches), Rotation A',
+    'Pluto/Seven Sirens (Extermination)',
+    'Venus Proxima/Falling Glory (Defense)',
+    'Void Storm (Veil Proxima)',
+  ];
+  for (const loc of rjSamples) {
+    assert.equal(isRailjackLocation(loc), true, `expected Railjack location: ${loc}`);
+  }
+  assert.equal(isRailjackLocation('Venus/Fossa (Assassination)'), false);
+  assert.equal(isRailjackLocation('Uranus/Ur (Disruption)'), false);
+
+  const rjSrcIdx = buildWorkflowSourceIndex({
+    resourceCatalog: null,
+    itemDetails: {
+      AshSystemsBP: { drops: [{ location: 'Venus/Falling Glory (Defense), Rotation A', chance: 11.1 }] },
+      NautilusBP: { drops: [{ location: 'Neptune/Arva Vector (Caches), Rotation A', chance: 6.06 }] },
+      FossaPart: { drops: [{ location: 'Venus/Fossa (Assassination)', chance: 38.72 }] },
+    },
+    mods: [],
+    relics: [],
+    snapshot: null,
+  });
+  assert.equal(rjSrcIdx.optionsByItemId.get('AshSystemsBP')?.[0]?.planetKey, 'Veil');
+  assert.equal(rjSrcIdx.optionsByItemId.get('NautilusBP')?.[0]?.planetKey, 'Veil');
+  assert.equal(rjSrcIdx.optionsByItemId.get('FossaPart')?.[0]?.planetKey, 'Venus');
+
+  // 2. Audit every single one of the 18 Origin System planets against shipped world-nodes.json
+  const defunctNodes = new Set(['vesper', 'phithale', 'tikoloshe', 'sporid']);
+  for (const planet of STAR_CHART_PLANETS) {
+    const map = buildPlanetNodeMap3D({
+      planetKey: planet.key,
+      stops: [],
+      worldNodes,
+      checkedSet: new Set(),
+    });
+    const surfaceNodes = map.nodes.filter(n => n.kind !== 'junction');
+    assert.ok(surfaceNodes.length > 0, `${planet.key} should have real Origin surface nodes`);
+    const seenNames = new Set<string>();
+    for (const node of surfaceNodes) {
+      assert.ok(!node.solId?.startsWith('CrewBattleNode'), `${planet.key} leaked Railjack node ${node.solId}`);
+      assert.ok(!node.solId?.startsWith('PvpNode'), `${planet.key} leaked PvP node ${node.solId}`);
+      assert.ok(!node.solId?.endsWith('Junction'), `${planet.key} leaked Junction as surface node ${node.solId}`);
+      if (node.solId?.startsWith('EventNode')) {
+        assert.equal(node.solId, 'EventNode763', `${planet.key} leaked non-Index EventNode ${node.solId}`);
+      }
+      const shortName = node.nameRaw.split('/').pop()!.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+      assert.ok(!RAILJACK_NODE_NAMES.has(shortName), `${planet.key} leaked Railjack node name ${node.nameRaw}`);
+      assert.ok(!defunctNodes.has(shortName), `${planet.key} leaked defunct Star Chart 2.0 node ${node.nameRaw}`);
+      assert.ok(!seenNames.has(shortName), `${planet.key} has duplicate node ${node.nameRaw}`);
+      seenNames.add(shortName);
+    }
+  }
 });

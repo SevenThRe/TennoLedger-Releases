@@ -200,6 +200,9 @@ export default function AiMemoryGoalsSection() {
   const [memoryError, setMemoryError] = useState('');
 
   const mountedRef = useRef(true);
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
+  const embeddingDraftProfileIdRef = useRef<string>(activeProfile.id);
   const memoryReqSeqRef = useRef(0);
   const emotionReqSeqRef = useRef(0);
   const habitReqSeqRef = useRef(0);
@@ -235,14 +238,20 @@ export default function AiMemoryGoalsSection() {
   const flushEmbeddingModelDraft = useCallback(
     (overrideValue?: string) => {
       clearEmbeddingCommitTimer();
+      const targetProfileId = embeddingDraftProfileIdRef.current;
+      const latest = activeProfileRef.current;
+      if (latest.id !== targetProfileId) {
+        return;
+      }
       const raw = overrideValue ?? embeddingModelDraftRef.current;
       const nextEmbeddingModelId = raw || undefined;
-      const latest = activeProfileRef.current;
       if (nextEmbeddingModelId !== (latest.embeddingModelId || undefined)) {
         commitStore(prev =>
-          updateActiveAssistantProfile(prev, {
-            embeddingModelId: nextEmbeddingModelId,
-          }),
+          prev.activeProfileId === targetProfileId
+            ? updateActiveAssistantProfile(prev, {
+                embeddingModelId: nextEmbeddingModelId,
+              })
+            : prev,
         );
       }
     },
@@ -251,6 +260,7 @@ export default function AiMemoryGoalsSection() {
 
   const scheduleEmbeddingModelCommit = useCallback(() => {
     clearEmbeddingCommitTimer();
+    embeddingDraftProfileIdRef.current = activeProfileRef.current.id;
     embeddingCommitTimerRef.current = setTimeout(() => {
       embeddingCommitTimerRef.current = null;
       flushEmbeddingModelDraft();
@@ -258,10 +268,12 @@ export default function AiMemoryGoalsSection() {
   }, [clearEmbeddingCommitTimer, flushEmbeddingModelDraft]);
 
   useEffect(() => {
+    clearEmbeddingCommitTimer();
+    embeddingDraftProfileIdRef.current = activeProfile.id;
     const nextDraft = activeProfile.embeddingModelId ?? '';
     setEmbeddingModelDraft(nextDraft);
     embeddingModelDraftRef.current = nextDraft;
-  }, [activeProfile.id, activeProfile.embeddingModelId]);
+  }, [activeProfile.id, activeProfile.embeddingModelId, clearEmbeddingCommitTimer]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -287,9 +299,15 @@ export default function AiMemoryGoalsSection() {
     void syncKeyStatus();
     const onConfigUpdated = () => {
       if (!mountedRef.current) return;
+      const prevProfileId = activeProfileRef.current.id;
       const next = loadConfigStore();
+      const nextActive = getActiveAssistantProfile(next);
+      if (nextActive.id !== prevProfileId) {
+        clearEmbeddingCommitTimer();
+        embeddingDraftProfileIdRef.current = nextActive.id;
+      }
       configStoreRef.current = next;
-      activeProfileRef.current = getActiveAssistantProfile(next);
+      activeProfileRef.current = nextActive;
       setConfigStore(next);
       void syncKeyStatus();
     };
@@ -578,7 +596,7 @@ export default function AiMemoryGoalsSection() {
       });
       await reloadGoals();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
       if (mountedRef.current) setGoalsBusy(false);
     }
@@ -591,7 +609,7 @@ export default function AiMemoryGoalsSection() {
       await deleteOrdisGoal({ accountScope, id });
       await reloadGoals();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      if (mountedRef.current) setMemoryError(localizeBackendError(err, lang));
     } finally {
       if (mountedRef.current) setGoalsBusy(false);
     }
@@ -753,13 +771,15 @@ export default function AiMemoryGoalsSection() {
   };
 
   const handleRunSleepReflection = async () => {
+    const targetScope = accountScope;
     setReflectionBusy(true);
     setMemoryError('');
     const canUseLlm = isOrdisAiReady(activeProfile, hasEffectiveKey, '');
     try {
       const clientMod = canUseLlm ? await import('../../assistantClient') : null;
       const result = await runOrdisSleepTimeReflection({
-        accountScope,
+        accountScope: targetScope,
+        expectedAccountScope: targetScope,
         lang,
         habitProfile,
         forceManual: true,
@@ -786,12 +806,14 @@ export default function AiMemoryGoalsSection() {
             }
           : {}),
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || accountScopeRef.current !== targetScope) return;
       setReflectionResult(result);
       setLastShipLog(result.shipLog);
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(formatAssistantErrorMessage(err, lang));
+      if (mountedRef.current && accountScopeRef.current === targetScope) {
+        setMemoryError(formatAssistantErrorMessage(err, lang));
+      }
     } finally {
       if (mountedRef.current) setReflectionBusy(false);
     }
@@ -1287,7 +1309,7 @@ export default function AiMemoryGoalsSection() {
               <button
                 type="button"
                 className="ordisAiActionBtn is-cyan"
-                disabled={memoryBusy || reflectionBusy || memories.length === 0}
+                disabled={memoryBusy || reflectionBusy}
                 onClick={() => void handleRunSleepReflection()}
               >
                 <UiIcon

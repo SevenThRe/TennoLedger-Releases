@@ -197,7 +197,7 @@ export function buildRelaySearchRequest(params: {
   maxResults: number;
   lang: 'zh' | 'en';
 }): PreparedHttpSearchRequest | null {
-  const check = validateAssistantBaseUrl(params.relayUrl);
+  const check = validateAssistantBaseUrl(params.relayUrl, { allowPrivateNetwork: true });
   if (!check.ok) return null;
   const endpoint = check.normalizedUrl.endsWith('/api/search')
     ? check.normalizedUrl
@@ -398,7 +398,7 @@ export function buildAdvancedProviderRequest(params: {
       };
 
     case 'searxng': {
-      const check = validateAssistantBaseUrl(config.searxngUrl);
+      const check = validateAssistantBaseUrl(config.searxngUrl, { allowPrivateNetwork: true });
       if (!check.ok) return null;
       return {
         id: 'searxng',
@@ -500,6 +500,16 @@ export function interleaveSearchResults(
   return out;
 }
 
+function formatEpochSecIsoDate(sec: unknown): string | null {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0 || sec > 8.64e12) {
+    return null;
+  }
+  const date = new Date(sec * 1000);
+  const ms = date.getTime();
+  if (!Number.isFinite(ms)) return null;
+  return date.toISOString().slice(0, 10);
+}
+
 export function parseSearchSourcePayload(
   parser: PreparedHttpSearchRequest['parser'],
   payload: unknown,
@@ -562,14 +572,13 @@ export function parseSearchSourcePayload(
       if (!title || !permalink || !permalink.startsWith('/') || permalink.startsWith('//')) continue;
       const url = sanitizeHttpUrl(`https://www.reddit.com${permalink}`);
       if (!url) continue;
+      const redditPublishedAt = formatEpochSecIsoDate(rec.created_utc);
       out.push({
         title,
         url,
         snippet: (selftext || title).slice(0, 520),
         source: 'reddit.com/r/Warframe',
-        ...(typeof rec.created_utc === 'number'
-          ? { publishedAt: new Date(rec.created_utc * 1000).toISOString().slice(0, 10) }
-          : {}),
+        ...(redditPublishedAt ? { publishedAt: redditPublishedAt } : {}),
       });
     }
     return out;
@@ -591,14 +600,13 @@ export function parseSearchSourcePayload(
       const author = typeof r.author === 'string' ? stripHtml(r.author) : '';
       const finalTitle = title || bvid;
       const snippet = (description || (author ? `UP: ${author} · ${finalTitle}` : finalTitle)).slice(0, 480);
+      const biliPublishedAt = formatEpochSecIsoDate(r.pubdate);
       out.push({
         title: finalTitle,
         url: `https://www.bilibili.com/video/${bvid}`,
         snippet,
         source: 'bilibili.com',
-        ...(typeof r.pubdate === 'number' && Number.isFinite(r.pubdate) && r.pubdate > 0
-          ? { publishedAt: new Date(r.pubdate * 1000).toISOString().slice(0, 10) }
-          : {}),
+        ...(biliPublishedAt ? { publishedAt: biliPublishedAt } : {}),
       });
     }
     return out;

@@ -298,9 +298,12 @@ function analyzeLoadoutSignal(loadouts: readonly HabitLoadoutSample[] | undefine
   for (const item of loadouts) {
     const rawName = (item.equipmentName ?? '').trim();
     const idHuman = humanizeEquipmentId(item.equipmentId);
-    const enName = sanitizeAsciiEn(rawName) || sanitizeAsciiEn(idHuman);
+    const rawHasNonAscii = /[^\x00-\x7f]/.test(rawName);
+    const enName = rawHasNonAscii
+      ? rawName
+      : sanitizeAsciiEn(rawName) || sanitizeAsciiEn(idHuman);
     const zhName = rawName || idHuman;
-    const normKey = (enName || zhName).toLowerCase();
+    const normKey = (rawName || enName || zhName).toLowerCase();
     if (normKey) {
       const prev = eqCounts.get(normKey);
       if (prev) prev.count += 1;
@@ -629,6 +632,10 @@ function normalizeProceduralKey(raw: string): string {
     .replace(/[^a-z0-9_:-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40);
+  if (/[^\x00-\x7f]/.test(trimmed)) {
+    const hashed = hashProceduralSegment(trimmed);
+    return ascii && /[a-z0-9]/.test(ascii) ? `${ascii.slice(0, 24)}_${hashed}` : hashed;
+  }
   if (ascii && /[a-z0-9]/.test(ascii)) {
     return ascii;
   }
@@ -651,13 +658,16 @@ function analyzeProceduralHabitSignals(input: LocalHabitTelemetryInput): Procedu
     }
     for (const [cat, info] of counts.entries()) {
       if (info.count < 3) continue;
-      const asciiLabel = sanitizeAsciiEn(info.label) || cat;
+      const hasNonAsciiLabel = /[^\x00-\x7f]/.test(info.label);
+      const displayLabel = hasNonAsciiLabel ? info.label : sanitizeAsciiEn(info.label) || cat;
       out.push({
         key: `dismissed_alert:${cat}`,
         topicKey: `proc:mute_alert:${cat}`,
         category: 'preference',
         ruleZh: `通常忽略「${info.label}」类提醒（已忽略 ${info.count} 次），避免重复打扰`,
-        ruleEn: sanitizeAsciiEn(`Usually dismisses "${asciiLabel}" alerts (${info.count}x); keep quiet unless asked`),
+        ruleEn: hasNonAsciiLabel
+          ? `Usually dismisses "${displayLabel}" alerts (${info.count}x); keep quiet unless asked`
+          : sanitizeAsciiEn(`Usually dismisses "${displayLabel}" alerts (${info.count}x); keep quiet unless asked`),
         importance: 3,
         confidence: clampConfidence(0.62 + Math.min(0.32, info.count * 0.06)),
         evidenceCount: info.count,
@@ -720,8 +730,10 @@ function analyzeProceduralHabitSignals(input: LocalHabitTelemetryInput): Procedu
       .slice(0, 2);
     for (const sub of topSubs) {
       const keySlug = normalizeProceduralKey(`${sub.from}_${sub.to}`);
-      const fromAscii = sanitizeAsciiEn(sub.from);
-      const toAscii = sanitizeAsciiEn(sub.to);
+      const hasNonAsciiFrom = /[^\x00-\x7f]/.test(sub.from);
+      const hasNonAsciiTo = /[^\x00-\x7f]/.test(sub.to);
+      const fromAscii = hasNonAsciiFrom ? '' : sanitizeAsciiEn(sub.from);
+      const toAscii = hasNonAsciiTo ? '' : sanitizeAsciiEn(sub.to);
       const fromEn = fromAscii || sub.from;
       const toEn = toAscii || sub.to;
       out.push({

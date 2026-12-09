@@ -106,6 +106,10 @@ export function OrdisStyleBookPanel({
   const [driftSummary, setDriftSummary] = useState<StyleDriftSummary | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
+  const styleProfileIdRef = useRef(styleProfileId);
+  styleProfileIdRef.current = styleProfileId;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -228,9 +232,11 @@ export function OrdisStyleBookPanel({
         lang,
         accountScope,
       });
-      setObserverStatus(nextStatus);
+      if (mountedRef.current) setObserverStatus(nextStatus);
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -240,6 +246,7 @@ export function OrdisStyleBookPanel({
     setFeedback(null);
     try {
       const res = await probeSubtitleObserverNow();
+      if (!mountedRef.current) return;
       if (res.savedQuote) {
         setFeedback(
           L(
@@ -257,9 +264,9 @@ export function OrdisStyleBookPanel({
         );
       }
     } catch (err) {
-      setFeedback(localizeBackendError(err, lang));
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
     } finally {
-      setProbing(false);
+      if (mountedRef.current) setProbing(false);
     }
   };
 
@@ -285,43 +292,62 @@ export function OrdisStyleBookPanel({
         rawText: trimmed,
         userPinned: true,
       });
+      if (!mountedRef.current) return;
       if (saved) {
         setNewQuoteText('');
         setFeedback(L('已手动收录并置顶到当前风格语录库。', 'Saved and pinned to active style profile.'));
         await loadAll();
       }
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleToggleQuoteEnabled = async (q: OrdisStyleQuote) => {
     if (!native) return;
-    await updateStyleQuote(accountScope, q.id, { enabled: !q.enabled });
-    await loadAll();
+    try {
+      await updateStyleQuote(accountScope, q.id, { enabled: !q.enabled });
+      if (mountedRef.current) await loadAll();
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
+    }
   };
 
   const handleToggleQuotePinned = async (q: OrdisStyleQuote) => {
     if (!native) return;
-    await updateStyleQuote(accountScope, q.id, { userPinned: !q.userPinned });
-    await loadAll();
+    try {
+      await updateStyleQuote(accountScope, q.id, { userPinned: !q.userPinned });
+      if (mountedRef.current) await loadAll();
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
+    }
   };
 
   const handleDeleteQuote = async (q: OrdisStyleQuote) => {
     if (!native) return;
-    await deleteStyleQuote(accountScope, q.id);
-    await loadAll();
+    try {
+      await deleteStyleQuote(accountScope, q.id);
+      if (mountedRef.current) await loadAll();
+    } catch (err) {
+      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
+    }
   };
 
   const handleRunDriftCheck = async () => {
+    if (busy) return;
+    const targetScope = accountScope;
+    const targetProfile = styleProfileId;
+    const startSeq = loadSeqRef.current;
     setBusy(true);
     setFeedback(null);
     try {
-      const sessions = await listAssistantSessions(accountScope).catch(() => []);
+      const sessions = await listAssistantSessions(targetScope).catch(() => []);
       const replies: StyleReplySample[] = [];
       for (const s of sessions.slice(0, 4)) {
         if (replies.length >= 16) break;
-        const detail = await loadAssistantSession(accountScope, s.id).catch(() => null);
+        const detail = await loadAssistantSession(targetScope, s.id).catch(() => null);
         if (!detail || !Array.isArray(detail.messages)) continue;
         let lastUserPrompt = '';
         for (const msg of detail.messages) {
@@ -337,7 +363,14 @@ export function OrdisStyleBookPanel({
           }
         }
       }
-      if (!mountedRef.current) return;
+      if (
+        !mountedRef.current ||
+        loadSeqRef.current !== startSeq ||
+        accountScopeRef.current !== targetScope ||
+        styleProfileIdRef.current !== targetProfile
+      ) {
+        return;
+      }
       const summary = analyzeRepliesStyleDrift({
         quotes,
         replies,
@@ -355,8 +388,8 @@ export function OrdisStyleBookPanel({
         return;
       }
       if (native) {
-        await saveStyleReflection(accountScope, {
-          styleProfileId,
+        await saveStyleReflection(targetScope, {
+          styleProfileId: targetProfile,
           lang,
           styleDnaVersion: baseProfile.styleDnaVersion,
           observedQuoteCount: counts.observed,
@@ -366,10 +399,18 @@ export function OrdisStyleBookPanel({
           proposedRulesJson: JSON.stringify(summary.recommendedAdjustments),
           status: 'draft',
         });
-        await loadAll();
+        if (
+          mountedRef.current &&
+          accountScopeRef.current === targetScope &&
+          styleProfileIdRef.current === targetProfile
+        ) {
+          await loadAll();
+        }
       }
     } catch (err) {
-      if (mountedRef.current) setFeedback(localizeBackendError(err, lang));
+      if (mountedRef.current && accountScopeRef.current === targetScope) {
+        setFeedback(localizeBackendError(err, lang));
+      }
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -464,6 +505,7 @@ export function OrdisStyleBookPanel({
             <button
               type="button"
               className="ordisProviderChip"
+              disabled={busy}
               onClick={() => void handleRunDriftCheck()}
             >
               <Sparkles size={13} />

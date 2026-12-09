@@ -85,7 +85,7 @@ export default function MissingPurchaseCard({
   const [globalRankMode, setGlobalRankMode] = useState<'r0' | 'max'>(() =>
     deriveInitialRankMode(initialItems),
   );
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [autoCopyActive, setAutoCopyActive] = useState(false);
   const [confirmLowPlat, setConfirmLowPlat] = useState(false);
@@ -100,7 +100,8 @@ export default function MissingPurchaseCard({
     new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId)),
   );
   const prevItemIdsSigRef = useRef<string>(initialItems.map(i => i.itemId).join('|'));
-  const rankReqSeqRef = useRef<number>(0);
+  const itemRankReqSeqRef = useRef<Map<string, number>>(new Map());
+  const globalRankReqSeqRef = useRef<number>(0);
 
   const initialOffersSig = initialItems
     .map(i => `${i.itemId}:${i.rankMode}:${i.offers.map(o => `${o.orderId}@${o.platinum}`).join(',')}`)
@@ -402,8 +403,14 @@ export default function MissingPurchaseCard({
   const handleSwitchItemRank = async (itemId: string, nextMode: 'r0' | 'max') => {
     const target = items.find(i => i.itemId === itemId);
     if (!target || target.rankMode === nextMode) return;
-    const reqSeq = (rankReqSeqRef.current += 1);
-    setRefreshingId(itemId);
+    const nextItemSeq = (itemRankReqSeqRef.current.get(itemId) ?? 0) + 1;
+    itemRankReqSeqRef.current.set(itemId, nextItemSeq);
+    const globalSeqAtStart = globalRankReqSeqRef.current;
+    setRefreshingIds(prev => {
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
+    });
     try {
       const [refreshed] = await fetchMissingPurchaseQuotes({
         items: [
@@ -421,12 +428,20 @@ export default function MissingPurchaseCard({
         ],
         defaultRankMode: nextMode,
       });
-      if (rankReqSeqRef.current !== reqSeq) return;
+      if (
+        itemRankReqSeqRef.current.get(itemId) !== nextItemSeq ||
+        globalRankReqSeqRef.current !== globalSeqAtStart
+      ) {
+        return;
+      }
       if (refreshed) {
         setItems(prev => prev.map(i => (i.itemId === itemId ? refreshed : i)));
       }
     } catch (err) {
-      if (rankReqSeqRef.current === reqSeq) {
+      if (
+        itemRankReqSeqRef.current.get(itemId) === nextItemSeq &&
+        globalRankReqSeqRef.current === globalSeqAtStart
+      ) {
         showToast(
           err instanceof Error
             ? err.message
@@ -435,21 +450,28 @@ export default function MissingPurchaseCard({
         );
       }
     } finally {
-      if (rankReqSeqRef.current === reqSeq) {
-        setRefreshingId(null);
+      if (itemRankReqSeqRef.current.get(itemId) === nextItemSeq) {
+        setRefreshingIds(prev => {
+          if (!prev.has(itemId)) return prev;
+          const next = new Set(prev);
+          next.delete(itemId);
+          return next;
+        });
       }
     }
   };
 
   const handleSwitchGlobalRank = async (nextMode: 'r0' | 'max') => {
-    if (globalRankMode === nextMode || refreshingAll) return;
+    if (refreshingAll) return;
+    const pending = enrichedItems.filter(i => !i.ownedNow);
+    const allAlreadyNextMode = pending.length > 0 && pending.every(i => i.rankMode === nextMode);
+    if (globalRankMode === nextMode && allAlreadyNextMode) return;
     const prevMode = globalRankMode;
-    const reqSeq = (rankReqSeqRef.current += 1);
-    setRefreshingId(null);
+    const reqSeq = (globalRankReqSeqRef.current += 1);
+    setRefreshingIds(new Set());
     setGlobalRankMode(nextMode);
     setRefreshingAll(true);
     try {
-      const pending = enrichedItems.filter(i => !i.ownedNow);
       if (pending.length === 0) return;
       const refreshed = await fetchMissingPurchaseQuotes({
         items: pending.map(t => ({
@@ -465,11 +487,11 @@ export default function MissingPurchaseCard({
         })),
         defaultRankMode: nextMode,
       });
-      if (rankReqSeqRef.current !== reqSeq) return;
+      if (globalRankReqSeqRef.current !== reqSeq) return;
       const byId = new Map(refreshed.map(r => [r.itemId, r]));
       setItems(prev => prev.map(i => byId.get(i.itemId) ?? i));
     } catch (err) {
-      if (rankReqSeqRef.current === reqSeq) {
+      if (globalRankReqSeqRef.current === reqSeq) {
         setGlobalRankMode(prevMode);
         showToast(
           err instanceof Error
@@ -479,7 +501,7 @@ export default function MissingPurchaseCard({
         );
       }
     } finally {
-      if (rankReqSeqRef.current === reqSeq) {
+      if (globalRankReqSeqRef.current === reqSeq) {
         setRefreshingAll(false);
       }
     }
@@ -625,7 +647,7 @@ export default function MissingPurchaseCard({
               : { overpriced: false, ratio: null };
             const isActiveTarget =
               activeAutoTargetId !== null && !item.ownedNow && activeAutoTargetId === item.itemId;
-            const isBusy = refreshingId === item.itemId || refreshingAll;
+            const isBusy = refreshingIds.has(item.itemId) || refreshingAll;
             const isCopied = copiedItemId === item.itemId;
             const isJustOwned = Boolean(justOwnedIds[item.itemId]);
 

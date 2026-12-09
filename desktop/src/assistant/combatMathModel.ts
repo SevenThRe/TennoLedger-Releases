@@ -145,8 +145,10 @@ const CANONICAL_ELEMENT_NAMES: Readonly<Record<string, string>> = {
 function normalizeDamageTypeName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const mapped = CANONICAL_ELEMENT_NAMES[trimmed.toLowerCase()];
-  if (mapped) return mapped;
+  const key = trimmed.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_ELEMENT_NAMES, key)) {
+    return CANONICAL_ELEMENT_NAMES[key];
+  }
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 

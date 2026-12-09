@@ -424,12 +424,14 @@ export function buildAmbientBalancesFromCollection(
       ? collection.pending
       : ((collection as { pendingRecipes?: Record<string, number> }).pendingRecipes ??
         collection.pending);
-  const totalPending = pendingMap
-    ? Object.values(pendingMap).reduce(
-        (sum, n) => sum + (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0),
-        0,
-      )
-    : rawEntries.length;
+  const mapPendingTotal =
+    pendingMap && Object.keys(pendingMap).length > 0
+      ? Object.values(pendingMap).reduce(
+          (sum, n) => sum + (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0),
+          0,
+        )
+      : 0;
+  const totalPending = Math.max(mapPendingTotal, rawEntries.length);
   return {
     platinum: collection.playerProfile?.platinum ?? null,
     credits: collection.credits ?? null,
@@ -1032,6 +1034,9 @@ export async function executeUnifiedOrdisTurn(params: {
     surface: params.surface,
   });
 
+  const images = params.attachedImages ?? [];
+  const aiReady = isOrdisAiReady(params.config, params.hasSavedKey, params.inlineApiKey ?? '');
+
   const turnSentiment = inferUserTurnSentiment(params.newUserPrompt);
   const [staticLoaded, promptMind, styleMind] = await Promise.all([
     params.staticData
@@ -1051,7 +1056,7 @@ export async function executeUnifiedOrdisTurn(params: {
       isFirstSessionTurn: params.history.length === 0,
       episodicMemoryEnabled: params.config.episodicMemoryEnabled,
       embeddingConfig:
-        params.config.embeddingMode === 'api_hybrid'
+        aiReady && params.config.embeddingMode === 'api_hybrid'
           ? {
               config: params.config,
               profileId: params.profileId,
@@ -1060,16 +1065,18 @@ export async function executeUnifiedOrdisTurn(params: {
             }
           : undefined,
     }),
-    prepareOrdisStyleContext({
-      accountScope: params.accountScope,
-      personaOrProfileId: params.persona,
-      lang: params.lang,
-      query: params.newUserPrompt,
-      sentimentHint: turnSentiment,
-      ambient: params.ambient,
-      surface: params.surface,
-      elasticTier: elastic.tier,
-    }),
+    aiReady
+      ? prepareOrdisStyleContext({
+          accountScope: params.accountScope,
+          personaOrProfileId: params.persona,
+          lang: params.lang,
+          query: params.newUserPrompt,
+          sentimentHint: turnSentiment,
+          ambient: params.ambient,
+          surface: params.surface,
+          elasticTier: elastic.tier,
+        })
+      : Promise.resolve(null),
   ]);
 
   if (!staticLoaded || !Array.isArray(staticLoaded.catalog)) {
@@ -1115,9 +1122,6 @@ export async function executeUnifiedOrdisTurn(params: {
     contextLength: params.contextLength,
   });
 
-  const images = params.attachedImages ?? [];
-  const aiReady = isOrdisAiReady(params.config, params.hasSavedKey, params.inlineApiKey ?? '');
-
   let response: AssistantTurnResult;
   if (!aiReady) {
     response = await runLocalDirectOrdisTurn({
@@ -1149,13 +1153,13 @@ export async function executeUnifiedOrdisTurn(params: {
       inlineApiKey: params.inlineApiKey,
       lang: params.lang,
       persona: params.persona,
-      styleProfile: styleMind.styleProfile,
+      styleProfile: styleMind?.styleProfile,
       surface: params.surface,
       glitchIntensity: promptMind.glitchIntensity,
       ambient: params.ambient,
       memoryBlock: promptMind.memoryBlock || undefined,
       emotionBlock: promptMind.emotionBlock || undefined,
-      styleBlock: styleMind.styleBlock || undefined,
+      styleBlock: styleMind?.styleBlock || undefined,
       contextLength: params.contextLength,
       messages: turnMessages,
       ctx,

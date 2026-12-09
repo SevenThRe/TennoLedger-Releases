@@ -12,6 +12,7 @@ import {
 import {
   MCP_SERVERS_UPDATED_EVENT,
   discoverExternalMcpServerTools,
+  exportLocalMcpReadOnlyManifest,
   getLocalMcpClientConfigSnippet,
   getLocalMcpServerStatus,
   loadExternalMcpServers,
@@ -266,6 +267,15 @@ export default function AiMcpSection() {
     setMcpNotice(null);
   };
 
+  const localManifestCount = exportLocalMcpReadOnlyManifest().length;
+  const handleClearExternalMcpBearer = useCallback((serverId: string) => {
+    const next = loadExternalMcpServers().map(item =>
+      item.id === serverId ? { ...item, bearerProfileId: undefined } : item,
+    );
+    saveExternalMcpServers(next);
+    setMcpServers(loadExternalMcpServers());
+  }, []);
+
   return (
     <section
       className="settingGroup ordisAiSettingsGroup"
@@ -302,8 +312,8 @@ export default function AiMcpSection() {
           </span>
           <span className="ordisStatusBadge is-cyan">
             {L(
-              `本地直连只读工具 ${mcpStatus.running ? mcpStatus.toolCount : 6} 个`,
-              `${mcpStatus.running ? mcpStatus.toolCount : 6} local read-only tools`,
+              `本地直连只读工具 ${mcpStatus.running ? mcpStatus.toolCount : localManifestCount} 个`,
+              `${mcpStatus.running ? mcpStatus.toolCount : localManifestCount} local read-only tools`,
             )}
           </span>
         </div>
@@ -473,6 +483,28 @@ export default function AiMcpSection() {
                       />
                       <strong style={{ fontSize: 12.5 }}>{server.name}</strong>
                       <code style={{ fontSize: 11.5, opacity: 0.85 }}>{server.url}</code>
+                      {server.bearerProfileId && (
+                        <span
+                          className="ordisStatusBadge is-muted"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        >
+                          <span>
+                            {L(`密钥：${server.bearerProfileId}`, `Bearer: ${server.bearerProfileId}`)}
+                          </span>
+                          <button
+                            type="button"
+                            className="ordisAiActionBtn"
+                            style={{ padding: '0 4px', minHeight: 18, fontSize: 11 }}
+                            aria-label={L(
+                              `清除 ${server.name} 密钥绑定`,
+                              `Clear bearer profile for ${server.name}`,
+                            )}
+                            onClick={() => handleClearExternalMcpBearer(server.id)}
+                          >
+                            {L('解绑', 'Clear')}
+                          </button>
+                        </span>
+                      )}
                       <span className="ordisStatusBadge is-cyan">
                         {L(
                           `已发现 ${server.discoveredTools.length} · 挂载 ${readTools.length}`,

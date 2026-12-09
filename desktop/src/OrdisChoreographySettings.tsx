@@ -108,7 +108,7 @@ export default function OrdisChoreographySettings() {
         idea: trimmed,
       });
       importClips([clip]);
-      playClip(clip);
+      playClip(clip, en);
       setIdea('');
       const msg = L(
         `已生成并试演动作「${clip.name}」（${clip.steps.length} 拍）`,
@@ -135,7 +135,7 @@ export default function OrdisChoreographySettings() {
       return;
     }
     importClips(parsed.clips);
-    playClip(parsed.clips[0]);
+    playClip(parsed.clips[0], en);
     setJsonDraft('');
     const msg = L(
       `成功导入 ${parsed.clips.length} 套动作并开始试演「${parsed.clips[0].name}」`,
@@ -202,7 +202,7 @@ export default function OrdisChoreographySettings() {
             type="button"
             className="ordisSettingsResetBtn"
             title={L('立即在 Ordis 上预览演出', 'Preview on live Ordis')}
-            onClick={() => playClip(clip)}
+            onClick={() => playClip(clip, en)}
           >
             <Play size={12} aria-hidden="true" />
             <span>{L('试演', 'Play')}</span>

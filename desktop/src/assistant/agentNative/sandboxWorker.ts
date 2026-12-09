@@ -78,6 +78,11 @@ const CALLABLE_BLOCKED_GLOBALS = [
   'clearTimeout',
   'clearInterval',
   'postMessage',
+  'addEventListener',
+  'removeEventListener',
+  'dispatchEvent',
+  'queueMicrotask',
+  'reportError',
   'close',
   'eval',
   'Function',
@@ -103,6 +108,10 @@ const OBJECT_BLOCKED_GLOBALS = [
   'localStorage',
   'sessionStorage',
   'process',
+  'onmessage',
+  'onmessageerror',
+  'onerror',
+  'crypto',
 ] as const;
 
 const SHADOWED_GLOBALS = [
@@ -138,6 +147,15 @@ const SHADOWED_GLOBALS = [
   'location',
   'origin',
   'postMessage',
+  'addEventListener',
+  'removeEventListener',
+  'dispatchEvent',
+  'queueMicrotask',
+  'reportError',
+  'onmessage',
+  'onmessageerror',
+  'onerror',
+  'crypto',
   'close',
   'Function',
   'WebAssembly',
@@ -440,7 +458,80 @@ const NODE_VM_BOOTSTRAP_SOURCE = `(function() {
     }
     return out;
   }
-  function wrapObject(obj) {
+  function toPlainJsonValue(val, depth, seen) {
+    if (val === null || val === undefined) return val;
+    const t = typeof val;
+    if (t === "string" || t === "boolean") return val;
+    if (t === "number") return Number.isFinite(val) ? val : null;
+    if (t === "bigint") {
+      const asNum = Number(val);
+      return Number.isSafeInteger(asNum) ? asNum : val.toString();
+    }
+    if (t === "function" || t === "symbol") return undefined;
+    if (depth > 24) return "[MaxDepth]";
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    if (Array.isArray(val)) {
+      const len = val.length;
+      const arr = new Array(len);
+      for (let i = 0; i < len; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(val, i);
+        arr[i] = desc && "value" in desc ? toPlainJsonValue(desc.value, depth + 1, seen) : null;
+      }
+      return arr;
+    }
+    const tag = Object.prototype.toString.call(val);
+    if (tag === "[object Date]") {
+      const ms = Date.prototype.getTime.call(val);
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    }
+    if (tag === "[object Set]") {
+      const arr = [];
+      for (const item of val) arr.push(toPlainJsonValue(item, depth + 1, seen));
+      return arr;
+    }
+    if (tag === "[object Map]") {
+      const obj = {};
+      for (const entry of val.entries()) {
+        const key = String(entry[0]);
+        if (FORBIDDEN[key] === 1) continue;
+        obj[key] = toPlainJsonValue(entry[1], depth + 1, seen);
+      }
+      return obj;
+    }
+    const out = {};
+    const keys = Object.keys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (FORBIDDEN[k] === 1) continue;
+      const desc = Object.getOwnPropertyDescriptor(val, k);
+      if (!desc || !("value" in desc)) continue;
+      const converted = toPlainJsonValue(desc.value, depth + 1, seen);
+      if (converted !== undefined) {
+        Object.defineProperty(out, k, {
+          value: converted,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    return out;
+  }
+  function encodeCallArgs(callArgs) {
+    const encoded = new Array(callArgs.length);
+    for (let i = 0; i < callArgs.length; i += 1) {
+      const arg = callArgs[i];
+      if (arg === undefined) {
+        encoded[i] = { u: 1 };
+      } else {
+        const plain = toPlainJsonValue(arg, 0, new WeakSet());
+        encoded[i] = plain === undefined ? { u: 1 } : { v: plain };
+      }
+    }
+    return JSON.stringify(encoded);
+  }
+  function wrapObject(obj, callHost) {
     if (obj === null || obj === undefined || typeof obj !== "object") return obj;
     const out = {};
     const keys = Object.keys(obj);
@@ -452,7 +543,8 @@ const NODE_VM_BOOTSTRAP_SOURCE = `(function() {
         Object.defineProperty(out, k, {
           value: function(...callArgs) {
             try {
-              const res = v(...callArgs);
+              const argsJson = encodeCallArgs(callArgs);
+              const res = callHost(v, argsJson);
               if (res && typeof res === "object" && typeof res.then === "function") {
                 return Promise.resolve(res).then(
                   resolved => toVm(resolved, 0),
@@ -470,7 +562,7 @@ const NODE_VM_BOOTSTRAP_SOURCE = `(function() {
         });
       } else if (v && typeof v === "object") {
         Object.defineProperty(out, k, {
-          value: wrapObject(v),
+          value: wrapObject(v, callHost),
           enumerable: true,
           writable: false,
           configurable: false,
@@ -488,6 +580,18 @@ const NODE_VM_BOOTSTRAP_SOURCE = `(function() {
   }
   return { wrapObject, toVm };
 })()`;
+
+function deserializeHostArgsFromVm(argsJson: string): unknown[] {
+  if (typeof argsJson !== 'string') return [];
+  const parsed = JSON.parse(argsJson) as Array<{ u?: 1; v?: unknown }>;
+  if (!Array.isArray(parsed)) return [];
+  const out = new Array<unknown>(parsed.length);
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    out[i] = item && item.u === 1 ? undefined : item?.v;
+  }
+  return out;
+}
 
 function compileAndInvokeInNodeVm(params: {
   vmMod: NodeVmModuleLike;
@@ -508,13 +612,21 @@ function compileAndInvokeInNodeVm(params: {
   const bootstrap = new vmMod.Script(NODE_VM_BOOTSTRAP_SOURCE, {
     filename: '<sandbox-bootstrap>',
   }).runInContext(vmContext) as {
-    wrapObject: (obj: unknown) => unknown;
+    wrapObject: (
+      obj: unknown,
+      callHost: (fn: (...fnArgs: unknown[]) => unknown, argsJson: string) => unknown,
+    ) => unknown;
     toVm: (val: unknown, depth: number) => unknown;
   };
 
-  const vmTenno = bootstrap.wrapObject(tenno);
+  const callHost = (fn: (...fnArgs: unknown[]) => unknown, argsJson: string): unknown => {
+    const hostArgs = deserializeHostArgsFromVm(argsJson);
+    return fn(...hostArgs);
+  };
+
+  const vmTenno = bootstrap.wrapObject(tenno, callHost);
   const vmArgs = Object.freeze(bootstrap.toVm(safeArgs, 0));
-  const vmConsole = bootstrap.wrapObject(sandboxConsole);
+  const vmConsole = bootstrap.wrapObject(sandboxConsole, callHost);
   const shadowedParams = SHADOWED_GLOBALS.join(', ');
 
   let script: NodeVmScriptLike | null = null;
@@ -1007,23 +1119,21 @@ function lockWorkerFunctionPrototypes(): void {
   }
 }
 
-export function neutralizeWorkerScopeGlobals(
-  scope: Record<string, unknown>,
-  options?: { lockFunctionPrototypes?: boolean },
-): void {
+function neutralizeTargetGlobals(target: Record<string, unknown>, ownOnly: boolean): void {
   for (const key of CALLABLE_BLOCKED_GLOBALS) {
+    if (ownOnly && !Object.prototype.hasOwnProperty.call(target, key)) continue;
     const deny = () => {
       throw new Error(`API '${key}' is disabled inside Ordis Sandbox Worker`);
     };
     try {
-      Object.defineProperty(scope, key, {
+      Object.defineProperty(target, key, {
         value: deny,
         writable: false,
         configurable: false,
       });
     } catch {
       try {
-        scope[key] = deny;
+        target[key] = deny;
       } catch {
         // Ignore non-configurable read-only properties on synthetic test scopes.
       }
@@ -1031,19 +1141,33 @@ export function neutralizeWorkerScopeGlobals(
   }
 
   for (const key of OBJECT_BLOCKED_GLOBALS) {
+    if (ownOnly && !Object.prototype.hasOwnProperty.call(target, key)) continue;
     try {
-      Object.defineProperty(scope, key, {
+      Object.defineProperty(target, key, {
         value: undefined,
         writable: false,
         configurable: false,
       });
     } catch {
       try {
-        scope[key] = undefined;
+        target[key] = undefined;
       } catch {
         // Ignore non-configurable read-only properties on synthetic test scopes.
       }
     }
+  }
+}
+
+export function neutralizeWorkerScopeGlobals(
+  scope: Record<string, unknown>,
+  options?: { lockFunctionPrototypes?: boolean },
+): void {
+  neutralizeTargetGlobals(scope, false);
+
+  let proto = Object.getPrototypeOf(scope) as Record<string, unknown> | null;
+  while (proto && proto !== Object.prototype) {
+    neutralizeTargetGlobals(proto, true);
+    proto = Object.getPrototypeOf(proto) as Record<string, unknown> | null;
   }
 
   if (options?.lockFunctionPrototypes) {

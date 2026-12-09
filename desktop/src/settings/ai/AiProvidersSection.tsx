@@ -660,6 +660,14 @@ export default function AiProvidersSection() {
       if (!mountedRef.current || activeProfileRef.current.id !== targetProfileId) {
         return;
       }
+      const effKey = modelCacheKey(
+        activeProfileRef.current.protocol,
+        activeProfileRef.current.baseUrl,
+        Boolean(activeProfileRef.current.allowPrivateNetwork),
+      );
+      if (effKey) {
+        autoFetchedKeyRef.current = `${targetProfileId}|${effKey}|1`;
+      }
       setNotice({
         tone: 'ok',
         text: L('API Key 已通过 Windows DPAPI 加密保存，正在拉取实时可用模型…', 'API key encrypted via Windows DPAPI; fetching live models…'),
@@ -757,6 +765,10 @@ export default function AiProvidersSection() {
       );
       return;
     }
+    const effectiveSavedKey = opts?.hasKeyOverride ?? hasEffectiveKey;
+    if (!opts?.catalogOnly) {
+      autoFetchedKeyRef.current = `${targetProfileId}|${key}|${effectiveSavedKey ? '1' : '0'}`;
+    }
     modelsAbortRef.current?.abort();
     const ctrl = new AbortController();
     modelsAbortRef.current = ctrl;
@@ -771,7 +783,6 @@ export default function AiProvidersSection() {
       });
     }
     const prevModel = effective.model.trim();
-    const effectiveSavedKey = opts?.hasKeyOverride ?? hasEffectiveKey;
     try {
       const result = await fetchProviderModels({
         config: effective,
@@ -923,6 +934,7 @@ export default function AiProvidersSection() {
 
   useEffect(() => {
     if (!currentModelsKey) return;
+    if (modelsAbortRef.current !== null) return;
     const persistedLocal = isLoopbackBaseUrl(activeProfile.baseUrl);
     const persistedKeyRequired = activeProfile.requiresApiKey && !persistedLocal;
     if (persistedKeyRequired && !hasEffectiveKey) return;

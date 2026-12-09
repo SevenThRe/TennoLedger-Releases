@@ -981,6 +981,7 @@ test('OrdisAiSettings section="perception" mounts with zero unrelated hooks/fetc
                     export const probeExternalMcpServer = async () => ({ ok: true, tools: [] });
                     export const getLocalMcpClientConfigSnippet = () => '{}';
                     export const buildExternalMcpClientConfig = () => '{}';
+                    export const exportLocalMcpReadOnlyManifest = () => new Array(12).fill({ name: 'tool' });
                     export const MCP_SERVERS_UPDATED_EVENT = 'ordis-mcp-servers-updated';
                   `,
                 };

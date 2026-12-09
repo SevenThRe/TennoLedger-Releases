@@ -159,15 +159,21 @@ export default function OrdisVoiceSettings() {
     };
   }, [refreshDevices, refreshVoicePack]);
 
+  const isPackDownloading =
+    Boolean(voicePackStatus?.downloading) ||
+    voicePackBusy === 'full' ||
+    voicePackBusy === 'tts' ||
+    voicePackBusy === 'stt';
+
   useEffect(() => {
-    if (!voicePackStatus?.downloading) return;
+    if (!isPackDownloading) return;
     const timer = window.setInterval(() => {
       void refreshVoicePack();
     }, 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [voicePackStatus?.downloading, refreshVoicePack]);
+  }, [isPackDownloading, refreshVoicePack]);
 
   const handleDownloadVoicePack = async (
     components: OrdisVoicePackComponents = 'full',
@@ -212,6 +218,9 @@ export default function OrdisVoiceSettings() {
     try {
       const st = await removeOrdisVoicePack();
       setVoicePackStatus(st);
+      if (prefs.ttsProvider === 'sherpa_onnx_local') {
+        update({ ttsProvider: 'windows_sapi' });
+      }
       const msg = L(
         '已移除离线语音包，已自动回退至内置零配置 SAPI 中枢合成',
         'Removed offline voice pack; built-in SAPI Cephalon Synth active',

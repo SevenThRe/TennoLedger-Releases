@@ -641,17 +641,22 @@ test('ORDIS-34: SSRF validation blocks fe80::/10, IPv4-compatible IPv6, trailing
 
   assert.equal(isMetadataOrLinkLocalHostname('[::169.254.169.254]'), true);
   assert.equal(isMetadataOrLinkLocalHostname('[fe81::1]'), true);
-  assert.equal(isLoopbackHostname('127.0.0.2'), true);
-  assert.equal(isLoopbackHostname('[::ffff:127.0.0.1]'), true);
+  assert.equal(isLoopbackHostname('127.0.0.1'), true);
+  assert.equal(isLoopbackHostname('localhost'), true);
+  assert.equal(isLoopbackHostname('[::1]'), true);
+  assert.equal(isLoopbackHostname('127.0.0.2'), false);
+  assert.equal(isLoopbackHostname('[::ffff:127.0.0.1]'), false);
   assert.equal(isLoopbackHostname('[::127.0.0.1]'), false);
 
+  const lbExact = validateAssistantBaseUrl('http://127.0.0.1:11434/v1');
+  assert.equal(lbExact.ok, true);
+  if (lbExact.ok) assert.equal(lbExact.loopback, true);
+
   const lb1 = validateAssistantBaseUrl('http://127.0.0.2:11434/v1');
-  assert.equal(lb1.ok, true);
-  if (lb1.ok) assert.equal(lb1.loopback, true);
+  assert.equal(lb1.ok, false);
 
   const lb2 = validateAssistantBaseUrl('http://[::ffff:127.0.0.1]:11434/v1');
-  assert.equal(lb2.ok, true);
-  if (lb2.ok) assert.equal(lb2.loopback, true);
+  assert.equal(lb2.ok, false);
 
   for (const lanUrl of [
     'http://ollama.local:11434/v1',

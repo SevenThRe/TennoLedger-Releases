@@ -620,7 +620,7 @@ export async function dispatchCanonicalToolWithSchema(
   if (toolName === 'market_read') {
     const kind = String(parsedRec.kind ?? '');
     if (kind === 'market_analytics' || kind === 'riven_comps') {
-      const extRes = await executeExtendedMarketRead(kind, parsedRec, hooks?.capabilities, en);
+      const extRes = await executeExtendedMarketRead(kind, parsedRec, hooks?.capabilities, en, ctx);
       return {
         canonicalTool: 'market_read',
         canonicalArgs: parsedRec,

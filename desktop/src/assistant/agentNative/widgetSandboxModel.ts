@@ -979,12 +979,18 @@ export function resolveWidgetHostScriptUrl(hostOrigin?: string): string {
 }
 
 function sanitizeGuestHtmlBody(html: string): string {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<\/?script\b[^>]*>/gi, '')
-    .replace(/<meta\b[^>]*>/gi, '')
-    .replace(/<base\b[^>]*>/gi, '')
-    .replace(/\sdata-tenno-bridge-token\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  let current = html;
+  for (let pass = 0; pass < 16; pass += 1) {
+    const next = current
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<\/?script\b[^>]*>/gi, '')
+      .replace(/<\/?meta\b[^>]*>/gi, '')
+      .replace(/<\/?base\b[^>]*>/gi, '')
+      .replace(/\sdata-tenno-bridge-token\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 export function buildWidgetSrcDoc(params: BuildWidgetSrcDocParams): string {

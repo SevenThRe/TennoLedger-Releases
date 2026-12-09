@@ -15,6 +15,7 @@
 .app aside.navigationV3 button.navItem:is(.active,:hover) .navIcon{opacity:1}
 .app aside.navigationV3 .navigationLabel{display:flex;flex-direction:column;gap:2px;min-width:0;color:inherit;line-height:16px;white-space:nowrap}
 .app aside.navigationV3 .navigationLabel small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--ui-font-caption,12px);font-weight:400;line-height:var(--ui-line-caption,16px);color:var(--color-navigation-hover)}
+.app aside.navigationV3 button.navItem.active .navigationLabel small{color:color-mix(in srgb,var(--color-navigation-active) 84%,transparent)}
 .app aside.navigationV3 .navItem.hasChildren,.app aside.navigationV3 .navItem.premium{height:44px;min-height:44px;padding-top:3px;padding-bottom:3px}
 .app aside.navigationV3 .navItem.hasChildren::after{content:'';position:relative;z-index:1;width:6px;height:6px;flex:none;margin-left:auto;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(-45deg)}
 .app aside.navigationV3 .navBranch.is-open>.navItem{border-top-right-radius:0;border-bottom-right-radius:0}
@@ -29,10 +30,10 @@
 .navFlyout::before{content:'';position:absolute;top:var(--sidebar-anchor-top,0px);left:-1px;width:2px;height:calc(var(--sidebar-anchor-height,40px) - 2px);background:var(--color-card-active)}
 .navFlyout button{box-sizing:border-box;display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:40px;padding:0 12px;margin:0;border:1px solid transparent;border-radius:8px;color:var(--color-navigation-hover);background:transparent;font:inherit;font-size:14px;line-height:18px;cursor:pointer;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease}
 .navFlyout button:hover{background:var(--color-card-hover);border-color:var(--ui-line);color:var(--color-text)}
-.navFlyout button[aria-current=page]{background:var(--color-tab);border-color:var(--ui-line-strong);color:var(--color-text);font-weight:500}
+.navFlyout button[aria-current=page]{background:var(--color-tab);border-color:var(--ui-line-strong);color:var(--color-navigation-active,var(--color-text-bg));font-weight:500}
 .navFlyout button[aria-current=page]:hover{background:var(--color-tab-hover)}
 .navFlyout button::after{content:'';width:8px;height:4px;flex:none;margin-left:auto;border:solid transparent;border-width:0 0 2px 2px;transform:rotate(-45deg)}
-.navFlyout button[aria-current=page]::after{border-color:var(--color-tab-lighter)}
+.navFlyout button[aria-current=page]::after{border-color:var(--color-navigation-active,var(--color-text-bg))}
 .navFlyout button.navFlyoutAction::after{display:none}
 .navFlyout button:disabled{opacity:.42;cursor:default}
 .navFlyout button:disabled:hover{background:transparent;border-color:transparent;color:var(--color-navigation-hover)}
@@ -57,8 +58,8 @@
 /* A legacy nav button span width must not constrain branch subtitles. */
 .app aside.navigationV3 .navigationLabel{width:auto;flex:1;overflow:hidden}
 .app aside.navigationV3 .navCmdBadge{flex:none;margin-left:auto;min-width:19px;height:19px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:600;line-height:17px;text-align:center;font-variant-numeric:tabular-nums;box-sizing:border-box}
-.app aside.navigationV3 .navCmdBadge.is-mint{background:rgba(110,231,183,.14);border:1px solid rgba(110,231,183,.42);color:#6ee7b7}
-.app aside.navigationV3 .navCmdBadge.is-gold{background:rgba(230,194,122,.13);border:1px solid rgba(230,194,122,.36);color:#e6c27a}
+.app aside.navigationV3 .navCmdBadge.is-mint{background:color-mix(in srgb,var(--ui-success,#6ee7b7) 14%,transparent);border:1px solid color-mix(in srgb,var(--ui-success,#6ee7b7) 42%,transparent);color:var(--ui-success,#6ee7b7)}
+.app aside.navigationV3 .navCmdBadge.is-gold{background:color-mix(in srgb,var(--ui-warning,#e6c27a) 13%,transparent);border:1px solid color-mix(in srgb,var(--ui-warning,#e6c27a) 38%,transparent);color:var(--ui-warning,#e6c27a)}
 .navigationV3 .navAssistantRow{flex-direction:row;align-items:center;gap:4px}
 .navigationV3 .navAssistantRow>.navAssistantItem{flex:1;min-width:0}
 .app aside.navigationV3 .navOrdisIcon{position:relative;z-index:1;flex:0 0 20px;width:20px;height:20px;opacity:1}

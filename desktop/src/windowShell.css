@@ -47,8 +47,8 @@ html,body,#root{height:100%;overflow:hidden}.windowShell{height:100%;position:re
 .windowZoomIcon.zoomIn{mask-image:url('/reference/shell/zoomin.png');-webkit-mask-image:url('/reference/shell/zoomin.png')}
 .windowControls{display:flex;align-items:center;gap:5px}
 .windowTools .windowControls button{display:flex;align-items:center;justify-content:center;width:30px;min-width:30px;height:30px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-navigation-hover);cursor:pointer}
-.windowTools .windowControls button:hover{color:#dedede;background:var(--color-bg-2)}
-.windowTools .windowControls .windowClose:hover{background:#c21913}
+.windowTools .windowControls button:hover{color:var(--color-text);background:var(--color-bg-2)}
+.windowTools .windowControls .windowClose:hover{background:#c21913;color:#fff}
 .windowTools .windowControls button>svg{width:30px;height:30px;pointer-events:none}
 .windowTools .windowControls button:disabled{opacity:1;cursor:default}
 .windowTitlebar .windowTools button:focus-visible{outline:2px solid var(--color-tab-lighter)}
@@ -64,7 +64,7 @@ html,body,#root{height:100%;overflow:hidden}.windowShell{height:100%;position:re
 .windowCloseRemember{display:inline-flex;align-items:center;gap:8px;align-self:flex-start;font-size:13px;color:var(--color-text,#eef2ff);cursor:pointer;user-select:none}
 .windowCloseRemember input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--color-tab-active,#6f48c9);cursor:pointer}
 .windowCloseActions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:4px}
-.windowCloseConfirm .windowCloseActions button{margin:0;padding:8px 16px;border:1px solid var(--ui-line-strong,#48536b);border-radius:7px;font-size:13px;font-weight:500;cursor:pointer;color:var(--color-text,#eef2ff)}
+.windowCloseConfirm .windowCloseActions button{margin:0;padding:8px 16px;border:1px solid var(--ui-line-strong,#48536b);border-radius:7px;font-size:13px;font-weight:500;cursor:pointer;color:var(--color-text-bg,#fff)}
 .windowCloseConfirm .windowCloseMinimize{background:var(--color-tab-active,#5923cb);border-color:var(--color-tab-lighter,#a68df2)}
 .windowCloseConfirm .windowCloseMinimize:hover:not(:disabled){background:var(--color-tab-hover,#6b36db)}
 .windowCloseConfirm .windowCloseQuit{background:#6e242c;border-color:#b84c57}

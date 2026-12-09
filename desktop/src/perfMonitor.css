@@ -46,18 +46,18 @@
 }
 
 .perfMonitorBadge.is-good {
-  background: rgba(88, 209, 152, 0.2);
-  color: #7ee5b3;
+  background: color-mix(in srgb, var(--ui-success, #7ee5b3) 18%, transparent);
+  color: var(--ui-success, #7ee5b3);
 }
 
 .perfMonitorBadge.is-warn {
-  background: rgba(235, 190, 74, 0.22);
-  color: #f4d374;
+  background: color-mix(in srgb, var(--ui-warning, #f4d374) 18%, transparent);
+  color: var(--ui-warning, #f4d374);
 }
 
 .perfMonitorBadge.is-jank {
-  background: rgba(235, 96, 96, 0.24);
-  color: #ff9c9c;
+  background: color-mix(in srgb, var(--ui-danger, #ff9c9c) 18%, transparent);
+  color: var(--ui-danger, #ff9c9c);
 }
 
 .perfMonitorActions {

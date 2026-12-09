@@ -60,15 +60,16 @@ export function useAppPreferences(){
    const save=writes.then(()=>native?invoke<AppPreferences>('app_set_preferences',{preferences:value}):value);
    writes=save.catch(()=>{});
    const saved=await save;
-   if(current!==revision)return;
    writeStorage(saved);
    nativeRead=Promise.resolve(saved);
-   setPreferences(saved);
-   setReady(true);
-   setError('');
    window.dispatchEvent(new Event(appPreferencesKey));
+   if(aliveRef.current){
+    setPreferences(saved);
+    setReady(true);
+    if(current===revision)setError('');
+   }
   }catch(e){
-   setError(String(e));
+   if(aliveRef.current)setError(String(e));
    throw e;
   }
  },[]);

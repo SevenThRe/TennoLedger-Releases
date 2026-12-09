@@ -193,7 +193,29 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     if (entry.id) {
       const existingIdx = history.findIndex((h) => h.id === entry.id);
       if (existingIdx >= 0) {
-        if (entry.read && !history[existingIdx].read) {
+        const prev = history[existingIdx];
+        const nextRead = prev.read || Boolean(entry.read);
+        if (
+          source === 'world' &&
+          (prev.tone !== entry.tone ||
+            prev.title !== entry.title ||
+            prev.message !== entry.message ||
+            prev.meta !== (entry.meta ?? prev.meta) ||
+            prev.read !== nextRead)
+        ) {
+          history = history.map((h, idx) =>
+            idx === existingIdx
+              ? {
+                  ...h,
+                  tone: entry.tone,
+                  title: entry.title,
+                  message: entry.message,
+                  meta: entry.meta ?? h.meta,
+                  read: nextRead,
+                }
+              : h,
+          );
+        } else if (nextRead !== prev.read) {
           history = history.map((h, idx) => (idx === existingIdx ? { ...h, read: true } : h));
         }
         return;

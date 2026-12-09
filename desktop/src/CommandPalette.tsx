@@ -32,6 +32,7 @@ import { modalBackdropProps, modalPanelProps, useMotion } from './MotionProvider
 import {
   parsePaletteQuery,
   queryCommandPalette,
+  resolveRecentAliasId,
   type PaletteCatalogItem,
   type PaletteEntry,
   type PaletteRouteTarget,
@@ -85,7 +86,8 @@ function readRecentIds(): string[] {
 }
 
 function recordRecentId(id: string): string[] {
-  const next = [id, ...readRecentIds().filter((existing) => existing !== id)].slice(0, 6);
+  const canonical = resolveRecentAliasId(id);
+  const next = [canonical, ...readRecentIds().map(resolveRecentAliasId).filter((existing) => existing !== canonical)].slice(0, 6);
   try {
     localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -149,7 +151,7 @@ export default function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  useEscapeHandler(open, onClose);
+  useEscapeHandler(open, onClose, 'command-palette');
   useFocusTrap(open, dialogRef, { autoFocus: false, restoreFocus: true });
 
   useEffect(() => {
@@ -245,7 +247,7 @@ export default function CommandPalette({
 
   const recentIdsPrefixSet = useMemo(() => {
     if (query.trim()) return new Set<string>();
-    const allowed = new Set(recentIds);
+    const allowed = new Set(recentIds.map(resolveRecentAliasId));
     const leading = new Set<string>();
     for (const entry of results) {
       if (allowed.has(entry.id) && leading.size < 6) {

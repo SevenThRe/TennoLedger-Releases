@@ -38,6 +38,7 @@ test('UI-03: light theme CSS inverts monochrome white-silhouette icons while pre
     '/reference/ui/world.png',
     '/reference/ui/notification.png',
     '/reference/ui/Sortie_b.webp',
+    '/reference/ui/fissure.webp',
     '/reference/bounties/bounty.png',
   ];
   for (const icon of expectedInverted) {
@@ -56,7 +57,6 @@ test('UI-03: light theme CSS inverts monochrome white-silhouette icons while pre
     'tick.png',
     'vaulted.png',
     'notVaulted.png',
-    'fissure.webp',
     'mastered_laurel.png',
     'helminth.png',
     'warning.png',

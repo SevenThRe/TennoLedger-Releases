@@ -135,6 +135,7 @@ export const PALETTE_PAGES: readonly Extract<PaletteEntry, { kind: 'page' }>[] =
   { kind: 'page', id: 'page:planner-mods', zh: '规划 · MOD 规划器', en: 'Planner · Mod Planner', subtitleZh: '满级预算与内融核心需求', subtitleEn: 'Max-rank budget and Endo needs', keywords: ['mod', 'guihua', 'planner'], target: { page: 'planner', view: 'mods' } },
   { kind: 'page', id: 'page:planner-endo', zh: '规划 · 内融核心助手', en: 'Planner · Endo Helper', subtitleZh: '重复 MOD 批量分解估算', subtitleEn: 'Duplicate mod Endo breakdown', keywords: ['endo', 'neirong'], target: { page: 'planner', view: 'endo' } },
   { kind: 'page', id: 'page:planner-loadout', zh: '规划 · 模组装配台', en: 'Planner · Loadout Builder', subtitleZh: '交互式战甲/武器配卡与缺卡采购队列', subtitleEn: 'Interactive Warframe/weapon loadout builder', keywords: ['peika', 'zhuangpei', 'loadout', 'build', 'forma'], target: { page: 'planner', view: 'loadout' } },
+  { kind: 'page', id: 'page:planner-farm-routes', zh: '规划 · 刷取路线', en: 'Planner · Farm Routes', subtitleZh: '3D 星图导航与多目标联合刷取路线规划', subtitleEn: '3D Star Chart and multi-target farm route workflow', keywords: ['shuaqu', 'luxian', 'xingtu', 'farm', 'routes', 'starchart', 'workflow'], target: { page: 'planner', view: 'farm-routes' } },
   { kind: 'page', id: 'page:routine', zh: '日常与周常总览', en: 'Daily & Weekly Routine', subtitleZh: '未做日常/周常任务、永冻缺口与智能裂缝推荐', subtitleEn: 'Unfinished dailies/weeklies, Cryotic deficit, and fissure picks', keywords: ['richang', 'zhouchang', 'daily', 'weekly', 'sortie', 'netracell', 'cryotic', 'routine'], target: { page: 'routine' } },
   { kind: 'page', id: 'page:arbitrations', zh: '仲裁 · 排期预测', en: 'Arbitrations · Schedule', subtitleZh: '未来七日排期与 S 级节点筛选', subtitleEn: '7-day forecast and S-tier node filters', keywords: ['zhongcai', 'vitus', 'arb', 'schedule'], target: { page: 'arbitrations', view: 'schedule' } },
   { kind: 'page', id: 'page:arbitrations-history', zh: '仲裁 · 运行历史', en: 'Arbitrations · Run History', subtitleZh: '个人历史报告、节点战绩与实得效率', subtitleEn: 'Personal run reports, node stats, and Vitus rate', keywords: ['zhongcai', 'lishi', 'history', 'report'], target: { page: 'arbitrations', view: 'history' } },
@@ -249,6 +250,17 @@ function scoreCatalogItems(
   return scoredItems.slice(0, maxItems).map((x) => x.entry);
 }
 
+const RECENT_PAGE_ID_ALIASES: Readonly<Record<string, string>> = {
+  'page:rivens-unveiled': 'page:rivens',
+  'page:analytics-personal': 'page:analytics',
+  'page:arbitrations-schedule': 'page:arbitrations',
+  'page:bounties-active': 'page:bounties',
+};
+
+export function resolveRecentAliasId(id: string): string {
+  return RECENT_PAGE_ID_ALIASES[id] ?? id;
+}
+
 export function queryCommandPalette(
   query: string,
   catalog: readonly PaletteCatalogItem[],
@@ -329,11 +341,6 @@ export function queryCommandPalette(
       const pageMap = new Map<string, Extract<PaletteEntry, { kind: 'page' }>>(
         allowedPages.map((p) => [p.id, p]),
       );
-      // Backward compatibility for alias page IDs in localStorage
-      if (!pageMap.has('page:rivens-unveiled') && pageMap.has('page:rivens')) pageMap.set('page:rivens-unveiled', pageMap.get('page:rivens')!);
-      if (!pageMap.has('page:analytics-personal') && pageMap.has('page:analytics')) pageMap.set('page:analytics-personal', pageMap.get('page:analytics')!);
-      if (!pageMap.has('page:arbitrations-schedule') && pageMap.has('page:arbitrations')) pageMap.set('page:arbitrations-schedule', pageMap.get('page:arbitrations')!);
-      if (!pageMap.has('page:bounties-active') && pageMap.has('page:bounties')) pageMap.set('page:bounties-active', pageMap.get('page:bounties')!);
 
       const settingMap = new Map<string, Extract<PaletteEntry, { kind: 'setting' }>>(
         PALETTE_SETTINGS.map((s) => [s.id, s]),
@@ -347,12 +354,13 @@ export function queryCommandPalette(
       const catalogMap = new Map<string, PaletteCatalogItem>(
         catalog.map((item) => [`item:${item.id}`, item]),
       );
-      for (const id of recentIds) {
+      for (const rawId of recentIds) {
+        const id = resolveRecentAliasId(rawId);
         if (seen.has(id) || recentEntries.length >= 6) continue;
         const page = pageMap.get(id);
         if (page) {
           seen.add(page.id);
-          seen.add(id);
+          seen.add(rawId);
           recentEntries.push(page);
           continue;
         }

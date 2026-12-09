@@ -71,6 +71,24 @@ export function mergeNotificationInbox(input: MergeNotificationInboxInput): Pers
     });
   }
 
+  for (const item of liveHistory) {
+    if (dismissedIds.has(item.id)) continue;
+    if (item.updatedAt <= clearedBefore) continue;
+    if (!shouldRetainInboxItem(item, now, retentionMs)) continue;
+    const existing = map.get(item.id);
+    const isFreshRepeat =
+      !item.read && existing !== undefined && item.count > existing.count && item.updatedAt > readBefore;
+    const read = isFreshRepeat
+      ? false
+      : Boolean(existing?.read || item.read || readIds.has(item.id) || item.updatedAt <= readBefore);
+    map.set(item.id, {
+      ...existing,
+      ...item,
+      worldKind: item.source === 'world' ? item.meta || existing?.worldKind : existing?.worldKind,
+      read,
+    });
+  }
+
   for (const notice of worldNotices.slice(0, 50)) {
     const id = `world:${notice.id}`;
     if (dismissedIds.has(id)) continue;
@@ -78,7 +96,7 @@ export function mergeNotificationInbox(input: MergeNotificationInboxInput): Pers
     const ts = Number.isFinite(parsedTs) ? parsedTs : now;
     if (ts <= clearedBefore || ts < cutoff) continue;
     const existing = map.get(id);
-    const hint = notice.deliveryError || notificationStateHint(notice.systemState, en) || undefined;
+    const hint = notice.deliveryError || notificationStateHint(notice.systemState, en) || existing?.hint || undefined;
     const legacyHistorical = !existing && !liveHistoryIds.has(id) && ts < sessionStartedAt;
     const read = Boolean(
       existing?.read ||
@@ -100,24 +118,6 @@ export function mergeNotificationInbox(input: MergeNotificationInboxInput): Pers
       meta: notice.kind,
       worldKind: notice.kind,
       hint,
-    });
-  }
-
-  for (const item of liveHistory) {
-    if (dismissedIds.has(item.id)) continue;
-    if (item.updatedAt <= clearedBefore) continue;
-    if (!shouldRetainInboxItem(item, now, retentionMs)) continue;
-    const existing = map.get(item.id);
-    const isFreshRepeat =
-      !item.read && existing !== undefined && item.count > existing.count && item.updatedAt > readBefore;
-    const read = isFreshRepeat
-      ? false
-      : Boolean(existing?.read || item.read || readIds.has(item.id) || item.updatedAt <= readBefore);
-    map.set(item.id, {
-      ...existing,
-      ...item,
-      worldKind: item.source === 'world' ? item.meta || existing?.worldKind : existing?.worldKind,
-      read,
     });
   }
 

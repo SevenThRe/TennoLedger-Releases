@@ -1,9 +1,9 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useEscapeHandler } from './escapeStack';
+import { topEscapeTag, useEscapeHandler } from './escapeStack';
 import { useFocusTrap } from './useFocusTrap';
 import { modalBackdropProps, modalPanelProps, useMotion } from './MotionProvider';
 
@@ -88,8 +88,27 @@ export default function ShortcutsModal({
   const motion = useMotion(); const { reduced } = motion;
   const dialogRef = useRef<HTMLElement>(null);
 
-  useEscapeHandler(open, onClose);
+  useEscapeHandler(open, onClose, 'shortcuts-modal');
   useFocusTrap(open, dialogRef, { autoFocus: true, restoreFocus: true });
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key !== '?' || topEscapeTag() !== 'shortcuts-modal') return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (typeof document === 'undefined') return null;
 

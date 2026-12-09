@@ -376,7 +376,7 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     shortEn: 'Duviri',
     shortZh: '双衍王境',
     iconUrl: '/starchart/planets/duviri.webp',
-    cardArtUrl: '/starchart/planets/duviri.webp',
+    cardArtUrl: '/starchart/nav-duviri.webp',
   },
   {
     key: 'Veil',
@@ -385,7 +385,7 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     shortEn: 'Railjack',
     shortZh: '九重天',
     iconUrl: '/starchart/planets/veil.webp',
-    cardArtUrl: '/starchart/planets/veil.webp',
+    cardArtUrl: '/starchart/nav-railjack.webp',
   },
   {
     key: 'Hollvania',

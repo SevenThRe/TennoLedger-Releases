@@ -435,7 +435,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 7px;
+  gap: 2px;
 }
 
 .scHudBottomLeft {
@@ -832,114 +832,64 @@
   color: #f6e4a2;
 }
 
-/* Top-Right Row 2: Warframe Illustrated Realm Cards (Duviri / Railjack / 1999) */
+/* Top-Right Row 2: Exact In-Game Warframe Duviri & Railjack Navigation Switch Buttons */
 .scRealmCardStrip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 0;
+  margin-right: -8px;
 }
 
 .scRealmBannerCard {
   position: relative;
-  width: 112px;
-  height: 46px;
+  width: 128px;
+  height: 70px;
   padding: 0;
-  border-radius: 1px;
-  border: 1px solid rgba(208, 184, 114, 0.56);
-  background: #0d111b;
-  box-shadow:
-    0 6px 18px rgba(0, 0, 0, 0.58),
-    inset 0 0 0 1px rgba(255, 240, 190, 0.08);
-  overflow: hidden;
-  transition: border-color 130ms ease, box-shadow 130ms ease, transform 130ms ease;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  display: block;
+  transition: filter 130ms ease, transform 130ms ease;
 }
 
 .scRealmBannerCard:hover {
-  border-color: #f4df96;
-  box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.72),
-    0 0 12px rgba(232, 206, 122, 0.32);
+  background: transparent;
+  filter: brightness(1.16) drop-shadow(0 0 9px rgba(236, 214, 134, 0.52));
   transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .scRealmBannerCard.is-active {
-  border-color: #fff0b8;
-  box-shadow:
-    0 0 14px rgba(232, 206, 122, 0.45),
-    inset 0 -2px 0 #f4df96;
-}
-
-.scRealmBannerCard.has-drops {
-  border-color: rgba(234, 210, 134, 0.78);
+  background: transparent;
+  filter: brightness(1.22) drop-shadow(0 0 12px rgba(244, 222, 146, 0.72));
 }
 
 .scRealmCardArt {
-  position: absolute;
-  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: center;
-  display: block;
-  opacity: 0.88;
-  transition: transform 220ms ease, opacity 140ms ease;
-}
-
-.scRealmBannerCard.is-crest {
-  background: radial-gradient(circle at 50% 42%, rgba(44, 62, 68, 0.78), rgba(11, 14, 22, 0.96) 74%);
-}
-
-.scRealmBannerCard.is-crest .scRealmCardArt {
   object-fit: contain;
-  padding: 5px 18px 12px;
-  opacity: 0.92;
-}
-
-.scRealmBannerCard:hover .scRealmCardArt {
-  opacity: 1;
-}
-
-.scRealmCardScrim {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    to top,
-    rgba(9, 11, 18, 0.92) 0%,
-    rgba(9, 11, 18, 0.34) 48%,
-    rgba(9, 11, 18, 0.08) 100%
-  );
   pointer-events: none;
-}
-
-.scRealmCardLabel {
-  position: absolute;
-  left: 7px;
-  bottom: 4px;
-  z-index: 1;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #f2e2a8;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
-  white-space: nowrap;
+  user-select: none;
 }
 
 .scRealmCardCount {
   position: absolute;
-  top: 4px;
-  right: 5px;
+  top: 11px;
+  left: 7px;
   z-index: 1;
-  min-width: 16px;
-  height: 16px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px;
   display: inline-grid;
   place-items: center;
   border-radius: 1px;
-  border: 1px solid rgba(236, 214, 138, 0.72);
-  background: rgba(14, 16, 24, 0.88);
+  border: 1px solid rgba(236, 214, 138, 0.82);
+  background: rgba(11, 13, 21, 0.9);
   font-size: 10px;
   font-weight: 700;
   color: #f8e6a8;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
 }
 
 /* ============================================================
@@ -1224,7 +1174,7 @@
 
 .scBriefingDrawer {
   position: absolute;
-  top: 96px;
+  top: 112px;
   right: 12px;
   bottom: 12px;
   width: 298px;
@@ -1649,8 +1599,8 @@
 
 @media (max-width: 960px) {
   .scRealmBannerCard {
-    width: 88px;
-    height: 40px;
+    width: 104px;
+    height: 57px;
   }
   .scBriefingDrawer {
     width: 260px;

@@ -1527,6 +1527,27 @@ export default function FarmRoutes({
             </button>
           )}
 
+          {!activePlanetDef && (() => {
+            const hexRealm = STAR_CHART_EXTERNAL_REALMS.find(r => r.key === 'Hollvania');
+            if (!hexRealm) return null;
+            const hexCount = externalRealmStops.Hollvania.reduce(
+              (sum, s) => sum + (s.itemIds.length - s.checkedCount),
+              0,
+            );
+            return (
+              <button
+                type="button"
+                className={'scWfBarCell' + (rightDrawer === 'Hollvania' ? ' is-active' : '')}
+                title={en ? hexRealm.en : hexRealm.zh}
+                onClick={() => setRightDrawer(curr => (curr === 'Hollvania' ? null : 'Hollvania'))}
+              >
+                <img src={hexRealm.iconUrl} alt="" />
+                <span>1999</span>
+                {hexCount > 0 && <b>{hexCount}</b>}
+              </button>
+            );
+          })()}
+
           <button
             type="button"
             className="scWfBarCell is-sync"
@@ -1540,26 +1561,26 @@ export default function FarmRoutes({
 
         {!activePlanetDef && (
           <div className="scRealmCardStrip" role="group" aria-label={L('外部星域切换', 'External realms')}>
-            {STAR_CHART_EXTERNAL_REALMS.map(realm => {
+            {STAR_CHART_EXTERNAL_REALMS.filter(r => r.key === 'Duviri' || r.key === 'Veil').map(realm => {
               const stops = externalRealmStops[realm.key];
               const count = stops.reduce((sum, s) => sum + (s.itemIds.length - s.checkedCount), 0);
               const active = rightDrawer === realm.key;
+              const title = en ? realm.en : realm.zh;
               return (
                 <button
                   key={realm.key}
                   type="button"
                   className={
                     'scRealmBannerCard' +
-                    (realm.key === 'Hollvania' ? ' is-crest' : '') +
                     (active ? ' is-active' : '') +
                     (count > 0 ? ' has-drops' : '')
                   }
-                  title={en ? realm.en : realm.zh}
+                  title={title}
+                  aria-label={title}
+                  aria-pressed={active}
                   onClick={() => setRightDrawer(curr => (curr === realm.key ? null : realm.key))}
                 >
                   <img src={realm.cardArtUrl} alt="" className="scRealmCardArt" />
-                  <span className="scRealmCardScrim" aria-hidden="true" />
-                  <span className="scRealmCardLabel">{en ? realm.shortEn.toUpperCase() : realm.shortZh}</span>
                   {count > 0 && <b className="scRealmCardCount">{count}</b>}
                 </button>
               );

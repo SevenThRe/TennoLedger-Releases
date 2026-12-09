@@ -73,6 +73,8 @@ struct SavedKeyRecordV1 {
 #[serde(deny_unknown_fields)]
 struct SavedKeyVaultV2 {
     entries: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    origins: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -123,19 +125,32 @@ impl ProxyMode {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RequestNetworkOptions {
     proxy_mode: ProxyMode,
     proxy_url: Option<String>,
     allow_private_network: bool,
     lan_only_dns: bool,
+    allow_private_proxy: bool,
 }
 
-fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
+impl Default for RequestNetworkOptions {
+    fn default() -> Self {
+        Self {
+            proxy_mode: ProxyMode::Auto,
+            proxy_url: None,
+            allow_private_network: false,
+            lan_only_dns: false,
+            allow_private_proxy: true,
+        }
+    }
+}
+
+fn validate_custom_proxy_url(raw: &str, allow_private_network: bool) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_URL_BYTES
-        || trimmed.chars().any(|c| c.is_control())
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(crate::i18n_error::with_detail(
             "AI_CLIENT_INIT_FAILED",
@@ -156,14 +171,33 @@ fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
             "invalid proxyUrl: expected http://, https://, socks5://, or socks5h://",
         ));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(crate::i18n_error::with_detail(
+            "AI_CLIENT_INIT_FAILED",
+            "proxyUrl must not contain embedded credentials",
+        ));
+    }
     if let Some(host) = parsed.host_str() {
+        if net_guard::is_always_blocked_hostname(host)
+            || net_guard::is_wildcard_ip_rebind_hostname(host)
+        {
+            return Err(crate::i18n_error::with_detail(
+                "AI_CLIENT_INIT_FAILED",
+                "blocked proxyUrl target address",
+            ));
+        }
         if let Some(ip) = parse_literal_ip(host) {
-            if !net_guard::is_allowed_proxy_ip(ip) {
+            if !net_guard::is_allowed_proxy_ip(ip, allow_private_network) {
                 return Err(crate::i18n_error::with_detail(
                     "AI_CLIENT_INIT_FAILED",
                     "blocked proxyUrl target address",
                 ));
             }
+        } else if !allow_private_network && net_guard::is_private_lan_hostname(host) {
+            return Err(crate::i18n_error::with_detail(
+                "AI_CLIENT_INIT_FAILED",
+                "blocked proxyUrl target address",
+            ));
         }
     }
     Ok(trimmed.to_string())
@@ -171,25 +205,45 @@ fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
 
 impl RequestNetworkOptions {
     fn from_request(request: &AssistantHttpRequest) -> Result<Self, String> {
-        let proxy_mode = ProxyMode::parse(request.proxy_mode.as_deref())?;
-        let proxy_url = if proxy_mode == ProxyMode::Custom {
-            Some(validate_custom_proxy_url(
-                request.proxy_url.as_deref().unwrap_or(""),
-            )?)
-        } else {
-            None
-        };
         let allow_private_network = request.allow_private_network.unwrap_or(false);
         let lan_only_dns = allow_private_network
             && reqwest::Url::parse(request.url.trim())
                 .ok()
                 .is_some_and(|u| u.scheme() == "http" && !is_loopback_host(&u));
+        let raw_proxy_mode = ProxyMode::parse(request.proxy_mode.as_deref())?;
+        let validated_custom_proxy = if raw_proxy_mode == ProxyMode::Custom {
+            Some(validate_custom_proxy_url(
+                request.proxy_url.as_deref().unwrap_or(""),
+                allow_private_network,
+            )?)
+        } else {
+            None
+        };
+        let (proxy_mode, proxy_url) = if lan_only_dns {
+            (ProxyMode::Direct, None)
+        } else {
+            (raw_proxy_mode, validated_custom_proxy)
+        };
+        let allow_private_proxy = proxy_mode != ProxyMode::Custom || allow_private_network;
         Ok(Self {
             proxy_mode,
             proxy_url,
             allow_private_network,
             lan_only_dns,
+            allow_private_proxy,
         })
+    }
+
+    fn enforce_public_network(&mut self) -> Result<(), String> {
+        self.allow_private_network = false;
+        self.lan_only_dns = false;
+        if self.proxy_mode == ProxyMode::Custom {
+            self.allow_private_proxy = false;
+            if let Some(ref proxy_url) = self.proxy_url {
+                validate_custom_proxy_url(proxy_url, false)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -457,14 +511,31 @@ impl ProxyClientPool {
         result
     }
 
+    #[cfg(test)]
     fn client_for_options(&self, options: &RequestNetworkOptions) -> Result<reqwest::Client, String> {
+        self.client_for_options_with_proxy_flag(options)
+            .map(|(client, _)| client)
+    }
+
+    fn client_for_options_with_proxy_flag(
+        &self,
+        options: &RequestNetworkOptions,
+    ) -> Result<(reqwest::Client, bool), String> {
         let (current_sig, plan) =
             build_client_and_signature_for_options_with_cache(options, &self.probe_cache);
+        let uses_proxy = plan.http.is_some() || plan.https.is_some() || plan.all.is_some();
         let allow_private_network = options.allow_private_network;
         let lan_only_dns = options.lan_only_dns;
-        self.get_or_build_with(current_sig, move || {
-            build_assistant_http_client_from_plan(allow_private_network, lan_only_dns, &plan)
-        })
+        let allow_private_proxy = options.allow_private_proxy;
+        let client = self.get_or_build_with(current_sig, move || {
+            build_assistant_http_client_from_plan(
+                allow_private_network,
+                lan_only_dns,
+                allow_private_proxy,
+                &plan,
+            )
+        })?;
+        Ok((client, uses_proxy))
     }
 }
 
@@ -1246,9 +1317,10 @@ fn hash_signature_material(material: &str) -> String {
 
 fn client_cache_signature(options: &RequestNetworkOptions, plan: &ResolvedProxyPlan) -> String {
     let material = format!(
-        "lan={}|lan_only={}|http={}|https={}|all={}|noproxy={}",
+        "lan={}|lan_only={}|priv_proxy={}|http={}|https={}|all={}|noproxy={}",
         u8::from(options.allow_private_network),
         u8::from(options.lan_only_dns),
+        u8::from(options.allow_private_proxy),
         plan.http.as_deref().unwrap_or(""),
         plan.https.as_deref().unwrap_or(""),
         plan.all.as_deref().unwrap_or(""),
@@ -1260,16 +1332,18 @@ fn client_cache_signature(options: &RequestNetworkOptions, plan: &ResolvedProxyP
 fn build_assistant_http_client_from_plan(
     allow_private_network: bool,
     lan_only_dns: bool,
+    allow_private_proxy: bool,
     plan: &ResolvedProxyPlan,
 ) -> Result<reqwest::Client, String> {
     let exempt_proxy_hosts = collect_plan_proxy_hosts(plan);
 
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(SafeDnsResolver::system_with_options(
+        .dns_resolver(Arc::new(SafeDnsResolver::system_with_proxy_policy(
             exempt_proxy_hosts,
             allow_private_network,
             lan_only_dns,
+            allow_private_proxy,
         )))
         .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
         .tcp_keepalive(Duration::from_secs(TCP_KEEPALIVE_SECS))
@@ -1324,7 +1398,12 @@ where
 {
     let options = RequestNetworkOptions::default();
     let plan = resolve_proxy_plan(&options, win_settings, &lookup_env, true);
-    build_assistant_http_client_from_plan(options.allow_private_network, options.lan_only_dns, &plan)
+    build_assistant_http_client_from_plan(
+        options.allow_private_network,
+        options.lan_only_dns,
+        options.allow_private_proxy,
+        &plan,
+    )
 }
 
 fn build_client_and_signature_for_options_with_cache(
@@ -1492,6 +1571,7 @@ impl AssistantProxyState {
         let client = build_assistant_http_client_from_plan(
             default_options.allow_private_network,
             default_options.lan_only_dns,
+            default_options.allow_private_proxy,
             &plan,
         )?;
         Ok(Self {
@@ -1503,8 +1583,8 @@ impl AssistantProxyState {
     async fn client_for_options_with_pool(
         pool: Arc<ProxyClientPool>,
         options: RequestNetworkOptions,
-    ) -> Result<reqwest::Client, String> {
-        tauri::async_runtime::spawn_blocking(move || pool.client_for_options(&options))
+    ) -> Result<(reqwest::Client, bool), String> {
+        tauri::async_runtime::spawn_blocking(move || pool.client_for_options_with_proxy_flag(&options))
             .await
             .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
     }
@@ -1584,7 +1664,7 @@ impl AssistantProxyState {
     fn start_stream_cancellable<F, E>(
         &self,
         request_id: String,
-        net_options: RequestNetworkOptions,
+        mut net_options: RequestNetworkOptions,
         prepare: F,
         emit: E,
     ) -> Result<(), String>
@@ -1594,9 +1674,9 @@ impl AssistantProxyState {
     {
         let pool = Arc::clone(&self.client_pool);
         let registered = self.register_stream_with(request_id, emit, move |guard, emit_fn| {
+            let mut terminal = StreamTerminalGuard::new(emit_fn);
             tauri::async_runtime::spawn(async move {
                 let _guard = guard;
-                let mut terminal = StreamTerminalGuard::new(emit_fn);
                 let prepared = match tauri::async_runtime::spawn_blocking(prepare).await {
                     Ok(Ok(prepared)) => prepared,
                     Ok(Err(err)) => {
@@ -1610,27 +1690,62 @@ impl AssistantProxyState {
                         return;
                     }
                 };
+                if prepared.requires_public_network {
+                    if let Err(err) = net_options.enforce_public_network() {
+                        terminal.emit(AssistantStreamEvent::Error { message: err });
+                        return;
+                    }
+                }
                 let host = prepared.url.host_str().map(str::to_string);
-        let client = match Self::client_for_options_with_pool(
-            Arc::clone(&pool),
-            net_options,
-        )
-        .await
-        {
-            Ok(client) => client,
-            Err(err) => {
-                crate::diagnostics::assistant_http_failure(
-                    "http_stream",
-                    host.as_deref(),
-                    None,
-                    0,
-                    "proxy",
-                    Some(&redact_error_text(&err)),
-                );
-                terminal.emit(AssistantStreamEvent::Error { message: err });
-                return;
-            }
-        };
+                let (client, uses_proxy) = match Self::client_for_options_with_pool(
+                    Arc::clone(&pool),
+                    net_options.clone(),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(err) => {
+                        crate::diagnostics::assistant_http_failure(
+                            "http_stream",
+                            host.as_deref(),
+                            None,
+                            0,
+                            "proxy",
+                            Some(&redact_error_text(&err)),
+                        );
+                        terminal.emit(AssistantStreamEvent::Error { message: err });
+                        return;
+                    }
+                };
+                if uses_proxy && !is_loopback_host(&prepared.url) {
+                    if let Some(target_host) = prepared.url.host_str().map(str::to_string) {
+                        let port = prepared.url.port_or_known_default().unwrap_or(443);
+                        let allow_priv = net_options.allow_private_network;
+                        let check_host = target_host.clone();
+                        let preflight = tauri::async_runtime::spawn_blocking(move || {
+                            net_guard::preflight_check_proxied_target(&check_host, port, allow_priv)
+                        })
+                        .await;
+                        match preflight {
+                            Ok(Ok(())) => {}
+                            Ok(Err(blocked)) => {
+                                terminal.emit(AssistantStreamEvent::Error {
+                                    message: crate::i18n_error::with_params(
+                                        "AI_DNS_PRIVATE_IP_BLOCKED",
+                                        serde_json::json!({ "host": target_host, "ip": blocked }),
+                                    ),
+                                });
+                                return;
+                            }
+                            Err(_) => {
+                                terminal.emit(AssistantStreamEvent::Error {
+                                    message: crate::i18n_error::code("AI_DNS_TASK_ABORTED"),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
                 execute_prepared_stream(client, prepared, |evt| terminal.emit(evt)).await;
             })
         })?;
@@ -1645,7 +1760,7 @@ impl AssistantProxyState {
     async fn execute_request_cancellable<F>(
         &self,
         request_id: Option<String>,
-        net_options: RequestNetworkOptions,
+        mut net_options: RequestNetworkOptions,
         prepare: F,
     ) -> Result<AssistantHttpResponse, String>
     where
@@ -1656,19 +1771,41 @@ impl AssistantProxyState {
             let prepared = tauri::async_runtime::spawn_blocking(prepare)
                 .await
                 .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
+            if prepared.requires_public_network {
+                net_options.enforce_public_network()?;
+            }
             let host = prepared.url.host_str().map(str::to_string);
-            let client = Self::client_for_options_with_pool(Arc::clone(&pool), net_options)
-                .await
-                .inspect_err(|err| {
-                    crate::diagnostics::assistant_http_failure(
-                        "http_request",
-                        host.as_deref(),
-                        None,
-                        0,
-                        "proxy",
-                        Some(&redact_error_text(err)),
-                    );
-                })?;
+            let (client, uses_proxy) =
+                Self::client_for_options_with_pool(Arc::clone(&pool), net_options.clone())
+                    .await
+                    .inspect_err(|err| {
+                        crate::diagnostics::assistant_http_failure(
+                            "http_request",
+                            host.as_deref(),
+                            None,
+                            0,
+                            "proxy",
+                            Some(&redact_error_text(err)),
+                        );
+                    })?;
+            if uses_proxy && !is_loopback_host(&prepared.url) {
+                if let Some(target_host) = prepared.url.host_str().map(str::to_string) {
+                    let port = prepared.url.port_or_known_default().unwrap_or(443);
+                    let allow_priv = net_options.allow_private_network;
+                    let check_host = target_host.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        net_guard::preflight_check_proxied_target(&check_host, port, allow_priv)
+                    })
+                    .await
+                    .map_err(|_| crate::i18n_error::code("AI_DNS_TASK_ABORTED"))?
+                    .map_err(|blocked| {
+                        crate::i18n_error::with_params(
+                            "AI_DNS_PRIVATE_IP_BLOCKED",
+                            serde_json::json!({ "host": target_host, "ip": blocked }),
+                        )
+                    })?;
+                }
+            }
             execute_prepared(&client, prepared).await
         };
 
@@ -1750,6 +1887,7 @@ struct PreparedRequest {
     explicit_timeout_ms: Option<u64>,
     key_for_redaction: Option<String>,
     extra_keys_for_redaction: Vec<String>,
+    requires_public_network: bool,
 }
 
 pub fn secret_path(directory: &Path) -> PathBuf {
@@ -2038,10 +2176,122 @@ pub fn valid_mcp_bearer_profile_id(profile_id: &str) -> bool {
         && valid_profile_id(trimmed)
 }
 
+fn is_mcp_prefixed_profile_id(profile_id: &str) -> bool {
+    profile_id
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with(MCP_PROFILE_PREFIX)
+}
+
 pub fn mcp_secret_path(directory: &Path) -> PathBuf {
     directory.join(MCP_SECRET_FILE_NAME)
 }
 
+pub fn canonical_mcp_origin(url: &reqwest::Url) -> Result<String, String> {
+    let origin = url.origin().ascii_serialization();
+    if origin == "null" || origin.is_empty() {
+        return Err(crate::i18n_error::code("MCP_CLIENT_URL_INVALID"));
+    }
+    Ok(origin)
+}
+
+pub fn save_mcp_profile_key_in_dir(
+    directory: &Path,
+    profile_id: &str,
+    raw_key: &str,
+    origin: Option<&str>,
+) -> Result<(), String> {
+    let profile = profile_id.trim();
+    if !valid_mcp_bearer_profile_id(profile) {
+        return Err(crate::i18n_error::code("AI_KEY_PROFILE_ID_INVALID"));
+    }
+    let key = raw_key.trim();
+    if !valid_api_key(key) {
+        return Err(crate::i18n_error::code("AI_KEY_INVALID"));
+    }
+    let bound_origin = match origin.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = crate::mcp_bridge::validate_mcp_server_url(raw)?;
+            Some(canonical_mcp_origin(&parsed)?)
+        }
+        None => None,
+    };
+
+    let mcp_path = mcp_secret_path(directory);
+    let legacy_path = secret_path(directory);
+    let _guard = VAULT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut mcp_vault = load_vault_from_path(&mcp_path)?;
+    mcp_vault.entries.insert(profile.to_string(), key.to_string());
+    if let Some(origin_str) = bound_origin {
+        mcp_vault.origins.insert(profile.to_string(), origin_str);
+    } else {
+        mcp_vault.origins.remove(profile);
+    }
+    write_vault_to_path(&mcp_path, &mcp_vault)?;
+
+    // Purge any stale legacy copy from assistant-secret.dpapi so it cannot be accessed via LLM sentinels.
+    let mut legacy_vault = load_vault_from_path(&legacy_path)?;
+    let removed_entry = legacy_vault.entries.remove(profile).is_some();
+    let removed_origin = legacy_vault.origins.remove(profile).is_some();
+    if removed_entry || removed_origin {
+        write_vault_to_path(&legacy_path, &legacy_vault)?;
+    }
+    Ok(())
+}
+
+pub fn load_mcp_bearer_key_for_origin_from_dir(
+    directory: &Path,
+    profile_id: &str,
+    server_url: &reqwest::Url,
+) -> Result<Option<String>, String> {
+    let profile = profile_id.trim();
+    if !valid_mcp_bearer_profile_id(profile) {
+        return Err(crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"));
+    }
+    let target_origin = canonical_mcp_origin(server_url)?;
+    let mcp_path = mcp_secret_path(directory);
+    let legacy_path = secret_path(directory);
+    let _guard = VAULT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let mut mcp_vault = load_vault_from_path(&mcp_path)?;
+    if let Some(secret) = mcp_vault.entries.get(profile).cloned() {
+        if let Some(bound_origin) = mcp_vault.origins.get(profile) {
+            if bound_origin != &target_origin {
+                return Err(crate::i18n_error::with_detail(
+                    "MCP_CLIENT_REQUEST_FAILED",
+                    "bearer profile is bound to a different server origin",
+                ));
+            }
+        } else {
+            mcp_vault
+                .origins
+                .insert(profile.to_string(), target_origin);
+            write_vault_to_path(&mcp_path, &mcp_vault)?;
+        }
+        return Ok(Some(secret));
+    }
+
+    let mut legacy_vault = load_vault_from_path(&legacy_path)?;
+    let Some(secret) = legacy_vault.entries.remove(profile) else {
+        return Ok(None);
+    };
+    legacy_vault.origins.remove(profile);
+    mcp_vault
+        .entries
+        .insert(profile.to_string(), secret.clone());
+    mcp_vault
+        .origins
+        .insert(profile.to_string(), target_origin);
+    write_vault_to_path(&mcp_path, &mcp_vault)?;
+    write_vault_to_path(&legacy_path, &legacy_vault)?;
+    Ok(Some(secret))
+}
+
+#[cfg(test)]
 pub fn load_mcp_bearer_key_from_dir(
     directory: &Path,
     profile_id: &str,
@@ -2054,7 +2304,6 @@ pub fn load_mcp_bearer_key_from_dir(
     if let Some(secret) = load_profile_key_from_path(&mcp_path, Some(profile))? {
         return Ok(Some(secret));
     }
-    // One-time read compatibility for legacy mcp_-prefixed keys only; non-mcp profiles are unreachable.
     let legacy_path = secret_path(directory);
     let _guard = VAULT_LOCK
         .lock()
@@ -2080,12 +2329,13 @@ pub fn clear_profile_key_at_path(path: &Path, profile_id: &str) -> Result<(), St
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut vault = load_vault_from_path(path)?;
     let removed_named = vault.entries.remove(profile).is_some();
+    let removed_origin = vault.origins.remove(profile).is_some();
     let removed_legacy = if profile == "default" {
         vault.entries.remove(LEGACY_PROFILE_ID).is_some()
     } else {
         false
     };
-    if !removed_named && !removed_legacy {
+    if !removed_named && !removed_origin && !removed_legacy {
         return Ok(());
     }
     write_vault_to_path(path, &vault)
@@ -2101,7 +2351,7 @@ pub fn list_saved_key_profiles_at_path(path: &Path) -> Result<Vec<String>, Strin
 
 pub fn migrate_legacy_key_at_path(path: &Path, target_profile_id: &str) -> Result<bool, String> {
     let target = target_profile_id.trim();
-    if !valid_profile_id(target) {
+    if !valid_profile_id(target) || is_mcp_prefixed_profile_id(target) {
         return Err(crate::i18n_error::code("AI_KEY_PROFILE_ID_INVALID"));
     }
     let _guard = VAULT_LOCK
@@ -2262,16 +2512,7 @@ fn is_opt_in_private_ip(ip: IpAddr) -> bool {
 }
 
 fn is_private_lan_hostname(host: &str) -> bool {
-    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if normalized.is_empty() {
-        return false;
-    }
-    !normalized.contains('.')
-        || normalized.ends_with(".local")
-        || normalized.ends_with(".lan")
-        || normalized.ends_with(".internal")
-        || normalized.ends_with(".home.arpa")
-        || normalized.ends_with(".ts.net")
+    net_guard::is_private_lan_hostname(host)
 }
 
 #[derive(Debug)]
@@ -2360,13 +2601,15 @@ struct SafeDnsResolver {
     exempt_proxy_hosts: Arc<HashSet<String>>,
     allow_private_network: bool,
     lan_only_dns: bool,
+    allow_private_proxy: bool,
 }
 
 impl SafeDnsResolver {
-    fn system_with_options(
+    fn system_with_proxy_policy(
         exempt_proxy_hosts: HashSet<String>,
         allow_private_network: bool,
         lan_only_dns: bool,
+        allow_private_proxy: bool,
     ) -> Self {
         Self {
             lookup: Arc::new(|host| {
@@ -2377,6 +2620,7 @@ impl SafeDnsResolver {
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network,
             lan_only_dns,
+            allow_private_proxy,
         }
     }
 
@@ -2390,6 +2634,7 @@ impl SafeDnsResolver {
             exempt_proxy_hosts: Arc::new(HashSet::new()),
             allow_private_network: false,
             lan_only_dns: false,
+            allow_private_proxy: false,
         }
     }
 
@@ -2403,6 +2648,7 @@ impl SafeDnsResolver {
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network: false,
             lan_only_dns: false,
+            allow_private_proxy: true,
         }
     }
 
@@ -2420,6 +2666,7 @@ impl SafeDnsResolver {
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network,
             lan_only_dns: false,
+            allow_private_proxy: allow_private_network,
         }
     }
 
@@ -2438,6 +2685,7 @@ impl SafeDnsResolver {
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
             allow_private_network,
             lan_only_dns,
+            allow_private_proxy: allow_private_network,
         }
     }
 }
@@ -2449,6 +2697,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let is_exempt_proxy = self.exempt_proxy_hosts.contains(&normalized_host);
         let allow_private_network = self.allow_private_network;
         let lan_only_dns = self.lan_only_dns;
+        let allow_private_proxy = self.allow_private_proxy;
         let lookup = Arc::clone(&self.lookup);
         Box::pin(async move {
             let lookup_host = host.clone();
@@ -2472,7 +2721,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                     ))) as Box<dyn std::error::Error + Send + Sync>);
                 }
                 for addr in &resolved {
-                    if !net_guard::is_allowed_proxy_ip(addr.ip()) {
+                    if !net_guard::is_allowed_proxy_ip(addr.ip(), allow_private_proxy) {
                         return Err(Box::new(SafeDnsError(crate::i18n_error::with_params(
                             "AI_DNS_PRIVATE_IP_BLOCKED",
                             serde_json::json!({ "host": host, "ip": addr.ip().to_string() }),
@@ -2610,11 +2859,22 @@ fn classify_reqwest_fault(err: &reqwest::Error, detail: &str) -> &'static str {
     "transport"
 }
 
-fn format_reqwest_error(error_code: &str, err: reqwest::Error) -> String {
+fn format_reqwest_error_sanitized(
+    error_code: &str,
+    err: reqwest::Error,
+    primary_key: Option<&str>,
+    extra_keys: &[String],
+) -> String {
     if let Some(dns_err) = find_safe_dns_error(&err) {
         return dns_err;
     }
-    crate::i18n_error::with_detail(error_code, format_error_chain(&err))
+    let detail = sanitize_error_keys(&format_error_chain(&err), primary_key, extra_keys);
+    crate::i18n_error::with_detail(error_code, detail)
+}
+
+#[cfg(test)]
+fn format_reqwest_error(error_code: &str, err: reqwest::Error) -> String {
+    format_reqwest_error_sanitized(error_code, err, None, &[])
 }
 
 fn allowed_host_suffixes_for_profile(profile_id: &str) -> Option<&'static [&'static str]> {
@@ -2715,20 +2975,28 @@ pub fn validate_assistant_url_with(
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(crate::i18n_error::code("AI_URL_EMBEDDED_CREDENTIALS"));
     }
-    if parsed.host().is_none() {
+    let Some(host) = parsed.host_str() else {
         return Err(crate::i18n_error::code("AI_URL_MISSING_HOST"));
+    };
+    if net_guard::is_always_blocked_hostname(host)
+        || net_guard::is_wildcard_ip_rebind_hostname(host)
+    {
+        return Err(crate::i18n_error::with_params(
+            "AI_URL_PRIVATE_IP_BLOCKED",
+            serde_json::json!({ "ip": host }),
+        ));
     }
     match parsed.scheme() {
         "https" => {
             if !is_loopback_host(&parsed) {
-                if let Some(host) = parsed.host_str() {
-                    if let Some(ip) = parse_literal_ip(host) {
-                        if is_disallowed_remote_ip(ip, allow_private_network) {
-                            return Err(crate::i18n_error::with_params(
-                                "AI_URL_PRIVATE_IP_BLOCKED",
-                                serde_json::json!({ "ip": ip.to_string() }),
-                            ));
-                        }
+                if let Some(ip) = parse_literal_ip(host) {
+                    if is_disallowed_remote_ip(ip, allow_private_network)
+                        || net_guard::is_tun_fake_ipv4(ip)
+                    {
+                        return Err(crate::i18n_error::with_params(
+                            "AI_URL_PRIVATE_IP_BLOCKED",
+                            serde_json::json!({ "ip": ip.to_string() }),
+                        ));
                     }
                 }
             }
@@ -2736,22 +3004,20 @@ pub fn validate_assistant_url_with(
         }
         "http" if is_loopback_host(&parsed) => Ok(parsed),
         "http" if allow_private_network => {
-            if let Some(host) = parsed.host_str() {
-                if let Some(ip) = parse_literal_ip(host) {
-                    if is_disallowed_remote_ip(ip, true) {
-                        return Err(crate::i18n_error::with_params(
-                            "AI_URL_PRIVATE_IP_BLOCKED",
-                            serde_json::json!({ "ip": ip.to_string() }),
-                        ));
-                    }
-                    if is_opt_in_private_ip(ip) {
-                        return Ok(parsed);
-                    }
-                    return Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"));
+            if let Some(ip) = parse_literal_ip(host) {
+                if is_disallowed_remote_ip(ip, true) || net_guard::is_tun_fake_ipv4(ip) {
+                    return Err(crate::i18n_error::with_params(
+                        "AI_URL_PRIVATE_IP_BLOCKED",
+                        serde_json::json!({ "ip": ip.to_string() }),
+                    ));
                 }
-                if is_private_lan_hostname(host) {
+                if is_opt_in_private_ip(ip) {
                     return Ok(parsed);
                 }
+                return Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"));
+            }
+            if is_private_lan_hostname(host) {
+                return Ok(parsed);
             }
             Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"))
         }
@@ -2817,7 +3083,7 @@ fn collect_sentinels_in_str(
                     return Err(crate::i18n_error::code("AI_KEY_SENTINEL_INVALID"));
                 };
                 let profile_id = &after_prefix[..end_offset];
-                if !valid_profile_id(profile_id) {
+                if !valid_profile_id(profile_id) || is_mcp_prefixed_profile_id(profile_id) {
                     return Err(crate::i18n_error::code("AI_KEY_SENTINEL_PROFILE_INVALID"));
                 }
                 let full = format!("{SAVED_KEY_PREFIX}{profile_id}{SAVED_KEY_SUFFIX}");
@@ -2885,6 +3151,29 @@ fn replace_sentinels_in_str(text: &str, replacements: &BTreeMap<String, String>)
         }
     }
     out
+}
+
+fn percent_decode_str(raw: &str) -> Option<String> {
+    if !raw.contains('%') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 fn sanitize_error_keys(message: &str, primary: Option<&str>, extra: &[String]) -> String {
@@ -2983,7 +3272,16 @@ fn prepare_request(
     }
 
     // Pre-decryption check for every explicit scoped sentinel before accessing the vault.
+    let mut requires_public_network = false;
     for (_, profile_id) in &sentinels {
+        if let Some(pid) = profile_id.as_deref() {
+            if is_mcp_prefixed_profile_id(pid) {
+                return Err(crate::i18n_error::code("AI_KEY_SENTINEL_PROFILE_INVALID"));
+            }
+            if is_cloud_voice_profile(pid) || allowed_host_suffixes_for_profile(pid).is_some() {
+                requires_public_network = true;
+            }
+        }
         validate_profile_host_binding(profile_id.as_deref(), &url)?;
     }
 
@@ -2993,6 +3291,14 @@ fn prepare_request(
         let Some((resolved_profile_id, found)) = load_key(profile_id.as_deref())? else {
             return Err(crate::i18n_error::code("AI_KEY_NOT_SAVED"));
         };
+        if is_mcp_prefixed_profile_id(&resolved_profile_id) {
+            return Err(crate::i18n_error::code("AI_KEY_SENTINEL_PROFILE_INVALID"));
+        }
+        if is_cloud_voice_profile(&resolved_profile_id)
+            || allowed_host_suffixes_for_profile(&resolved_profile_id).is_some()
+        {
+            requires_public_network = true;
+        }
         // Enforce host binding against the actual resolved vault entry (closes unscoped sentinel bypass).
         validate_profile_host_binding(Some(&resolved_profile_id), &url)?;
         if !loaded_keys.contains(&found) {
@@ -3053,14 +3359,27 @@ fn prepare_request(
     let mut keys_iter = loaded_keys.into_iter();
     let key_for_redaction = keys_iter.next();
     let mut extra_keys_for_redaction: Vec<String> = keys_iter.collect();
+    let mut push_secret = |val: &str| {
+        if !val.is_empty()
+            && key_for_redaction.as_deref() != Some(val)
+            && !extra_keys_for_redaction.iter().any(|k| k == val)
+        {
+            extra_keys_for_redaction.push(val.to_string());
+        }
+    };
     if let Some(ref raw_proxy) = request.proxy_url {
         if let Ok(parsed_proxy) = reqwest::Url::parse(raw_proxy.trim()) {
+            let user = parsed_proxy.username();
+            if !user.is_empty() {
+                push_secret(user);
+                if let Some(decoded) = percent_decode_str(user) {
+                    push_secret(&decoded);
+                }
+            }
             if let Some(pass) = parsed_proxy.password() {
-                if !pass.is_empty()
-                    && key_for_redaction.as_deref() != Some(pass)
-                    && !extra_keys_for_redaction.iter().any(|k| k == pass)
-                {
-                    extra_keys_for_redaction.push(pass.to_string());
+                push_secret(pass);
+                if let Some(decoded) = percent_decode_str(pass) {
+                    push_secret(&decoded);
                 }
             }
         }
@@ -3075,6 +3394,7 @@ fn prepare_request(
         explicit_timeout_ms,
         key_for_redaction,
         extra_keys_for_redaction,
+        requires_public_network,
     })
 }
 
@@ -3125,11 +3445,7 @@ async fn execute_prepared(
             fault,
             Some(&chain),
         );
-        sanitize_error_keys(
-            &format_reqwest_error("AI_REQUEST_FAILED", e),
-            key_ref,
-            extra_keys,
-        )
+        format_reqwest_error_sanitized("AI_REQUEST_FAILED", e, key_ref, extra_keys)
     })?;
 
     let status = response.status().as_u16();
@@ -3147,11 +3463,7 @@ async fn execute_prepared(
             "response_read",
             Some(&chain),
         );
-        sanitize_error_keys(
-            &format_reqwest_error("AI_RESPONSE_READ_FAILED", e),
-            key_ref,
-            extra_keys,
-        )
+        format_reqwest_error_sanitized("AI_RESPONSE_READ_FAILED", e, key_ref, extra_keys)
     })? {
         if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             crate::diagnostics::assistant_http_failure(
@@ -3238,11 +3550,7 @@ async fn execute_prepared_stream_with_timeouts(
                 fault,
                 Some(&chain),
             );
-            let msg = sanitize_error_keys(
-                &format_reqwest_error("AI_REQUEST_FAILED", e),
-                key_ref,
-                extra_keys,
-            );
+            let msg = format_reqwest_error_sanitized("AI_REQUEST_FAILED", e, key_ref, extra_keys);
             let _ = emit(AssistantStreamEvent::Error { message: msg });
             return;
         }
@@ -3338,8 +3646,9 @@ async fn execute_prepared_stream_with_timeouts(
                     "stream_read",
                     Some(&chain),
                 );
-                let msg = sanitize_error_keys(
-                    &format_reqwest_error("AI_STREAM_READ_FAILED", e),
+                let msg = format_reqwest_error_sanitized(
+                    "AI_STREAM_READ_FAILED",
+                    e,
                     key_ref,
                     extra_keys,
                 );
@@ -3387,30 +3696,41 @@ pub async fn assistant_has_api_key(app: tauri::AppHandle) -> Result<bool, String
 
 #[tauri::command]
 pub async fn assistant_clear_api_key(app: tauri::AppHandle) -> Result<(), String> {
-    let path = app_secret_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || clear_key_at_path(&path))
-        .await
-        .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let main_path = secret_path(&dir);
+    let mcp_path = mcp_secret_path(&dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        clear_key_at_path(&main_path)?;
+        clear_key_at_path(&mcp_path)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
 }
 
 #[tauri::command]
 pub async fn assistant_save_profile_key(
     profile_id: String,
     key: String,
+    origin: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
-    let path = if valid_mcp_bearer_profile_id(&profile_id) {
-        mcp_secret_path(&dir)
-    } else {
-        secret_path(&dir)
-    };
-    tauri::async_runtime::spawn_blocking(move || save_profile_key_to_path(&path, &profile_id, &key))
-        .await
-        .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if valid_mcp_bearer_profile_id(&profile_id) {
+            save_mcp_profile_key_in_dir(&dir, &profile_id, &key, origin.as_deref())
+        } else {
+            let path = secret_path(&dir);
+            save_profile_key_to_path(&path, &profile_id, &key)
+        }
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
 }
 
 #[tauri::command]
@@ -5179,6 +5499,7 @@ mod tests {
             proxy_url: None,
             allow_private_network: false,
             lan_only_dns: false,
+            allow_private_proxy: true,
         };
         assert_eq!(
             resolve_proxy_plan(&direct_opts, &win_mixed, &stale_env, true),
@@ -5191,23 +5512,25 @@ mod tests {
             proxy_url: None,
             allow_private_network: false,
             lan_only_dns: false,
+            allow_private_proxy: true,
         };
         let env_plan = resolve_proxy_plan(&env_opts, &win_tun, &stale_env, true);
         assert_eq!(env_plan.http.as_deref(), Some("http://127.0.0.1:1"));
         assert_eq!(env_plan.https.as_deref(), Some("http://127.0.0.1:1"));
 
         // 6. "custom" mode validates http/https/socks5/socks5h and rejects invalid proxy URLs.
-        for valid_proxy in [
-            "http://127.0.0.1:7897",
-            "https://proxy.corp.local:8443",
-            "socks5://127.0.0.1:1080",
-            "socks5h://clash.lan:7891",
+        for (valid_proxy, allow_private) in [
+            ("http://127.0.0.1:7897", false),
+            ("https://proxy.corp.local:8443", true),
+            ("socks5://127.0.0.1:1080", false),
+            ("socks5h://clash.lan:7891", true),
         ] {
             let req = AssistantHttpRequest {
                 url: "https://api.openai.com/v1/models".into(),
                 method: "GET".into(),
                 proxy_mode: Some("custom".into()),
                 proxy_url: Some(valid_proxy.into()),
+                allow_private_network: Some(allow_private),
                 ..Default::default()
             };
             let parsed = RequestNetworkOptions::from_request(&req).unwrap();
@@ -5249,7 +5572,7 @@ mod tests {
         assert!(!legacy_opts.allow_private_network);
 
         // 8. Real reqwest::Client builds cleanly for SOCKS5H custom proxy and transparently decodes gzip responses.
-        let socks_client = build_assistant_http_client_from_plan(false, false, &socks_plan);
+        let socks_client = build_assistant_http_client_from_plan(false, false, true, &socks_plan);
         assert!(socks_client.is_ok(), "SOCKS5H client should build cleanly");
 
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -5271,7 +5594,7 @@ mod tests {
             stream.flush().unwrap();
         });
 
-        let direct_client = build_assistant_http_client_from_plan(false, false, &auto_tun_plan).unwrap();
+        let direct_client = build_assistant_http_client_from_plan(false, false, true, &auto_tun_plan).unwrap();
         let gz_req = AssistantHttpRequest {
             url: format!("http://{addr}/v1/models"),
             method: "GET".into(),
@@ -5984,5 +6307,241 @@ mod tests {
         assert!(tauri::async_runtime::handle()
             .block_on(resolver_lan.resolve(name2))
             .is_ok());
+    }
+
+    #[test]
+    fn r2_rs_net_03_and_ordis_35_mcp_vault_isolation_and_origin_binding() {
+        let dir = std::env::temp_dir().join(format!(
+            "tl-r2-mcp-vault-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let main_path = secret_path(&dir);
+        save_profile_key_to_path(&main_path, "openai", "sk-openai-1").unwrap();
+        // Write a v1 legacy key and ensure migrate_legacy_key rejects mcp_* targets.
+        {
+            let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut vault = load_vault_from_path(&main_path).unwrap();
+            vault
+                .entries
+                .insert(LEGACY_PROFILE_ID.to_string(), "sk-legacy-secret".to_string());
+            vault
+                .entries
+                .insert("mcp_stale".to_string(), "old-mcp-secret".to_string());
+            write_vault_to_path(&main_path, &vault).unwrap();
+        }
+        assert!(migrate_legacy_key_at_path(&main_path, "mcp_exfil").is_err());
+        assert!(migrate_legacy_key_at_path(&main_path, "MCP_EXFIL").is_err());
+
+        // Assistant HTTP request sentinels must reject mcp_* profile references.
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            format!("Bearer {SAVED_KEY_PREFIX}mcp_stale{SAVED_KEY_SUFFIX}"),
+        );
+        let req = AssistantHttpRequest {
+            url: "https://api.openai.com/v1/models".into(),
+            method: "GET".into(),
+            headers,
+            ..Default::default()
+        };
+        assert!(prepare_request(&req, |_| Ok(Some(("mcp_stale".into(), "x".into())))).is_err());
+
+        // Saving mcp_stale into mcp-secrets.dpapi purges stale copy from assistant-secret.dpapi
+        // and enforces origin binding.
+        save_mcp_profile_key_in_dir(
+            &dir,
+            "mcp_stale",
+            "new-mcp-token",
+            Some("https://mcp-a.example/v1/rpc"),
+        )
+        .unwrap();
+        assert!(load_profile_key_from_path(&main_path, Some("mcp_stale"))
+            .unwrap()
+            .is_none());
+
+        let url_a = reqwest::Url::parse("https://mcp-a.example/v2/tools").unwrap();
+        let url_b = reqwest::Url::parse("https://mcp-b.example/v1/rpc").unwrap();
+        assert_eq!(
+            load_mcp_bearer_key_for_origin_from_dir(&dir, "mcp_stale", &url_a)
+                .unwrap()
+                .as_deref(),
+            Some("new-mcp-token")
+        );
+        assert!(load_mcp_bearer_key_for_origin_from_dir(&dir, "mcp_stale", &url_b).is_err());
+
+        // TOFU origin binding when saved without explicit origin.
+        save_mcp_profile_key_in_dir(&dir, "mcp_tofu", "tofu-token", None).unwrap();
+        assert_eq!(
+            load_mcp_bearer_key_for_origin_from_dir(&dir, "mcp_tofu", &url_a)
+                .unwrap()
+                .as_deref(),
+            Some("tofu-token")
+        );
+        assert!(load_mcp_bearer_key_for_origin_from_dir(&dir, "mcp_tofu", &url_b).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r2_rs_net_05_06_07_and_ordis_07_08_proxy_ssrf_lan_only_and_voice_sentinel() {
+        // R2-RS-NET-05 & R2-ORDIS-08: custom proxy rejects credentials, control chars, and private LAN unless opted-in.
+        assert!(validate_custom_proxy_url("http://alice:secret@127.0.0.1:7897", true).is_err());
+        assert!(validate_custom_proxy_url("http://127.0.0.1:7897/\x07", true).is_err());
+        assert!(validate_custom_proxy_url("http://10.0.0.1:8080", false).is_err());
+        assert!(validate_custom_proxy_url("http://192.168.1.1:8080", false).is_err());
+        assert!(validate_custom_proxy_url("http://100.64.0.1:8080", false).is_err());
+        assert!(validate_custom_proxy_url("http://[fc00::1]:8080", false).is_err());
+        assert!(validate_custom_proxy_url("http://198.18.0.1:8080", true).is_err());
+        assert!(validate_custom_proxy_url("http://10.0.0.1:8080", true).is_ok());
+        assert!(validate_custom_proxy_url("http://127.0.0.1:7897", false).is_ok());
+
+        // R2-RS-NET-06: lan_only_dns forces ProxyMode::Direct even if custom proxy was configured.
+        let req_lan_http = AssistantHttpRequest {
+            url: "http://funnel.tailnet.ts.net/v1/chat".into(),
+            method: "POST".into(),
+            proxy_mode: Some("custom".into()),
+            proxy_url: Some("http://127.0.0.1:7897".into()),
+            allow_private_network: Some(true),
+            ..Default::default()
+        };
+        let opts = RequestNetworkOptions::from_request(&req_lan_http).unwrap();
+        assert!(opts.lan_only_dns);
+        assert_eq!(opts.proxy_mode, ProxyMode::Direct);
+        assert!(opts.proxy_url.is_none());
+
+        // R2-ORDIS-07: metadata, localhost subdomains, and literal 198.18/15 are always blocked.
+        for bad in [
+            "https://evil.localhost/v1",
+            "https://foo.metadata.goog/v1",
+            "http://foo.metadata.google.internal/v1",
+            "http://instance-data/v1",
+            "https://198.18.0.1/v1",
+            "https://192.168.1.20.nip.io/v1/audio/speech",
+        ] {
+            assert!(
+                validate_assistant_url_with(bad, true).is_err(),
+                "must block {bad}"
+            );
+        }
+
+        // R2-RS-NET-07: cloud voice sentinel marks requires_public_network and downgrades net_options.
+        let mut voice_headers = BTreeMap::new();
+        voice_headers.insert(
+            "Authorization".to_string(),
+            format!("Bearer {SAVED_KEY_PREFIX}voice_tts{SAVED_KEY_SUFFIX}"),
+        );
+        let voice_req = AssistantHttpRequest {
+            url: "https://api.openai.com/v1/audio/speech".into(),
+            method: "POST".into(),
+            headers: voice_headers,
+            proxy_mode: Some("custom".into()),
+            proxy_url: Some("http://10.0.0.1:8080".into()),
+            allow_private_network: Some(true),
+            ..Default::default()
+        };
+        let mut voice_opts = RequestNetworkOptions::from_request(&voice_req).unwrap();
+        let prepared = prepare_request(&voice_req, |_| {
+            Ok(Some(("voice_tts".into(), "sk-voice-secret".into())))
+        })
+        .unwrap();
+        assert!(prepared.requires_public_network);
+        // Enforcing public network rejects the private custom proxy and clears allow_private_network.
+        assert!(voice_opts.enforce_public_network().is_err());
+        assert!(!voice_opts.allow_private_network);
+    }
+
+    #[test]
+    fn r2_rs_net_10_pre_first_poll_stream_cancel_always_emits_aborted() {
+        // Dropping an unpolled future that captures StreamTerminalGuard constructed before spawn
+        // must still execute Drop and emit AI_REQUEST_ABORTED.
+        let unpolled_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let unpolled_sink = Arc::clone(&unpolled_events);
+        {
+            let mut terminal = StreamTerminalGuard::new(move |evt| {
+                if let AssistantStreamEvent::Error { message } = evt {
+                    unpolled_sink.lock().unwrap().push(message);
+                }
+                true
+            });
+            let fut = async move {
+                let _ = &mut terminal;
+            };
+            drop(fut);
+        }
+        assert_eq!(
+            unpolled_events.lock().unwrap().as_slice(),
+            &["ERR::AI_REQUEST_ABORTED".to_string()]
+        );
+
+        // Immediate cancel right after start_stream_cancellable must also emit AI_REQUEST_ABORTED.
+        let state = Arc::new(AssistantProxyState::new().unwrap());
+        let (err_tx, err_rx) = std::sync::mpsc::channel::<String>();
+        let rt = tauri::async_runtime::handle();
+        rt.block_on(async {
+            state
+                .start_stream_cancellable(
+                    "stream-pre-poll-1".into(),
+                    RequestNetworkOptions::default(),
+                    || {
+                        prepare_request(
+                            &AssistantHttpRequest {
+                                url: "http://127.0.0.1:9/v1".into(),
+                                method: "GET".into(),
+                                ..Default::default()
+                            },
+                            |_| Ok(None),
+                        )
+                    },
+                    move |evt| {
+                        if let AssistantStreamEvent::Error { message } = evt {
+                            let _ = err_tx.send(message);
+                        }
+                        true
+                    },
+                )
+                .unwrap();
+            assert!(state.cancel("stream-pre-poll-1"));
+        });
+        let emitted = err_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(emitted, "ERR::AI_REQUEST_ABORTED");
+    }
+
+    #[test]
+    fn r2_rs_net_19_format_reqwest_error_preserves_wire_json_on_short_secrets() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let rt = tauri::async_runtime::handle();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(async { client.get(format!("http://{closed_addr}/v1")).send().await })
+            .unwrap_err();
+        let extra = vec!["detail".to_string(), "AI".to_string(), "\"".to_string()];
+        let wire = format_reqwest_error_sanitized("AI_REQUEST_FAILED", err, Some("AI"), &extra);
+        let payload = wire
+            .strip_prefix("ERR::AI_REQUEST_FAILED::")
+            .expect("error code prefix must remain intact");
+        let parsed: serde_json::Value =
+            serde_json::from_str(payload).expect("wire JSON must remain valid");
+        assert!(parsed.get("detail").and_then(|v| v.as_str()).is_some());
+
+        // prepare_request collects proxy username and percent-decoded credentials.
+        let req = AssistantHttpRequest {
+            url: "https://api.openai.com/v1/models".into(),
+            method: "GET".into(),
+            proxy_url: Some("http://tok%40user:p%40ss@127.0.0.1:7897".into()),
+            ..Default::default()
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+        assert!(prepared.extra_keys_for_redaction.iter().any(|k| k == "tok@user"));
+        assert!(prepared.extra_keys_for_redaction.iter().any(|k| k == "p@ss"));
     }
 }

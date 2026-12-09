@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 
 pub fn is_unconditionally_blocked_ipv4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
@@ -121,11 +121,129 @@ pub fn is_exact_loopback_proxy_ip(ip: IpAddr) -> bool {
     }
 }
 
-pub fn is_allowed_proxy_ip(ip: IpAddr) -> bool {
+pub fn is_allowed_proxy_ip(ip: IpAddr, allow_private_network: bool) -> bool {
     if is_exact_loopback_proxy_ip(ip) {
         return true;
     }
-    !is_unconditionally_blocked_ip(ip)
+    if is_unconditionally_blocked_ip(ip) || is_tun_fake_ipv4(ip) {
+        return false;
+    }
+    allow_private_network || !is_opt_in_private_ip(ip)
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn matches_domain_or_sub(normalized: &str, domain: &str) -> bool {
+    normalized == domain
+        || (normalized.len() > domain.len()
+            && normalized.ends_with(domain)
+            && normalized.as_bytes()[normalized.len() - domain.len() - 1] == b'.')
+}
+
+pub fn is_always_blocked_hostname(host: &str) -> bool {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return false;
+    }
+    matches_domain_or_sub(&normalized, "metadata.goog")
+        || matches_domain_or_sub(&normalized, "metadata.google.internal")
+        || matches_domain_or_sub(&normalized, "instance-data")
+        || normalized.ends_with(".localhost")
+        || normalized == "localhost.localdomain"
+        || normalized.ends_with(".localdomain")
+        || normalized == "ip6-localhost"
+        || normalized == "ip6-loopback"
+}
+
+pub fn is_wildcard_ip_rebind_hostname(host: &str) -> bool {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return false;
+    }
+    matches_domain_or_sub(&normalized, "nip.io")
+        || matches_domain_or_sub(&normalized, "sslip.io")
+        || matches_domain_or_sub(&normalized, "xip.io")
+        || matches_domain_or_sub(&normalized, "localtest.me")
+        || matches_domain_or_sub(&normalized, "lvh.me")
+        || matches_domain_or_sub(&normalized, "vcap.me")
+}
+
+pub fn is_private_lan_hostname(host: &str) -> bool {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() || normalized == "localhost" {
+        return false;
+    }
+    if normalized.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    !normalized.contains('.')
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".lan")
+        || normalized.ends_with(".internal")
+        || normalized.ends_with(".home.arpa")
+        || normalized.ends_with(".ts.net")
+}
+
+pub fn preflight_check_proxied_target_with<F>(
+    host: &str,
+    port: u16,
+    allow_private_network: bool,
+    lookup: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+{
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return Err("missing host".to_string());
+    }
+    if is_always_blocked_hostname(&normalized) || is_wildcard_ip_rebind_hostname(&normalized) {
+        return Err(normalized);
+    }
+    if normalized == "localhost" {
+        return Ok(());
+    }
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        if is_exact_loopback_proxy_ip(ip) {
+            return Ok(());
+        }
+        if is_disallowed_remote_ip(ip, allow_private_network) || is_tun_fake_ipv4(ip) {
+            return Err(ip.to_string());
+        }
+        return Ok(());
+    }
+    if !allow_private_network && is_private_lan_hostname(&normalized) {
+        return Err(normalized);
+    }
+    if let Ok(addrs) = lookup(&normalized, port) {
+        if !addrs.is_empty() {
+            let filtered = filter_tun_dual_stack_addrs(addrs);
+            if filtered.is_empty() {
+                return Err(normalized);
+            }
+            for addr in filtered {
+                if is_disallowed_remote_ip(addr.ip(), allow_private_network) {
+                    return Err(addr.ip().to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn preflight_check_proxied_target(
+    host: &str,
+    port: u16,
+    allow_private_network: bool,
+) -> Result<(), String> {
+    preflight_check_proxied_target_with(host, port, allow_private_network, |h, p| {
+        (h, p).to_socket_addrs().map(|iter| iter.collect())
+    })
 }
 
 pub fn filter_tun_dual_stack_addrs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
@@ -167,10 +285,58 @@ mod tests {
         }
         assert!(!is_disallowed_remote_ip("1.1.1.1".parse().unwrap(), false));
         assert!(!is_disallowed_remote_ip("2606:4700:4700::1111".parse().unwrap(), false));
-        assert!(is_allowed_proxy_ip("127.0.0.1".parse().unwrap()));
-        assert!(is_allowed_proxy_ip("::1".parse().unwrap()));
-        assert!(!is_allowed_proxy_ip("127.0.0.2".parse().unwrap()));
-        assert!(!is_allowed_proxy_ip("169.254.169.254".parse().unwrap()));
+        assert!(is_allowed_proxy_ip("127.0.0.1".parse().unwrap(), false));
+        assert!(is_allowed_proxy_ip("::1".parse().unwrap(), false));
+        assert!(is_allowed_proxy_ip("1.1.1.1".parse().unwrap(), false));
+        assert!(!is_allowed_proxy_ip("127.0.0.2".parse().unwrap(), false));
+        assert!(!is_allowed_proxy_ip("169.254.169.254".parse().unwrap(), true));
+        assert!(!is_allowed_proxy_ip("198.18.0.1".parse().unwrap(), true));
+        for private_raw in [
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "::ffff:10.0.0.1",
+        ] {
+            let ip: IpAddr = private_raw.parse().unwrap();
+            assert!(!is_allowed_proxy_ip(ip, false), "must block private proxy {private_raw} when opt-in false");
+            assert!(is_allowed_proxy_ip(ip, true), "must allow private proxy {private_raw} when opt-in true");
+        }
+    }
+
+    #[test]
+    fn blocks_metadata_and_wildcard_rebind_hostnames() {
+        for blocked in [
+            "metadata.goog",
+            "foo.metadata.goog",
+            "metadata.google.internal",
+            "foo.metadata.google.internal",
+            "instance-data",
+            "evil.localhost",
+            "localhost.localdomain",
+            "169.254.169.254.nip.io",
+            "127.0.0.1.sslip.io",
+            "192.168.1.20.xip.io",
+        ] {
+            assert!(
+                preflight_check_proxied_target_with(blocked, 443, true, |_, _| Ok(vec![])).is_err(),
+                "must block {blocked}"
+            );
+        }
+        assert!(
+            preflight_check_proxied_target_with("api.openai.com", 443, false, |_, _| {
+                Ok(vec![SocketAddr::new("198.18.0.25".parse().unwrap(), 443)])
+            })
+            .is_ok()
+        );
+        assert!(
+            preflight_check_proxied_target_with("evil.example.com", 443, false, |_, _| {
+                Ok(vec![SocketAddr::new("169.254.169.254".parse().unwrap(), 443)])
+            })
+            .is_err()
+        );
     }
 
     #[test]

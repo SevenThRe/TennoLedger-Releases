@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -322,58 +322,16 @@ fn resolve_voice_pack_source(mirror: Option<&str>) -> VoicePackSource {
     }
 }
 
-fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || octets[0] >= 240
-}
-
-fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_disallowed_remote_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-}
-
 fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
-    }
+    crate::assistant_proxy::net_guard::is_disallowed_remote_ip(ip, false)
 }
 
 fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
+    crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip)
 }
 
 fn is_ipv6_ula(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V6(v6) => {
-            if v6.to_ipv4_mapped().is_some() || v6.to_ipv4().is_some() {
-                return false;
-            }
-            (v6.segments()[0] & 0xfe00) == 0xfc00
-        }
-        IpAddr::V4(_) => false,
-    }
+    crate::assistant_proxy::net_guard::is_ipv6_ula(ip)
 }
 
 #[cfg(test)]
@@ -517,6 +475,14 @@ impl reqwest::dns::Resolve for PinnedVoicePackDnsResolver {
                         "proxy host resolved to no addresses",
                     ))) as Box<dyn std::error::Error + Send + Sync>);
                 }
+                for addr in &resolved {
+                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip(), true) {
+                        return Err(Box::new(VoicePackDnsError(crate::i18n_error::with_detail(
+                            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                            "blocked proxy host IP",
+                        ))) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
                 resolved
             } else {
                 validate_and_filter_voice_pack_addrs(resolved).map_err(|msg| {
@@ -598,21 +564,30 @@ fn build_voice_pack_download_client_from_plan(
     let mut applied_proxy = false;
     if let Some(ref http_url) = plan.http {
         let proxy = reqwest::Proxy::http(http_url).map_err(|e| {
-            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
         })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref https_url) = plan.https {
         let proxy = reqwest::Proxy::https(https_url).map_err(|e| {
-            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
         })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref all_url) = plan.all {
         let proxy = reqwest::Proxy::all(all_url).map_err(|e| {
-            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
         })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
@@ -621,9 +596,12 @@ fn build_voice_pack_download_client_from_plan(
         builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
     }
 
-    builder
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))
+    builder.build().map_err(|e| {
+        crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })
 }
 
 fn build_voice_pack_download_client() -> Result<reqwest::blocking::Client, String> {
@@ -1258,28 +1236,15 @@ pub async fn ordis_voice_sidecar_start(
                 .name("ordis-voice-stderr".into())
                 .spawn(move || {
                     let mut reader = BufReader::new(stderr);
-                    let mut buf = Vec::new();
-                    loop {
-                        buf.clear();
-                        let read = std::io::Read::take(&mut reader, 513).read_until(b'\n', &mut buf);
-                        match read {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let line: String = String::from_utf8_lossy(&buf)
-                                    .trim()
-                                    .chars()
-                                    .take(240)
-                                    .collect();
-                                if !line.is_empty() {
-                                    let mut rt = sidecar_runtime()
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner());
-                                    if rt.stderr_tail.len() >= STDERR_RING_LIMIT {
-                                        rt.stderr_tail.pop_front();
-                                    }
-                                    rt.stderr_tail.push_back(line);
-                                }
+                    while let Ok(Some(line)) = read_bounded_stderr_line(&mut reader, 512) {
+                        if !line.is_empty() {
+                            let mut rt = sidecar_runtime()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if rt.stderr_tail.len() >= STDERR_RING_LIMIT {
+                                rt.stderr_tail.pop_front();
                             }
+                            rt.stderr_tail.push_back(line);
                         }
                     }
                 });
@@ -1377,8 +1342,86 @@ impl Drop for TempPathGuard {
     }
 }
 
-fn read_pipe_bounded<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+fn trim_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
+    let len = bytes.len();
+    if len == 0 {
+        return bytes;
+    }
+    let lookback = len.min(4);
+    for i in (len - lookback)..len {
+        let b = bytes[i];
+        let expected_len = if b < 0x80 {
+            1
+        } else if (b & 0xE0) == 0xC0 {
+            2
+        } else if (b & 0xF0) == 0xE0 {
+            3
+        } else if (b & 0xF8) == 0xF0 {
+            4
+        } else {
+            continue;
+        };
+        if i + expected_len > len {
+            return &bytes[..i];
+        }
+        return bytes;
+    }
+    bytes
+}
+
+fn read_bounded_stderr_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let cap = max_bytes.max(1);
+    let mut buf = Vec::with_capacity(cap.min(512));
+    let mut reached_nl = false;
+    let mut any_bytes = false;
+
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        any_bytes = true;
+        let nl_pos = available.iter().position(|&b| b == b'\n');
+        let consume = match nl_pos {
+            Some(pos) => {
+                reached_nl = true;
+                pos + 1
+            }
+            None => available.len(),
+        };
+        let remaining_cap = cap.saturating_sub(buf.len());
+        if remaining_cap > 0 {
+            let take = consume.min(remaining_cap);
+            buf.extend_from_slice(&available[..take]);
+        }
+        reader.consume(consume);
+        if reached_nl {
+            break;
+        }
+    }
+
+    if !any_bytes {
+        return Ok(None);
+    }
+    let clean_slice = if !reached_nl || buf.len() == cap {
+        trim_incomplete_utf8_tail(&buf)
+    } else {
+        buf.as_slice()
+    };
+    let line: String = String::from_utf8_lossy(clean_slice)
+        .trim()
+        .chars()
+        .take(240)
+        .collect();
+    Ok(Some(line))
+}
+
+fn read_pipe_bounded<R: Read>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
@@ -1386,19 +1429,25 @@ fn read_pipe_bounded<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
             Ok(n) => {
                 let remaining = max_bytes.saturating_sub(out.len());
                 if remaining > 0 {
-                    out.extend_from_slice(&buf[..n.min(remaining)]);
+                    let take = n.min(remaining);
+                    out.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
                 }
             }
         }
     }
-    out
+    (out, truncated)
 }
 
-fn run_bounded_command(
+fn run_bounded_command_checked(
     mut cmd: Command,
     timeout: Duration,
     err_code: &str,
-) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+) -> Result<(i32, Vec<u8>, Vec<u8>, bool), String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1456,13 +1505,22 @@ fn run_bounded_command(
         }
     };
 
-    let stdout = stdout_handle
+    let (stdout, stdout_truncated) = stdout_handle
         .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
+        .unwrap_or_else(|| (Vec::new(), false));
+    let (stderr, _) = stderr_handle
         .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    Ok((status.code().unwrap_or(-1), stdout, stderr))
+        .unwrap_or_else(|| (Vec::new(), false));
+    Ok((status.code().unwrap_or(-1), stdout, stderr, stdout_truncated))
+}
+
+fn run_bounded_command(
+    cmd: Command,
+    timeout: Duration,
+    err_code: &str,
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    let (code, stdout, stderr, _) = run_bounded_command_checked(cmd, timeout, err_code)?;
+    Ok((code, stdout, stderr))
 }
 
 fn validate_tar_entry_path(entry: &str) -> Result<(), String> {
@@ -1537,10 +1595,67 @@ fn tar_executable() -> &'static str {
     }
 }
 
+fn validate_tar_verbose_listing(stdout: &[u8]) -> Result<usize, String> {
+    let mut entry_count: usize = 0;
+    for raw_line in stdout.split(|&b| b == b'\n') {
+        let trimmed = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let first = trimmed.iter().copied().find(|b| !b.is_ascii_whitespace());
+        let Some(entry_type) = first else {
+            continue;
+        };
+        entry_count += 1;
+        if entry_count > 10_000 {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "archive entry count exceeds safety limit",
+            ));
+        }
+        if entry_type != b'-' && entry_type != b'd' {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "archive contains disallowed entry type",
+            ));
+        }
+    }
+    if entry_count == 0 {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive is empty",
+        ));
+    }
+    Ok(entry_count)
+}
+
 fn extract_tar_bz2_safely(archive_path: &Path, staging_dir: &Path) -> Result<(), String> {
+    let mut verbose_cmd = Command::new(tar_executable());
+    verbose_cmd.arg("-tvjf").arg(archive_path);
+    let (v_code, v_stdout, v_stderr, v_truncated) = run_bounded_command_checked(
+        verbose_cmd,
+        SHERPA_TAR_TIMEOUT,
+        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+    )?;
+    if v_code != 0 {
+        let detail = String::from_utf8_lossy(&v_stderr).trim().to_string();
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            if detail.is_empty() {
+                format!("tar list exited with status {v_code}")
+            } else {
+                detail
+            },
+        ));
+    }
+    if v_truncated {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive listing exceeded safety buffer",
+        ));
+    }
+    let verbose_count = validate_tar_verbose_listing(&v_stdout)?;
+
     let mut list_cmd = Command::new(tar_executable());
     list_cmd.arg("-tjf").arg(archive_path);
-    let (list_code, list_stdout, list_stderr) = run_bounded_command(
+    let (list_code, list_stdout, list_stderr, list_truncated) = run_bounded_command_checked(
         list_cmd,
         SHERPA_TAR_TIMEOUT,
         "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
@@ -1554,6 +1669,12 @@ fn extract_tar_bz2_safely(archive_path: &Path, staging_dir: &Path) -> Result<(),
             } else {
                 detail
             },
+        ));
+    }
+    if list_truncated {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "archive listing exceeded safety buffer",
         ));
     }
     let list_text = String::from_utf8_lossy(&list_stdout);
@@ -1572,10 +1693,10 @@ fn extract_tar_bz2_safely(archive_path: &Path, staging_dir: &Path) -> Result<(),
         }
         validate_tar_entry_path(trimmed)?;
     }
-    if entry_count == 0 {
+    if entry_count == 0 || entry_count != verbose_count {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-            "archive is empty",
+            "archive entry validation mismatch",
         ));
     }
 
@@ -1712,10 +1833,12 @@ fn download_verified_file_to_part(
         ));
     }
 
-    let mut resp = client
-        .get(parsed_url)
-        .send()
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))?;
+    let mut resp = client.get(parsed_url).send().map_err(|e| {
+        crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })?;
     if !resp.status().is_success() {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
@@ -1744,7 +1867,7 @@ fn download_verified_file_to_part(
                 let _ = std::fs::remove_file(part_path);
                 return Err(crate::i18n_error::with_detail(
                     "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
-                    e,
+                    crate::assistant_proxy::redact::redact_urls_and_secrets(&e.to_string()),
                 ));
             }
         };
@@ -1883,10 +2006,10 @@ pub async fn ordis_voice_pack_download(
                     "bytes": written,
                     "installedAtMs": chrono::Utc::now().timestamp_millis(),
                 });
-                let _ = write_manifest_atomically(
+                write_manifest_atomically(
                     &pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
                     &serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
-                );
+                )?;
                 return Ok(());
             }
 
@@ -2053,6 +2176,8 @@ pub async fn ordis_voice_pack_remove(app: tauri::AppHandle) -> Result<VoicePackS
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
         VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+        set_voice_pack_stage(None);
+        drop(_guard);
         let exe = std::env::current_exe().ok();
         Ok(inspect_voice_pack_status_in_dir(
             &dir,
@@ -3292,5 +3417,74 @@ test.wav
         assert_eq!(std::fs::read(&manifest_path).unwrap(), br#"{"packVersion":2}"#);
         remove_voice_pack_dir_in(&temp_dir).unwrap();
         assert!(!voice_packs_root(&temp_dir).join("sherpa-onnx").exists());
+    }
+
+    #[test]
+    fn r2_rs_net_04_voice_pack_blocks_ipv6_ssrf_special_ipv4_and_bad_proxy_ip() {
+        for raw in [
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b:1::10.0.0.1",
+            "::ffff:0:169.254.169.254",
+            "::ffff:0:127.0.0.1",
+            "fec0::1",
+            "2002:a9fe:a9fe::1",
+            "2002:7f00:0001::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+            "100::1",
+            "2001:db8::1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.51.100.1",
+            "203.0.113.1",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(is_disallowed_remote_ip(ip), "must block {raw}");
+        }
+
+        use reqwest::dns::Resolve as _;
+        use std::str::FromStr as _;
+        let mut proxy_hosts = HashSet::new();
+        proxy_hosts.insert("proxy.local".to_string());
+        let bad_proxy_resolver = PinnedVoicePackDnsResolver::with_lookup(
+            |_| Ok(vec!["169.254.169.254:0".parse().unwrap()]),
+            proxy_hosts,
+        );
+        let name = reqwest::dns::Name::from_str("proxy.local").unwrap();
+        assert!(tauri::async_runtime::handle()
+            .block_on(bad_proxy_resolver.resolve(name))
+            .is_err());
+    }
+
+    #[test]
+    fn r2_rs_net_26_and_29_bounded_stderr_utf8_and_tar_verbose_listing_and_pipe_truncation() {
+        // R2-RS-NET-26: oversized line with multi-byte UTF-8 straddling byte 512 must not split or emit U+FFFD.
+        let raw = format!("{}错误详情\nsecond line\n", "A".repeat(511));
+        let mut cursor = BufReader::new(std::io::Cursor::new(raw.as_bytes()));
+        let first = read_bounded_stderr_line(&mut cursor, 512).unwrap().unwrap();
+        let second = read_bounded_stderr_line(&mut cursor, 512).unwrap().unwrap();
+        let eof = read_bounded_stderr_line(&mut cursor, 512).unwrap();
+        assert!(!first.contains('\u{FFFD}'), "corrupted utf8: {first:?}");
+        assert_eq!(second, "second line");
+        assert!(eof.is_none());
+
+        // R2-RS-NET-29: verbose tar listing rejects symlinks/hardlinks and accepts regular/dir entries with non-UTF-8 bsdtar dates.
+        let valid_bsdtar = b"-rw-r--r--  0 0 0 2 \xd2\xbb\xd4\xc2 01 1970 sub/model.onnx\r\ndrw-r--r--  0 0 0 0 \xd2\xbb\xd4\xc2 01 1970 sub/\r\n";
+        assert_eq!(validate_tar_verbose_listing(valid_bsdtar).unwrap(), 2);
+
+        let symlink_bsdtar = b"-rw-r--r--  0 0 0 2 Jan 01 1970 sub/a.txt\r\nlrw-r--r--  0 0 0 0 Jan 01 1970 sub/link -> ../../outside\r\n";
+        assert!(validate_tar_verbose_listing(symlink_bsdtar).is_err());
+
+        let hardlink_bsdtar = b"hrw-r--r--  0 0 0 0 Jan 01 1970 sub/hlink link to ../../outside\r\n";
+        assert!(validate_tar_verbose_listing(hardlink_bsdtar).is_err());
+
+        let (data, truncated) = read_pipe_bounded(std::io::Cursor::new(vec![b'x'; 20]), 10);
+        assert_eq!(data.len(), 10);
+        assert!(truncated);
+        let (data_ok, not_truncated) = read_pipe_bounded(std::io::Cursor::new(vec![b'x'; 10]), 10);
+        assert_eq!(data_ok.len(), 10);
+        assert!(!not_truncated);
     }
 }

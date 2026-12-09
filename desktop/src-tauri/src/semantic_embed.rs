@@ -2371,6 +2371,13 @@ impl reqwest::dns::Resolve for PinnedModelDnsResolver {
                         "proxy host resolved to no addresses",
                     ))) as Box<dyn std::error::Error + Send + Sync>);
                 }
+                for addr in &resolved {
+                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip(), true) {
+                        return Err(Box::new(PinnedDnsError(crate::i18n_error::code(
+                            "ORDIS_MODEL_URL_INVALID",
+                        ))) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
                 resolved
             } else {
                 validate_and_filter_resolved_addrs(resolved).map_err(|msg| {
@@ -2401,13 +2408,14 @@ fn validate_download_url_syntax(
     let trimmed_host = host_lower.trim_matches(['[', ']']).trim_end_matches('.');
     if trimmed_host.is_empty()
         || trimmed_host == "localhost"
-        || trimmed_host.ends_with(".localhost")
-        || trimmed_host.ends_with(".local")
+        || crate::assistant_proxy::net_guard::is_always_blocked_hostname(trimmed_host)
+        || crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(trimmed_host)
+        || crate::assistant_proxy::net_guard::is_private_lan_hostname(trimmed_host)
     {
         return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
     }
     if let Ok(ip) = trimmed_host.parse::<IpAddr>() {
-        if is_disallowed_remote_ip(ip) {
+        if is_disallowed_remote_ip(ip) || crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip) {
             return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
         }
     }
@@ -2447,18 +2455,27 @@ where
     validate_download_url_with_lookup(next_url, true, lookup)
 }
 
-fn build_model_download_client_from_plan(
+fn build_model_download_client_from_plan_with_flag(
     plan: &crate::assistant_proxy::ResolvedProxyPlan,
-) -> Result<reqwest::blocking::Client, String> {
+) -> Result<(reqwest::blocking::Client, bool), String> {
     let exempt_proxy_hosts = crate::assistant_proxy::collect_plan_proxy_hosts(plan);
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() < MAX_MODEL_DOWNLOAD_REDIRECTS
-            && validate_download_url_syntax(attempt.url(), true).is_ok()
-        {
-            attempt.follow()
-        } else {
-            attempt.error("blocked redirect target")
+    let uses_proxy = plan.http.is_some() || plan.https.is_some() || plan.all.is_some();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() < MAX_MODEL_DOWNLOAD_REDIRECTS {
+            if let Ok(host) = validate_download_url_syntax(attempt.url(), true) {
+                if !uses_proxy
+                    || crate::assistant_proxy::net_guard::preflight_check_proxied_target(
+                        &host,
+                        attempt.url().port_or_known_default().unwrap_or(443),
+                        false,
+                    )
+                    .is_ok()
+                {
+                    return attempt.follow();
+                }
+            }
         }
+        attempt.error("blocked redirect target")
     });
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -2475,20 +2492,32 @@ fn build_model_download_client_from_plan(
     };
     let mut applied_proxy = false;
     if let Some(ref http_url) = plan.http {
-        let proxy = reqwest::Proxy::http(http_url)
-            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        let proxy = reqwest::Proxy::http(http_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "ORDIS_MODEL_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref https_url) = plan.https {
-        let proxy = reqwest::Proxy::https(https_url)
-            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        let proxy = reqwest::Proxy::https(https_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "ORDIS_MODEL_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref all_url) = plan.all {
-        let proxy = reqwest::Proxy::all(all_url)
-            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        let proxy = reqwest::Proxy::all(all_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "ORDIS_MODEL_DOWNLOAD_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
@@ -2496,14 +2525,30 @@ fn build_model_download_client_from_plan(
         builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
     }
 
-    builder
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))
+    let client = builder.build().map_err(|e| {
+        crate::i18n_error::with_detail(
+            "ORDIS_MODEL_DOWNLOAD_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })?;
+    Ok((client, applied_proxy))
 }
 
+#[cfg(test)]
+fn build_model_download_client_from_plan(
+    plan: &crate::assistant_proxy::ResolvedProxyPlan,
+) -> Result<reqwest::blocking::Client, String> {
+    build_model_download_client_from_plan_with_flag(plan).map(|(client, _)| client)
+}
+
+#[cfg(test)]
 fn build_model_download_client() -> Result<reqwest::blocking::Client, String> {
+    build_model_download_client_with_flag().map(|(client, _)| client)
+}
+
+fn build_model_download_client_with_flag() -> Result<(reqwest::blocking::Client, bool), String> {
     let (_sig, plan) = crate::assistant_proxy::resolve_system_auto_proxy_plan();
-    build_model_download_client_from_plan(&plan)
+    build_model_download_client_from_plan_with_flag(&plan)
 }
 
 fn verify_sha256_hex(actual_hex: &str, expected_hex: &str, artifact: &str) -> Result<(), String> {
@@ -2692,9 +2737,59 @@ impl Drop for DownloadResetGuard {
     }
 }
 
+const REEMBED_PENDING_FILE: &str = "ordis-embed-reembed-pending";
+static REEMBED_RETRY_LOCK: Mutex<()> = Mutex::new(());
+
+fn reembed_pending_marker_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(REEMBED_PENDING_FILE)
+}
+
+fn mark_reembed_pending(app_data_dir: &Path) {
+    let path = reembed_pending_marker_path(app_data_dir);
+    let _ = std::fs::create_dir_all(app_data_dir);
+    let _ = std::fs::write(&path, active_embed_model_id().as_bytes());
+}
+
+fn clear_reembed_pending(app_data_dir: &Path) {
+    let path = reembed_pending_marker_path(app_data_dir);
+    let _ = std::fs::remove_file(&path);
+}
+
+fn is_reembed_pending(app_data_dir: &Path) -> bool {
+    reembed_pending_marker_path(app_data_dir).exists()
+}
+
+fn run_reembed_with_marker<F>(app_data_dir: &Path, reembed_fn: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let _retry_guard = REEMBED_RETRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    mark_reembed_pending(app_data_dir);
+    reembed_fn()?;
+    clear_reembed_pending(app_data_dir);
+    Ok(())
+}
+
+fn retry_pending_reembed_with<F>(app_data_dir: &Path, reembed_fn: F) -> bool
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let _retry_guard = REEMBED_RETRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_reembed_pending(app_data_dir) {
+        return false;
+    }
+    if reembed_fn().is_ok() {
+        clear_reembed_pending(app_data_dir);
+        true
+    } else {
+        false
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_url_to_part(
     client: &reqwest::blocking::Client,
+    uses_proxy: bool,
     url: &str,
     part_path: &Path,
     cumulative_bytes: &mut u64,
@@ -2713,12 +2808,22 @@ fn stream_url_to_part(
     }
     let parsed_url =
         reqwest::Url::parse(url).map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
-    validate_download_url_syntax(&parsed_url, false)?;
+    let host = validate_download_url_syntax(&parsed_url, false)?;
+    if uses_proxy {
+        crate::assistant_proxy::net_guard::preflight_check_proxied_target(
+            &host,
+            parsed_url.port_or_known_default().unwrap_or(443),
+            false,
+        )
+        .map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
+    }
 
-    let mut resp = client
-        .get(parsed_url)
-        .send()
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+    let mut resp = client.get(parsed_url).send().map_err(|e| {
+        crate::i18n_error::with_detail(
+            "ORDIS_MODEL_DOWNLOAD_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })?;
     if !resp.status().is_success() {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_MODEL_DOWNLOAD_FAILED",
@@ -2749,7 +2854,7 @@ fn stream_url_to_part(
                 let _ = std::fs::remove_file(part_path);
                 return Err(crate::i18n_error::with_detail(
                     "ORDIS_MODEL_DOWNLOAD_FAILED",
-                    e,
+                    crate::assistant_proxy::redact::redact_urls_and_secrets(&e.to_string()),
                 ));
             }
         };
@@ -2839,7 +2944,7 @@ fn download_and_activate_blocking(
         std::fs::create_dir_all(&model_dir)
             .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
 
-        let client = build_model_download_client()?;
+        let (client, uses_proxy) = build_model_download_client_with_flag()?;
 
         let tok_part = model_dir.join("tokenizer.json.part");
         let st_part = model_dir.join("model.safetensors.part");
@@ -2852,6 +2957,7 @@ fn download_and_activate_blocking(
 
         if let Err(err) = stream_url_to_part(
             &client,
+            uses_proxy,
             &tok_url,
             &tok_part,
             &mut cumulative,
@@ -2869,6 +2975,7 @@ fn download_and_activate_blocking(
 
         if let Err(err) = stream_url_to_part(
             &client,
+            uses_proxy,
             &st_url,
             &st_part,
             &mut cumulative,
@@ -2905,7 +3012,9 @@ fn download_and_activate_blocking(
         }
 
         PROGRESS_PCT.store(98, Ordering::Release);
-        crate::assistant_sessions::reembed_all_local_records(app)?;
+        run_reembed_with_marker(&app_data_dir, || {
+            crate::assistant_sessions::reembed_all_local_records(app).map(|_| ())
+        })?;
         PROGRESS_PCT.store(100, Ordering::Release);
         Ok(())
     })();
@@ -2955,7 +3064,9 @@ fn remove_model_blocking(app: &tauri::AppHandle) -> Result<MultilingualModelStat
         set_last_error(None);
     }
 
-    crate::assistant_sessions::reembed_all_local_records(app)?;
+    run_reembed_with_marker(&app_data_dir, || {
+        crate::assistant_sessions::reembed_all_local_records(app).map(|_| ())
+    })?;
     drop(_reset);
     Ok(current_multilingual_status(Some(&app_data_dir)))
 }
@@ -2966,6 +3077,13 @@ pub async fn ordis_multilingual_model_status(
 ) -> Result<MultilingualModelStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = app.path().app_data_dir().ok();
+        if let Some(ref app_data_dir) = dir {
+            if !DOWNLOADING.load(Ordering::Acquire) && is_reembed_pending(app_data_dir) {
+                let _ = retry_pending_reembed_with(app_data_dir, || {
+                    crate::assistant_sessions::reembed_all_local_records(&app).map(|_| ())
+                });
+            }
+        }
         Ok(current_multilingual_status(dir.as_deref()))
     })
     .await
@@ -3767,5 +3885,58 @@ mod tests {
         let model = LoadedMultilingualModel::from_bytes(&st_bytes, tok_json.as_bytes()).unwrap();
         let oov = model.encode("relic");
         assert_eq!(l2_norm(&oov), 0.0);
+    }
+
+    #[test]
+    fn r2_rs_net_04_and_20_blocks_rebind_and_bad_proxy_and_recovers_pending_reembed() {
+        // R2-RS-NET-04: custom_base_url rejects wildcard-IP rebind, metadata, LAN, and 198.18/15 literal IPs.
+        for bad in [
+            "https://127.0.0.1.nip.io/repo",
+            "https://169.254.169.254.sslip.io/repo",
+            "https://metadata.goog/repo",
+            "https://nas.lan/repo",
+            "https://198.18.0.1/repo",
+        ] {
+            assert!(
+                resolve_model_download_base_url(None, Some(bad)).is_err(),
+                "must block custom_base_url: {bad}"
+            );
+        }
+
+        // PinnedModelDnsResolver rejects unconditionally blocked proxy IP.
+        use reqwest::dns::Resolve as _;
+        use std::str::FromStr as _;
+        let mut proxy_hosts = HashSet::new();
+        proxy_hosts.insert("proxy.local".to_string());
+        let bad_proxy_r = PinnedModelDnsResolver::with_lookup(
+            |_| Ok(vec!["169.254.169.254:0".parse().unwrap()]),
+            proxy_hosts,
+        );
+        let proxy_name = reqwest::dns::Name::from_str("proxy.local").unwrap();
+        assert!(tauri::async_runtime::handle()
+            .block_on(bad_proxy_r.resolve(proxy_name))
+            .is_err());
+
+        // R2-RS-NET-20: reembed pending marker persists on SQLite error and clears on successful retry.
+        let dir = std::env::temp_dir().join(format!(
+            "tl-r2-reembed-marker-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(!is_reembed_pending(&dir));
+        let err = run_reembed_with_marker(&dir, || Err("database is locked".into())).unwrap_err();
+        assert_eq!(err, "database is locked");
+        assert!(is_reembed_pending(&dir), "marker must remain on DB failure");
+
+        assert!(!retry_pending_reembed_with(&dir, || Err("still busy".into())));
+        assert!(is_reembed_pending(&dir), "marker must remain until retry succeeds");
+
+        assert!(retry_pending_reembed_with(&dir, || Ok(())));
+        assert!(!is_reembed_pending(&dir), "marker must clear after successful retry");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

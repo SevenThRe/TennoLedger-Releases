@@ -75,6 +75,8 @@ VARIABLES
                      \* | "write_starting" | "wait_ready" | "finish_commit"
                      \* | "catch_pre_mutate" | "catch_kill"
                      \* | "rb_removed" | "rb_added" | "rb_exe" | "rb_finish" | "done"
+    updaterPhase,    \* "Init" | "Verified" | "Applying" | "Starting"
+                     \* | "ReadyConfirmed" | "Committed" | "RollingBack" | "RolledBack"
     updaterRbFailed, \* BOOLEAN: failures.Count > 0 in UpdateHost.Rollback
     newApp,          \* "none" | "booting" | "ready_error" | "ready" | "exited"
     recPc,           \* "idle" | "init" | "wait_caller" | "check_state"
@@ -95,7 +97,7 @@ vars == <<
     exe, added, removed,
     pending, stageState, readyFile, lockHolder,
     incomingExe, incomingAdded, backupExe, backupRemoved,
-    oldApp, updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+    oldApp, updaterPc, updaterPhase, updaterRbFailed, newApp, recPc, recRbFailed,
     verifiedFiles, parentExitedSeen, verifiedRemove,
     everReady, everCommitted, mutatedWhileLive,
     crashes, recoveries
@@ -106,6 +108,7 @@ AllOld == exe = "old" /\ added = "absent" /\ removed = "old"
 AllNew == exe = "new" /\ added = "new" /\ removed = "absent"
 NewAppAlive == newApp \in {"booting", "ready_error", "ready"}
 ReadyAuthoritative == readyFile /\ stageState \notin {"rolling-back", "rolled-back"}
+UpdaterPostReady == updaterPhase \in {"ReadyConfirmed", "Committed"}
 Quiescent ==
     /\ lockHolder = "none"
     /\ oldApp = "exited"
@@ -126,6 +129,7 @@ Init ==
     /\ backupRemoved = "absent"
     /\ oldApp = "installing"
     /\ updaterPc = "none"
+    /\ updaterPhase = "Init"
     /\ updaterRbFailed = FALSE
     /\ newApp = "none"
     /\ recPc = "idle"
@@ -148,7 +152,7 @@ OldAppWritePrepared ==
     /\ oldApp = "installing"
     /\ stageState' = "prepared"
     /\ oldApp' = "prepared"
-    /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -159,7 +163,7 @@ OldAppWritePending ==
     /\ oldApp = "prepared"
     /\ pending' = "token"
     /\ oldApp' = "pending_written"
-    /\ UNCHANGED <<exe, added, removed, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -171,7 +175,7 @@ OldAppSpawnUpdater ==
     /\ updaterPc = "none"
     /\ updaterPc' = "init"
     /\ oldApp' = "spawned"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -184,7 +188,7 @@ OldAppSpawnUpdaterFail ==
     /\ pending' = "none"
     /\ stageState' = "rolled-back"
     /\ oldApp' = "exited"
-    /\ UNCHANGED <<exe, added, removed, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -194,7 +198,7 @@ OldAppSpawnUpdaterFail ==
 OldAppExit ==
     /\ oldApp = "spawned"
     /\ oldApp' = "exited"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -206,7 +210,7 @@ OldAppCrashAfterPending ==
     /\ crashes < MaxCrashes
     /\ oldApp' = "exited"
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -222,8 +226,10 @@ UpdaterAcquireLock ==
     /\ IF lockHolder = "none"
        THEN /\ lockHolder' = "updater"
             /\ updaterPc' = "verify_files"
+            /\ updaterPhase' = "Verified"
        ELSE /\ lockHolder' = lockHolder
             /\ updaterPc' = "done"
+            /\ updaterPhase' = updaterPhase
     /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
@@ -244,7 +250,7 @@ UpdaterVerifyFiles ==
        ELSE /\ verifiedFiles' = verifiedFiles
             /\ lockHolder' = lockHolder
             /\ updaterPc' = "catch_pre_mutate"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    parentExitedSeen, verifiedRemove,
@@ -256,7 +262,7 @@ UpdaterWaitParentDone ==
     /\ oldApp = "exited"
     /\ parentExitedSeen' = TRUE
     /\ updaterPc' = "verify_remove"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, verifiedRemove,
@@ -267,7 +273,7 @@ UpdaterWaitParentTimeout ==
     /\ updaterPc = "wait_parent"
     /\ oldApp /= "exited"
     /\ updaterPc' = "catch_pre_mutate"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -281,7 +287,7 @@ UpdaterVerifyRemove ==
             /\ updaterPc' = "write_applying"
        ELSE /\ verifiedRemove' = verifiedRemove
             /\ updaterPc' = "catch_pre_mutate"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen,
@@ -291,6 +297,7 @@ UpdaterVerifyRemove ==
 UpdaterWriteApplying ==
     /\ updaterPc = "write_applying"
     /\ stageState' = "applying"
+    /\ updaterPhase' = "Applying"
     /\ updaterPc' = "apply_exe"
     /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
@@ -306,7 +313,7 @@ UpdaterApplyExe ==
     /\ backupExe' = "old"
     /\ incomingExe' = "absent"
     /\ updaterPc' = "apply_added"
-    /\ UNCHANGED <<added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingAdded, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -319,7 +326,7 @@ UpdaterApplyAdded ==
     /\ added' = "new"
     /\ incomingAdded' = "absent"
     /\ updaterPc' = "apply_remove"
-    /\ UNCHANGED <<exe, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -330,7 +337,7 @@ UpdaterApplyAddedFail ==
     /\ updaterPc = "apply_added"
     /\ updaterPc' = "rb_removed"
     /\ updaterRbFailed' = FALSE
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -343,7 +350,7 @@ UpdaterApplyRemove ==
     /\ removed' = "absent"
     /\ backupRemoved' = "old"
     /\ updaterPc' = "write_starting"
-    /\ UNCHANGED <<exe, added, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -354,7 +361,7 @@ UpdaterApplyRemoveFail ==
     /\ updaterPc = "apply_remove"
     /\ updaterPc' = "rb_removed"
     /\ updaterRbFailed' = FALSE
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -364,6 +371,7 @@ UpdaterApplyRemoveFail ==
 UpdaterWriteStartingAndLaunch ==
     /\ updaterPc = "write_starting"
     /\ stageState' = "starting"
+    /\ updaterPhase' = "Starting"
     /\ newApp' = "booting"
     /\ updaterPc' = "wait_ready"
     /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
@@ -372,11 +380,12 @@ UpdaterWriteStartingAndLaunch ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:265-268 -> AcquireAckLock: if ready exists, atomically write State="committed"
+\* Program.cs:273-276 -> AcquireAckLock: if ready exists, atomically write State="committed"
 UpdaterConfirmUnderAckLock ==
     /\ updaterPc = "wait_ready"
     /\ readyFile = TRUE
     /\ stageState' = "committed"
+    /\ updaterPhase' = "Committed"
     /\ everCommitted' = TRUE
     /\ updaterPc' = "finish_commit"
     /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
@@ -385,13 +394,15 @@ UpdaterConfirmUnderAckLock ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:263-269 -> newApp exited without ready; AcquireAckLock writes State="rolling-back"
+\* Program.cs:270-291 -> newApp exited without ready; AcquireAckLock writes State="rolling-back", phase=RollingBack
+\* Catch checks explicit whitelist (ReadyConfirmed | Committed), NOT phase >= ReadyConfirmed, so RollingBack enters catch_kill.
 UpdaterSeeNewAppExited ==
     /\ updaterPc = "wait_ready"
     /\ newApp = "exited"
     /\ ~readyFile
     /\ stageState' = "rolling-back"
-    /\ updaterPc' = "catch_kill"
+    /\ updaterPhase' = "RollingBack"
+    /\ updaterPc' = IF updaterPhase' \in {"ReadyConfirmed", "Committed"} THEN "done" ELSE "catch_kill"
     /\ updaterRbFailed' = FALSE
     /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
@@ -399,13 +410,14 @@ UpdaterSeeNewAppExited ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:262-269 -> 60s timeout expires without ready; AcquireAckLock writes State="rolling-back"
+\* Program.cs:270-291 -> 60s timeout expires without ready; AcquireAckLock writes State="rolling-back", phase=RollingBack
 UpdaterWaitReadyTimeout ==
     /\ updaterPc = "wait_ready"
     /\ ~readyFile
     /\ NewAppAlive
     /\ stageState' = "rolling-back"
-    /\ updaterPc' = "catch_kill"
+    /\ updaterPhase' = "RollingBack"
+    /\ updaterPc' = IF updaterPhase' \in {"ReadyConfirmed", "Committed"} THEN "done" ELSE "catch_kill"
     /\ updaterRbFailed' = FALSE
     /\ UNCHANGED <<exe, added, removed, pending, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
@@ -419,6 +431,7 @@ UpdaterPostReadyException ==
     /\ updaterPc = "wait_ready"
     /\ readyFile = TRUE
     /\ crashes < MaxCrashes
+    /\ updaterPhase' = "ReadyConfirmed"
     /\ lockHolder' = "none"
     /\ updaterPc' = "done"
     /\ crashes' = crashes + 1
@@ -434,7 +447,7 @@ UpdaterFinishCommit ==
     /\ pending' = "none"
     /\ lockHolder' = "none"
     /\ updaterPc' = "done"
-    /\ UNCHANGED <<exe, added, removed, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -444,6 +457,7 @@ UpdaterFinishCommit ==
 UpdaterCatchPreMutate ==
     /\ updaterPc = "catch_pre_mutate"
     /\ stageState' = "rolled-back"
+    /\ updaterPhase' = "RolledBack"
     /\ pending' = "none"
     /\ lockHolder' = "none"
     /\ updaterPc' = "done"
@@ -453,14 +467,18 @@ UpdaterCatchPreMutate ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:274-280 -> launched.Kill() + WaitForExit(10000) confirms newApp exited -> Rollback
+\* Program.cs:297-312 -> launched.Kill() + WaitForExit(10000), then re-check ready before Rollback
 UpdaterKillLaunchedOk ==
     /\ updaterPc = "catch_kill"
     /\ newApp' = IF NewAppAlive THEN "exited" ELSE newApp
-    /\ updaterPc' = "rb_removed"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ IF updaterPhase = "Starting" /\ ReadyAuthoritative
+       THEN /\ lockHolder' = "none"
+            /\ updaterPc' = "done"
+       ELSE /\ lockHolder' = lockHolder
+            /\ updaterPc' = "rb_removed"
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
-                   oldApp, updaterRbFailed, recPc, recRbFailed,
+                   oldApp, updaterPhase, updaterRbFailed, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
@@ -471,7 +489,7 @@ UpdaterKillWaitTimeout ==
     /\ NewAppAlive
     /\ lockHolder' = "none"
     /\ updaterPc' = "done"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -493,7 +511,7 @@ UpdaterRbRemoved ==
             /\ updaterRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ updaterPc' = "rb_added"
-    /\ UNCHANGED <<exe, added, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -513,7 +531,7 @@ UpdaterRbAdded ==
             /\ updaterRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ updaterPc' = "rb_exe"
-    /\ UNCHANGED <<exe, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -534,7 +552,7 @@ UpdaterRbExe ==
             /\ updaterRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ updaterPc' = "rb_finish"
-    /\ UNCHANGED <<added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -544,6 +562,7 @@ UpdaterRbExe ==
 UpdaterRbFinish ==
     /\ updaterPc = "rb_finish"
     /\ stageState' = IF updaterRbFailed THEN "rollback-failed" ELSE "rolled-back"
+    /\ updaterPhase' = IF updaterRbFailed THEN updaterPhase ELSE "RolledBack"
     /\ pending' = IF updaterRbFailed THEN pending ELSE "none"
     /\ lockHolder' = "none"
     /\ updaterPc' = "done"
@@ -565,7 +584,7 @@ UpdaterCrash ==
     /\ lockHolder' = IF lockHolder = "updater" THEN "none" ELSE lockHolder
     /\ updaterPc' = "done"
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -582,7 +601,7 @@ NewAppReadyTransientError ==
     /\ newApp = "booting"
     /\ stageState = "starting"
     /\ newApp' = "ready_error"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -597,7 +616,7 @@ NewAppConfirmReady ==
     /\ readyFile' = TRUE
     /\ newApp' = "ready"
     /\ everReady' = TRUE
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -606,7 +625,7 @@ NewAppConfirmReady ==
 NewAppExit ==
     /\ NewAppAlive
     /\ newApp' = "exited"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -625,7 +644,7 @@ UserLaunchClearPending ==
     /\ pending' = "none"
     /\ UNCHANGED <<exe, added, removed, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
-                   oldApp, updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+                   oldApp, updaterPc, updaterPhase, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
@@ -641,7 +660,7 @@ UserLaunchSelfCommitReady ==
     /\ pending' = "none"
     /\ UNCHANGED <<exe, added, removed, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
-                   oldApp, updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+                   oldApp, updaterPc, updaterPhase, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, mutatedWhileLive, crashes, recoveries>>
 
@@ -657,7 +676,7 @@ UserLaunchCleanUnstartedPrepared ==
     /\ pending' = "none"
     /\ UNCHANGED <<exe, added, removed, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
-                   oldApp, updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+                   oldApp, updaterPc, updaterPhase, updaterRbFailed, newApp, recPc, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
@@ -675,7 +694,7 @@ UserLaunchConcurrentRecovery ==
     /\ recPc' = "init"
     /\ recRbFailed' = FALSE
     /\ recoveries' = recoveries + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -692,7 +711,7 @@ UserLaunchQuiescentRecovery ==
     /\ exe /= "corrupt"
     /\ recPc' = "init"
     /\ recRbFailed' = FALSE
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -706,7 +725,7 @@ RecoveryAcquireLock ==
             /\ recPc' = "wait_caller"
        ELSE /\ lockHolder' = lockHolder
             /\ recPc' = "idle"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -716,7 +735,7 @@ RecoveryAcquireLock ==
 RecoveryCallerExited ==
     /\ recPc = "wait_caller"
     /\ recPc' = "check_state"
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -730,7 +749,7 @@ RecoveryCallerBusyDefer ==
     /\ lockHolder' = "none"
     /\ recPc' = "idle"
     /\ recoveries' = recoveries + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -766,7 +785,7 @@ RecoveryCheckState ==
             /\ everCommitted' = everCommitted
             /\ lockHolder' = lockHolder
             /\ recPc' = "rb_removed"
-    /\ UNCHANGED <<exe, added, removed, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -786,7 +805,7 @@ RecoveryRbRemoved ==
             /\ recRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ recPc' = "rb_added"
-    /\ UNCHANGED <<exe, added, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, added, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -806,7 +825,7 @@ RecoveryRbAdded ==
             /\ recRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ recPc' = "rb_exe"
-    /\ UNCHANGED <<exe, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, exe, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -827,7 +846,7 @@ RecoveryRbExe ==
             /\ recRbFailed' = TRUE
             /\ mutatedWhileLive' = mutatedWhileLive
     /\ recPc' = "rb_finish"
-    /\ UNCHANGED <<added, removed, pending, stageState, readyFile, lockHolder,
+    /\ UNCHANGED <<updaterPhase, added, removed, pending, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -839,7 +858,7 @@ RecoveryRbFinish ==
     /\ pending' = IF recRbFailed THEN pending ELSE "none"
     /\ lockHolder' = "none"
     /\ recPc' = "idle"
-    /\ UNCHANGED <<exe, added, removed, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterRbFailed, updaterPc, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -853,7 +872,7 @@ RecoveryCheckStateException ==
     /\ lockHolder' = "none"
     /\ recPc' = "idle"
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,
@@ -866,7 +885,7 @@ RecoveryCrash ==
     /\ lockHolder' = IF lockHolder = "recovery" THEN "none" ELSE lockHolder
     /\ recPc' = "idle"
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+    /\ UNCHANGED <<updaterPhase, exe, added, removed, pending, stageState, readyFile,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
                    oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
                    verifiedFiles, parentExitedSeen, verifiedRemove,

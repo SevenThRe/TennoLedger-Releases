@@ -568,7 +568,7 @@ fn execute_builtin_tool(
         arg_obj
             .and_then(|o| o.get(key))
             .and_then(serde_json::Value::as_u64)
-            .map(|n| (n as u32).clamp(1, max))
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX).clamp(1, max))
             .unwrap_or(default)
     };
     let arg_bool = |key: &str, default: bool| -> bool {
@@ -1276,8 +1276,8 @@ fn start_server_with_backend_and_timeout(
 
     let has_frontend_bridge = backend.supports_frontend_bridge();
     let requested_port = port.unwrap_or(DEFAULT_MCP_PORT);
-    let previous = {
-        let mut guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
+    {
+        let guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ref existing) = *guard {
             if port.is_none() || (requested_port != 0 && existing.port == requested_port) {
                 return Ok(McpServerStatus {
@@ -1288,13 +1288,7 @@ fn start_server_with_backend_and_timeout(
                     auth_header_preview: mask_auth_header_preview(&existing.auth_key),
                 });
             }
-            guard.take()
-        } else {
-            None
         }
-    };
-    if let Some(old) = previous {
-        stop_handle(old);
     }
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], requested_port));
@@ -1402,16 +1396,21 @@ fn start_server_with_backend_and_timeout(
         auth_header_preview: mask_auth_header_preview(&auth_key),
     };
 
-    let mut guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
-    *guard = Some(McpServerHandle {
-        port: actual_port,
-        url,
-        auth_key,
-        has_frontend_bridge,
-        shutdown_flag,
-        workers,
-        join_handle: Some(join_handle),
-    });
+    let previous = {
+        let mut guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
+        guard.replace(McpServerHandle {
+            port: actual_port,
+            url,
+            auth_key,
+            has_frontend_bridge,
+            shutdown_flag,
+            workers,
+            join_handle: Some(join_handle),
+        })
+    };
+    if let Some(old) = previous {
+        stop_handle(old);
+    }
 
     Ok(status)
 }
@@ -1487,11 +1486,20 @@ pub fn validate_mcp_server_url(raw: &str) -> Result<reqwest::Url, String> {
     };
 
     let loopback = is_loopback_host(&parsed);
+    if !loopback
+        && (crate::assistant_proxy::net_guard::is_always_blocked_hostname(host)
+            || crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(host)
+            || crate::assistant_proxy::net_guard::is_private_lan_hostname(host))
+    {
+        return Err(crate::i18n_error::code("MCP_CLIENT_URL_INVALID"));
+    }
     match parsed.scheme() {
         "https" => {
             if !loopback {
                 if let Some(ip) = parse_literal_ip(host) {
-                    if is_disallowed_remote_ip(ip) {
+                    if is_disallowed_remote_ip(ip)
+                        || crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip)
+                    {
                         return Err(crate::i18n_error::code("MCP_CLIENT_URL_INVALID"));
                     }
                 }
@@ -1582,7 +1590,7 @@ impl reqwest::dns::Resolve for McpSafeDnsResolver {
 
             let resolved = if is_exempt_proxy {
                 for addr in &resolved {
-                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip()) {
+                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip(), true) {
                         return Err(Box::new(McpDnsError(crate::i18n_error::code(
                             "MCP_CLIENT_URL_INVALID",
                         ))) as Box<dyn std::error::Error + Send + Sync>);
@@ -1632,20 +1640,32 @@ fn build_mcp_http_client_from_plan(
 
     let mut applied_proxy = false;
     if let Some(ref http_url) = plan.http {
-        let proxy = reqwest::Proxy::http(http_url)
-            .map_err(|e| crate::i18n_error::with_detail("MCP_CLIENT_REQUEST_FAILED", e))?;
+        let proxy = reqwest::Proxy::http(http_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "MCP_CLIENT_REQUEST_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref https_url) = plan.https {
-        let proxy = reqwest::Proxy::https(https_url)
-            .map_err(|e| crate::i18n_error::with_detail("MCP_CLIENT_REQUEST_FAILED", e))?;
+        let proxy = reqwest::Proxy::https(https_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "MCP_CLIENT_REQUEST_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
     if let Some(ref all_url) = plan.all {
-        let proxy = reqwest::Proxy::all(all_url)
-            .map_err(|e| crate::i18n_error::with_detail("MCP_CLIENT_REQUEST_FAILED", e))?;
+        let proxy = reqwest::Proxy::all(all_url).map_err(|e| {
+            crate::i18n_error::with_detail(
+                "MCP_CLIENT_REQUEST_FAILED",
+                crate::assistant_proxy::redact::redact_reqwest_error(&e),
+            )
+        })?;
         builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
         applied_proxy = true;
     }
@@ -1654,9 +1674,12 @@ fn build_mcp_http_client_from_plan(
         builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
     }
 
-    builder
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("MCP_CLIENT_REQUEST_FAILED", e))
+    builder.build().map_err(|e| {
+        crate::i18n_error::with_detail(
+            "MCP_CLIENT_REQUEST_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1715,21 +1738,29 @@ impl McpClientPool {
         (url.as_str().to_string(), bearer_hash)
     }
 
+    #[cfg(test)]
     async fn get_client_async(&self) -> Result<reqwest::Client, String> {
+        self.get_client_with_proxy_flag_async()
+            .await
+            .map(|(client, _)| client)
+    }
+
+    async fn get_client_with_proxy_flag_async(&self) -> Result<(reqwest::Client, bool), String> {
         let (sig, plan) = tauri::async_runtime::spawn_blocking(
             crate::assistant_proxy::resolve_system_auto_proxy_plan,
         )
         .await
         .map_err(|_| crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"))?;
+        let uses_proxy = plan.http.is_some() || plan.https.is_some() || plan.all.is_some();
         if let Some(existing) = self.lookup_client_lru(&sig) {
-            return Ok(existing);
+            return Ok((existing, uses_proxy));
         }
         let built = tauri::async_runtime::spawn_blocking(move || {
             build_mcp_http_client_from_plan(&plan)
         })
         .await
         .map_err(|_| crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"))??;
-        Ok(self.insert_client_lru(sig, built))
+        Ok((self.insert_client_lru(sig, built), uses_proxy))
     }
 
     fn get_session(&self, url: &reqwest::Url, bearer_key: Option<&str>) -> Option<String> {
@@ -1924,6 +1955,7 @@ where
 fn resolve_optional_bearer_key(
     app: &tauri::AppHandle,
     bearer_profile_id: Option<&str>,
+    server_url: &reqwest::Url,
 ) -> Result<Option<String>, String> {
     let Some(profile) = bearer_profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -1932,12 +1964,13 @@ fn resolve_optional_bearer_key(
         .path()
         .app_data_dir()
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
-    crate::assistant_proxy::load_mcp_bearer_key_from_dir(&dir, profile)
+    crate::assistant_proxy::load_mcp_bearer_key_for_origin_from_dir(&dir, profile, server_url)
 }
 
 async fn resolve_optional_bearer_key_async(
     app: tauri::AppHandle,
     bearer_profile_id: Option<String>,
+    server_url: reqwest::Url,
 ) -> Result<Option<String>, String> {
     let Some(profile) = bearer_profile_id
         .as_deref()
@@ -1948,10 +1981,26 @@ async fn resolve_optional_bearer_key_async(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        resolve_optional_bearer_key(&app, Some(&profile))
+        resolve_optional_bearer_key(&app, Some(&profile), &server_url)
     })
     .await
     .map_err(|_| crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"))?
+}
+
+async fn preflight_proxied_mcp_target(url: &reqwest::Url, uses_proxy: bool) -> Result<(), String> {
+    if !uses_proxy || is_loopback_host(url) {
+        return Ok(());
+    }
+    let Some(host) = url.host_str().map(str::to_string) else {
+        return Err(crate::i18n_error::code("MCP_CLIENT_URL_INVALID"));
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::assistant_proxy::net_guard::preflight_check_proxied_target(&host, port, false)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("MCP_CLIENT_REQUEST_FAILED"))?
+    .map_err(|_| crate::i18n_error::code("MCP_CLIENT_URL_INVALID"))
 }
 
 fn is_matching_jsonrpc_response(val: &serde_json::Value, expected_id: u64) -> bool {
@@ -2072,11 +2121,12 @@ async fn read_and_parse_mcp_response(
     }
     let is_sse = content_type.to_ascii_lowercase().contains("text/event-stream");
     let mut out = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| crate::i18n_error::with_detail("MCP_CLIENT_REQUEST_FAILED", e))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        crate::i18n_error::with_detail(
+            "MCP_CLIENT_REQUEST_FAILED",
+            crate::assistant_proxy::redact::redact_reqwest_error(&e),
+        )
+    })? {
         if out.len().saturating_add(chunk.len()) > max_bytes {
             return Err(crate::i18n_error::with_detail(
                 "MCP_CLIENT_PROTOCOL_INVALID",
@@ -2199,13 +2249,23 @@ async fn send_mcp_jsonrpc_raw(
     }
 
     if let Some(err_obj) = obj.get("error") {
-        let msg = err_obj
+        let raw_msg = err_obj
             .get("message")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("JSON-RPC error");
+        let redacted = crate::assistant_proxy::redact::redact_secrets_in_text(raw_msg);
+        let bounded: String = redacted
+            .chars()
+            .filter(|c| !c.is_control() || *c == ' ')
+            .take(240)
+            .collect();
         return Err(McpRpcError::Other(crate::i18n_error::with_detail(
             "MCP_CLIENT_PROTOCOL_INVALID",
-            msg,
+            if bounded.trim().is_empty() {
+                "JSON-RPC error".to_string()
+            } else {
+                bounded
+            },
         )));
     }
 
@@ -2604,10 +2664,13 @@ pub async fn mcp_client_discover_tools(
     bearer_profile_id: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let bearer_key = resolve_optional_bearer_key_async(app, bearer_profile_id).await?;
+    let validated_url = validate_mcp_server_url(&server_url)?;
+    let bearer_key =
+        resolve_optional_bearer_key_async(app, bearer_profile_id, validated_url.clone()).await?;
     let pool = mcp_client_pool();
-    let client = pool.get_client_async().await?;
-    discover_tools_with_pool(pool, &client, &server_url, bearer_key.as_deref()).await
+    let (client, uses_proxy) = pool.get_client_with_proxy_flag_async().await?;
+    preflight_proxied_mcp_target(&validated_url, uses_proxy).await?;
+    discover_tools_with_pool(pool, &client, validated_url.as_str(), bearer_key.as_deref()).await
 }
 
 #[tauri::command]
@@ -2620,13 +2683,17 @@ pub async fn mcp_client_call_tool(
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     run_cancellable_mcp_call(request_id, async move {
-        let bearer_key = resolve_optional_bearer_key_async(app, bearer_profile_id).await?;
+        let validated_url = validate_mcp_server_url(&server_url)?;
+        let bearer_key =
+            resolve_optional_bearer_key_async(app, bearer_profile_id, validated_url.clone())
+                .await?;
         let pool = mcp_client_pool();
-        let client = pool.get_client_async().await?;
+        let (client, uses_proxy) = pool.get_client_with_proxy_flag_async().await?;
+        preflight_proxied_mcp_target(&validated_url, uses_proxy).await?;
         call_tool_with_pool(
             pool,
             &client,
-            &server_url,
+            validated_url.as_str(),
             &tool_name,
             arguments,
             bearer_key.as_deref(),
@@ -3998,5 +4065,170 @@ mod tests {
             .lock()
             .unwrap()
             .contains_key("mcp-fe-test-shutdown"));
+    }
+
+    #[test]
+    fn r2_ordis_07_validate_mcp_server_url_blocks_metadata_lan_and_special_use() {
+        for blocked in [
+            "https://metadata.goog/mcp",
+            "https://foo.metadata.google.internal/mcp",
+            "https://evil.localhost/mcp",
+            "https://nas.lan/mcp",
+            "https://router.home.arpa/mcp",
+            "https://gpu-box.ts.net/mcp",
+            "https://localhost.localdomain/mcp",
+            "https://instance-data/mcp",
+            "https://192.0.2.1/mcp",
+            "https://[::ffff:192.0.2.1]/mcp",
+            "https://198.18.0.1/mcp",
+            "https://127.0.0.2.nip.io/mcp",
+        ] {
+            assert!(
+                validate_mcp_server_url(blocked).is_err(),
+                "must block MCP URL: {blocked}"
+            );
+        }
+        assert!(validate_mcp_server_url("http://127.0.0.1:8788/mcp").is_ok());
+        assert!(validate_mcp_server_url("https://mcp.example.com/rpc").is_ok());
+    }
+
+    #[test]
+    fn r2_rs_net_17_redact_reqwest_error_strips_url_and_redacts_jsonrpc_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let client = build_loopback_test_client();
+        for (url_path, secret) in [
+            ("/mcp?api_token=mcp_apitok_secret_222", "mcp_apitok_secret_222"),
+            ("/mcp?auth_token=mcp_authtok_secret_333", "mcp_authtok_secret_333"),
+            ("/mcp?client_secret=mcp_csec_secret_444", "mcp_csec_secret_444"),
+            ("/t/mcp_path_secret_555/mcp", "mcp_path_secret_555"),
+        ] {
+            let err = tauri::async_runtime::block_on(async {
+                client
+                    .post(format!("http://{closed_addr}{url_path}"))
+                    .send()
+                    .await
+            })
+            .unwrap_err();
+            let clean = crate::assistant_proxy::redact::redact_reqwest_error(&err);
+            assert!(!clean.contains(secret), "leaked {secret} in: {clean}");
+        }
+
+        // Remote JSON-RPC error message must be redacted and bounded.
+        let srv_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let srv_url = format!(
+            "http://127.0.0.1:{}/mcp",
+            srv_listener.local_addr().unwrap().port()
+        );
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = srv_listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let _ = read_bounded_line(&mut reader, 4096);
+            let mut len = 0usize;
+            while let Ok(Some(line)) = read_bounded_line(&mut reader, 4096) {
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let huge = format!(
+                "Bearer sk-proj-supersecret1234567890 {}",
+                "X".repeat(500)
+            );
+            let payload = serde_json::to_vec(&jsonrpc_error(req["id"].clone(), -32000, &huge)).unwrap();
+            write_http_response(&mut stream, "200 OK", &[], &payload);
+        });
+        let parsed_url = reqwest::Url::parse(&srv_url).unwrap();
+        let err = tauri::async_runtime::block_on(send_mcp_jsonrpc(
+            &client,
+            &parsed_url,
+            None,
+            None,
+            1,
+            "tools/list",
+            serde_json::json!({}),
+        ))
+        .unwrap_err();
+        assert!(!err.contains("sk-proj-supersecret"), "leaked secret: {err}");
+        assert!(err.len() < 340, "remote error was not bounded: len={}", err.len());
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn r2_rs_net_28_arg_u32_clamps_u64_overflow_and_server_preserves_running_on_bind_fail() {
+        let _lock = TEST_SERVER_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "tl-r2-mcp-u32-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(AssistantSessionStore::open(&dir.join("test.sqlite3")).unwrap());
+        for i in 0..3 {
+            store
+                .memory_upsert(
+                    Some("__default__"),
+                    &OrdisMemoryUpsertInput {
+                        id: format!("mem-{i}"),
+                        category: "fact".into(),
+                        content: format!("Warframe item {i}"),
+                        importance: Some(3),
+                        pinned: Some(false),
+                        source: Some("user".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let backend = McpBackend::Direct {
+            store: Arc::clone(&store),
+            default_scope: Some("__default__".into()),
+        };
+        let res = execute_builtin_tool(
+            &backend,
+            "ordis_search_memories",
+            &serde_json::json!({ "query": "Warframe", "limit": 4294967296u64 }),
+        )
+        .unwrap()
+        .unwrap();
+        let hits = res["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 3, "limit=2^32 must clamp to max, not wrap to 1");
+
+        // Starting on an occupied port must NOT kill an already-running healthy server.
+        let running = start_server_with_backend_and_timeout(
+            Some(0),
+            None,
+            backend.clone(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = blocker.local_addr().unwrap().port();
+        assert!(start_server_with_backend_and_timeout(
+            Some(busy_port),
+            None,
+            backend,
+            Duration::from_secs(2),
+        )
+        .is_err());
+        {
+            let guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
+            let active = guard
+                .as_ref()
+                .expect("healthy server must remain running after failed rebind");
+            assert_eq!(active.port, running.port);
+        }
+        shutdown();
+        drop(blocker);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

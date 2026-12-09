@@ -17,21 +17,28 @@ struct DuckState {
 }
 
 impl DuckState {
-    fn session_target(&mut self, pid: u32, duck: bool, current: f32) -> Option<f32> {
+    fn session_target(&self, pid: u32, duck: bool, current: f32) -> Option<(f32, Option<f32>)> {
         if duck {
             let safe_current = if current.is_finite() {
                 current.clamp(0.0, 1.0)
             } else {
                 1.0
             };
-            let orig = *self.saved.entry(pid).or_insert(safe_current);
-            Some(compute_ducked_volume(orig))
+            let orig = self.saved.get(&pid).copied().unwrap_or(safe_current);
+            let to_save = (!self.saved.contains_key(&pid)).then_some(safe_current);
+            Some((compute_ducked_volume(orig), to_save))
         } else {
             self.saved
                 .get(&pid)
                 .copied()
                 .filter(|v| v.is_finite())
-                .map(|v| v.clamp(0.0, 1.0))
+                .map(|v| (v.clamp(0.0, 1.0), None))
+        }
+    }
+
+    fn record_duck_applied(&mut self, pid: u32, orig: Option<f32>) {
+        if let Some(v) = orig {
+            self.saved.entry(pid).or_insert(v);
         }
     }
 
@@ -39,6 +46,8 @@ impl DuckState {
         if duck {
             if touched {
                 self.ducked = true;
+            } else if !self.ducked {
+                self.saved.clear();
             }
         } else if touched {
             self.saved.clear();
@@ -412,8 +421,11 @@ mod win_wasapi {
             } else {
                 1.0
             };
-            if let Some(target) = state.session_target(pid, duck, current) {
+            if let Some((target, orig_to_save)) = state.session_target(pid, duck, current) {
                 if vol.SetMasterVolume(target, std::ptr::null()).is_ok() {
+                    if duck {
+                        state.record_duck_applied(pid, orig_to_save);
+                    }
                     touched = true;
                 }
             }
@@ -870,13 +882,17 @@ mod tests {
     #[test]
     fn restore_applies_to_every_session_of_same_pid() {
         let mut state = DuckState::default();
-        assert_eq!(state.session_target(7, true, 0.8), Some(compute_ducked_volume(0.8)));
-        assert_eq!(state.session_target(7, true, 0.28), Some(compute_ducked_volume(0.8)));
+        let (target1, orig1) = state.session_target(7, true, 0.8).unwrap();
+        assert_eq!(target1, compute_ducked_volume(0.8));
+        state.record_duck_applied(7, orig1);
+        let (target2, orig2) = state.session_target(7, true, 0.28).unwrap();
+        assert_eq!(target2, compute_ducked_volume(0.8));
+        assert_eq!(orig2, None);
         state.finish(true, true);
         assert!(state.ducked);
 
-        assert_eq!(state.session_target(7, false, 1.0), Some(0.8));
-        assert_eq!(state.session_target(7, false, 1.0), Some(0.8));
+        assert_eq!(state.session_target(7, false, 1.0), Some((0.8, None)));
+        assert_eq!(state.session_target(7, false, 1.0), Some((0.8, None)));
         assert_eq!(state.session_target(9, false, 1.0), None);
         state.finish(false, true);
         assert!(!state.ducked);
@@ -967,7 +983,8 @@ mod tests {
     #[test]
     fn duck_state_keeps_saved_volume_on_zero_touch_sanitizes_nan_and_excludes_descendants() {
         let mut s = DuckState::default();
-        s.session_target(7, true, 0.8);
+        let (_, orig) = s.session_target(7, true, 0.8).unwrap();
+        s.record_duck_applied(7, orig);
         s.finish(true, true);
         s.finish(false, false);
         assert!(s.ducked);
@@ -977,8 +994,21 @@ mod tests {
         assert!(s.saved.is_empty());
 
         let mut ns = DuckState::default();
-        ns.session_target(8, true, f32::NAN);
-        assert!(ns.session_target(8, false, 1.0).unwrap().is_finite());
+        let (_, orig_nan) = ns.session_target(8, true, f32::NAN).unwrap();
+        ns.record_duck_applied(8, orig_nan);
+        assert!(ns.session_target(8, false, 1.0).unwrap().0.is_finite());
+
+        let mut failed = DuckState::default();
+        let (t_fail, _orig_fail) = failed.session_target(7, true, 0.8).unwrap();
+        assert_eq!(t_fail, compute_ducked_volume(0.8));
+        failed.finish(true, false);
+        assert!(!failed.ducked);
+        assert!(failed.saved.is_empty());
+        let (t_later, orig_later) = failed.session_target(7, true, 0.2).unwrap();
+        assert_eq!(t_later, compute_ducked_volume(0.2));
+        failed.record_duck_applied(7, orig_later);
+        failed.finish(true, true);
+        assert_eq!(failed.session_target(7, false, 1.0), Some((0.2, None)));
 
         let mut tracker = MediaBeatTracker::default();
         assert!(tracker.step(0.60, 10_000).0);

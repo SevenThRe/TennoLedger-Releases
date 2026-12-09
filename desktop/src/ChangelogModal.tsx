@@ -22,6 +22,39 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.26',
+  subtitle:{
+   zh:'自动更新代理/直连自动分流与多链路容灾、自定义 AI 接口路径自动规范化与模型列表解析增强',
+   en:'Updater Proxy/Direct auto-routing & multi-route failover, plus Custom AI Base URL normalization & broadened /models parsing',
+  },
+  sections:[
+   {
+    id:'updater-auto-routing',
+    title:{zh:'增量更新自动分流与多链路容灾',en:'Updater Proxy/Direct Auto-Routing & Multi-Route Failover'},
+    items:[
+     {
+      zh:'新增更新链路「自动分流（GitHub / GitLab × 代理 / 直连）」并统一 8 秒探测超时：并发竞速拉取更新清单，块下载支持多路线粘性故障转移，并提供安全白名单化的路由诊断信息。',
+      en:'Added automatic Proxy/Direct routing across GitHub and GitLab mirrors with an 8s probe timeout, hedged concurrent manifest fetching, multi-route sticky chunk failover, and allowlisted route diagnostics.',
+     },
+    ],
+   },
+   {
+    id:'custom-ai-endpoint-normalization',
+    title:{zh:'自定义 AI 接口地址规范化与模型拉取兼容',en:'Custom AI Base URL Normalization & Model Fetching'},
+    items:[
+     {
+      zh:'自动剥离粘贴到 API Base URL 中的完整端点后缀（如 `/chat/completions`、`/responses`、`/messages`、`/models`、`/embeddings` 与 Gemini `:generateContent`），并在设置页失焦/提交时自动清理回显，同时兼容已保存配置。',
+      en:'Automatically strips pasted full endpoint suffixes (`/chat/completions`, `/responses`, `/messages`, `/models`, `/embeddings`, and Gemini `:generateContent`) from API Base URL across requests, stored profiles, and Settings UI inputs.',
+     },
+     {
+      zh:'OpenAI 兼容接口支持裸域名自动回退探测 `/v1/models`，并扩展企业/MaaS 平台的嵌套 `/models` 响应包络与多种模型 ID 字段解析。',
+      en:'Added automatic `/v1/models` fallback for bare-host OpenAI-compatible URLs and broadened `/models` response parsing for nested enterprise/MaaS envelopes and alternative model ID fields.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.24',
   subtitle:{
    zh:'刷取路线双视图（工作流 + 3D 星图导航）、MOD 离线刷取闭环与旧版/瑕变体全站治理、核心稳定性加固',

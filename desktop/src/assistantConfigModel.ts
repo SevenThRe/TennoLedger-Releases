@@ -1135,8 +1135,10 @@ export function parseStoredAssistantConfig(raw: string | null | undefined): Assi
       ? (protocolRaw as AssistantProtocol)
       : (preset?.protocol ?? 'openai-compatible');
 
-    const baseUrl =
+    const rawBaseUrl =
       typeof obj.baseUrl === 'string' ? obj.baseUrl.trim().slice(0, 1024) : (preset?.baseUrl ?? '');
+    const cleanedBaseUrl = stripPastedAssistantEndpointSuffix(rawBaseUrl, protocol);
+    const baseUrl = cleanedBaseUrl.strippedSuffix ? cleanedBaseUrl.url : rawBaseUrl;
     const model =
       typeof obj.model === 'string' ? obj.model.trim().slice(0, 256) : (preset?.defaultModel ?? '');
     const requiresApiKey =
@@ -1732,13 +1734,18 @@ export function buildCustomRelaySwitchPatch(
     'protocol' | 'baseUrl' | 'model' | 'proxyMode' | 'proxyUrl' | 'allowPrivateNetwork'
   >,
 ): Partial<AssistantConfig> {
+  const cleanedBase = stripPastedAssistantEndpointSuffix(
+    activeProfile.baseUrl,
+    activeProfile.protocol,
+  );
+  const baseUrl = cleanedBase.strippedSuffix ? cleanedBase.url : activeProfile.baseUrl;
   const isLocalOrLan =
-    isLoopbackBaseUrl(activeProfile.baseUrl) ||
-    (Boolean(activeProfile.allowPrivateNetwork) && isPrivateLanBaseUrl(activeProfile.baseUrl));
+    isLoopbackBaseUrl(baseUrl) ||
+    (Boolean(activeProfile.allowPrivateNetwork) && isPrivateLanBaseUrl(baseUrl));
   return {
     presetId: 'custom',
     protocol: activeProfile.protocol,
-    baseUrl: activeProfile.baseUrl,
+    baseUrl,
     model: activeProfile.model,
     requiresApiKey: !isLocalOrLan,
     ...(activeProfile.proxyMode ? { proxyMode: activeProfile.proxyMode } : {}),
@@ -1837,11 +1844,52 @@ export function validateAssistantProxyUrl(
   return { ok: true, normalizedUrl: parsed.toString().replace(/\/+$/, '') };
 }
 
+const PASTED_ASSISTANT_ENDPOINT_SUFFIX_RE =
+  /(?:\/models\/[^/]+:(?:stream)?generateContent|\/chat\/completions|\/completions|\/responses|\/messages|\/embeddings|\/models)$/i;
+
+export function stripPastedAssistantEndpointSuffix(
+  url: string,
+  protocol?: AssistantProtocol,
+): { url: string; strippedSuffix?: string } {
+  const trimmed = url.trim();
+  if (!trimmed) return { url: '' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { url: trimmed };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { url: trimmed };
+  }
+  void protocol;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const match = cleanPath.match(PASTED_ASSISTANT_ENDPOINT_SUFFIX_RE);
+  if (!match) {
+    return { url: parsed.toString().replace(/\/+$/, '') };
+  }
+  const strippedSuffix = match[0];
+  const nextPath = cleanPath.slice(0, cleanPath.length - strippedSuffix.length).replace(/\/+$/, '');
+  parsed.pathname = nextPath || '/';
+  parsed.search = '';
+  parsed.hash = '';
+  return {
+    url: parsed.toString().replace(/\/+$/, ''),
+    strippedSuffix,
+  };
+}
+
 export function validateAssistantBaseUrl(
   raw: string,
-  options: { allowPrivateNetwork?: boolean } = {},
+  options: { allowPrivateNetwork?: boolean; protocol?: AssistantProtocol } = {},
 ):
-  | { ok: true; normalizedUrl: string; loopback: boolean; privateNetwork?: boolean }
+  | {
+      ok: true;
+      normalizedUrl: string;
+      loopback: boolean;
+      privateNetwork?: boolean;
+      strippedEndpointSuffix?: string;
+    }
   | {
       ok: false;
       code:
@@ -1908,22 +1956,30 @@ export function validateAssistantBaseUrl(
       messageEn: 'Private/LAN endpoints are blocked by default; enable "Allow Private / LAN Endpoints" in AI Settings',
     };
   }
+  const cleaned = stripPastedAssistantEndpointSuffix(parsed.toString(), options.protocol);
+  const strippedField = cleaned.strippedSuffix
+    ? { strippedEndpointSuffix: cleaned.strippedSuffix }
+    : {};
   if (parsed.protocol === 'https:') {
-    const normalized = parsed.toString().replace(/\/+$/, '');
     return {
       ok: true,
-      normalizedUrl: normalized,
+      normalizedUrl: cleaned.url,
       loopback,
       ...(privateLan ? { privateNetwork: true } : {}),
+      ...strippedField,
     };
   }
   if (loopback) {
-    const normalized = parsed.toString().replace(/\/+$/, '');
-    return { ok: true, normalizedUrl: normalized, loopback: true };
+    return { ok: true, normalizedUrl: cleaned.url, loopback: true, ...strippedField };
   }
   if (privateLan && options.allowPrivateNetwork) {
-    const normalized = parsed.toString().replace(/\/+$/, '');
-    return { ok: true, normalizedUrl: normalized, loopback: false, privateNetwork: true };
+    return {
+      ok: true,
+      normalizedUrl: cleaned.url,
+      loopback: false,
+      privateNetwork: true,
+      ...strippedField,
+    };
   }
   return {
     ok: false,
@@ -1942,6 +1998,7 @@ export function validateAssistantConfig(
 
   const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
     allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    protocol: config.protocol,
   });
   if (!urlCheck.ok) {
     errors.push({
@@ -2242,6 +2299,7 @@ export function buildModelsEndpointRequest(
 ): AssistantModelsEndpointRequest {
   const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
     allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    protocol: config.protocol,
   });
   if (!urlCheck.ok) {
     throw new Error(urlCheck.messageEn);
@@ -2276,6 +2334,9 @@ export function buildModelsEndpointRequest(
 
   const parsed = new URL(trimmedBaseUrl);
   const fallbackUrls: string[] = [];
+  if (parsed.pathname === '/') {
+    fallbackUrls.push(`${trimmedBaseUrl}/v1/models`);
+  }
   if ((urlCheck.loopback || urlCheck.privateNetwork) && parsed.port === '11434') {
     fallbackUrls.push(`${parsed.origin}/api/tags`);
   }
@@ -2493,22 +2554,63 @@ export function resolveModelPickerMeta(
   };
 }
 
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return '';
+}
+
+function extractRawModelsList(payload: unknown): {
+  list: unknown[];
+  isTopLevelModelsArray: boolean;
+} {
+  if (Array.isArray(payload)) {
+    return { list: payload, isTopLevelModelsArray: false };
+  }
+  const obj = asRecord(payload);
+  if (!obj) {
+    return { list: [], isTopLevelModelsArray: false };
+  }
+  if (Array.isArray(obj.data)) {
+    return { list: obj.data, isTopLevelModelsArray: false };
+  }
+  const nestedData = asRecord(obj.data);
+  if (nestedData) {
+    for (const key of ['data', 'list', 'models', 'items', 'records', 'rows'] as const) {
+      if (Array.isArray(nestedData[key])) {
+        return { list: nestedData[key] as unknown[], isTopLevelModelsArray: false };
+      }
+    }
+  }
+  if (Array.isArray(obj.models)) {
+    return { list: obj.models, isTopLevelModelsArray: true };
+  }
+  for (const key of ['list', 'items', 'result', 'results'] as const) {
+    if (Array.isArray(obj[key])) {
+      return { list: obj[key] as unknown[], isTopLevelModelsArray: false };
+    }
+  }
+  const nestedResult = asRecord(obj.result);
+  if (nestedResult) {
+    for (const key of ['data', 'list', 'models', 'items'] as const) {
+      if (Array.isArray(nestedResult[key])) {
+        return { list: nestedResult[key] as unknown[], isTopLevelModelsArray: false };
+      }
+    }
+  }
+  return { list: [], isTopLevelModelsArray: false };
+}
+
 export function parseProviderModelsResponse(
   protocol: AssistantProtocol,
   payload: unknown,
 ): AssistantRemoteModel[] {
   const collected: AssistantRemoteModel[] = [];
-  const obj = asRecord(payload);
-
-  const rawList: unknown[] = Array.isArray(payload)
-    ? payload
-    : Array.isArray(obj?.data)
-      ? obj.data
-      : Array.isArray(obj?.models)
-        ? obj.models
-        : [];
-
-  const isModelsArray = !Array.isArray(payload) && !Array.isArray(obj?.data) && Array.isArray(obj?.models);
+  const { list: rawList, isTopLevelModelsArray } = extractRawModelsList(payload);
 
   for (const item of rawList) {
     if (typeof item === 'string') {
@@ -2526,10 +2628,17 @@ export function parseProviderModelsResponse(
       if (methods && !methods.some(m => m.toLowerCase() === 'generatecontent')) {
         continue;
       }
-      const rawName = typeof rec.name === 'string' ? rec.name.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
+      const rawName = firstNonEmptyString(
+        rec.name,
+        rec.id,
+        rec.model_id,
+        rec.modelId,
+        rec.model,
+        rec.modelName,
+      );
       const id = rawName.replace(/^models\//i, '').trim();
       if (!id) continue;
-      const displayName = typeof rec.displayName === 'string' ? rec.displayName.trim() : '';
+      const displayName = firstNonEmptyString(rec.displayName, rec.display_name);
       const contextLength = positiveNumber(rec.inputTokenLimit) ?? positiveNumber(rec.context_length);
       collected.push({
         id,
@@ -2540,12 +2649,19 @@ export function parseProviderModelsResponse(
       continue;
     }
 
-    if (isModelsArray && (typeof rec.name === 'string' || typeof rec.model === 'string')) {
-      // Ollama /api/tags format
-      const id = (typeof rec.name === 'string' && rec.name.trim()) || (typeof rec.model === 'string' ? rec.model.trim() : '');
+    const hasExplicitModelId = Boolean(
+      firstNonEmptyString(rec.id, rec.model_id, rec.modelId, rec.modelName),
+    );
+    if (
+      isTopLevelModelsArray &&
+      !hasExplicitModelId &&
+      (typeof rec.name === 'string' || typeof rec.model === 'string')
+    ) {
+      const id = firstNonEmptyString(rec.name, rec.model);
       if (!id) continue;
       const details = asRecord(rec.details);
-      const family = typeof details?.family === 'string' && details.family.trim() ? details.family.trim() : 'ollama';
+      const family =
+        typeof details?.family === 'string' && details.family.trim() ? details.family.trim() : 'ollama';
       collected.push({
         id,
         label: id,
@@ -2554,24 +2670,21 @@ export function parseProviderModelsResponse(
       continue;
     }
 
-    // OpenAI / OpenAI-compatible / Anthropic { data: [...] }
-    const rawId =
-      (typeof rec.id === 'string' && rec.id.trim()) ||
-      (typeof rec.model === 'string' && rec.model.trim()) ||
-      (typeof rec.name === 'string' && rec.name.trim()) ||
-      '';
+    const rawId = firstNonEmptyString(
+      rec.id,
+      rec.model_id,
+      rec.modelId,
+      rec.model,
+      rec.modelName,
+      rec.name,
+    );
     if (!rawId) continue;
 
     const displayName =
-      (typeof rec.display_name === 'string' && rec.display_name.trim()) ||
-      (typeof rec.name === 'string' && rec.name.trim()) ||
-      rawId;
+      firstNonEmptyString(rec.display_name, rec.displayName, rec.label, rec.name) || rawId;
     const ownedByRaw =
-      typeof rec.owned_by === 'string' && rec.owned_by.trim()
-        ? rec.owned_by.trim()
-        : protocol === 'anthropic'
-          ? 'anthropic'
-          : undefined;
+      firstNonEmptyString(rec.owned_by, rec.ownedBy, rec.provider, rec.vendor) ||
+      (protocol === 'anthropic' ? 'anthropic' : undefined);
     const topProvider = asRecord(rec.top_provider);
     const contextLength =
       positiveNumber(rec.context_length) ??
@@ -2589,8 +2702,6 @@ export function parseProviderModelsResponse(
     });
   }
 
-  // Deduplicate by id while preserving first appearance, filter out non-chat utility/media models
-  // (falling back to all deduped entries only if a custom endpoint contains zero chat-like IDs).
   const deduped: AssistantRemoteModel[] = [];
   const seen = new Set<string>();
   for (const model of collected) {

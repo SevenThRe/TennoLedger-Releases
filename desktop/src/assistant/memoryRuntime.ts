@@ -1321,13 +1321,15 @@ export async function fetchRemoteEmbedding(params: {
   const text = normalizeMemoryContent(params.input);
   if (!text) return null;
 
-  const baseUrl = params.config.baseUrl.trim().replace(/\/+$/, '');
-  if (!baseUrl) return null;
+  const rawBaseUrl = params.config.baseUrl.trim();
+  if (!rawBaseUrl) return null;
   if (params.config.protocol === 'anthropic' || params.config.protocol === 'google') return null;
-  const urlValidation = validateAssistantBaseUrl(baseUrl, {
+  const urlValidation = validateAssistantBaseUrl(rawBaseUrl, {
     allowPrivateNetwork: Boolean(params.config.allowPrivateNetwork),
+    protocol: params.config.protocol,
   });
   if (!urlValidation.ok) return null;
+  const baseUrl = urlValidation.normalizedUrl;
   if (
     /(?:^|\/\/|\.)deepseek\.com(?:\/|$)/i.test(baseUrl) ||
     (params.config.presetId === 'deepseek' && !params.config.embeddingModelId?.trim())

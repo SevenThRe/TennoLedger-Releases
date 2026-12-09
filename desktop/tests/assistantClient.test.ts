@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { generateText } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import {
   createAssistantFetch,
+  createLanguageModel,
   fetchProviderModels,
   runAssistantTurnStream,
   testAssistantConnection,
@@ -847,4 +851,177 @@ test('testAssistantConnection does not trigger model fallback probing on Stage A
       assert.ok(networkFallbackUrls[1].includes('/models'));
     },
   );
+});
+
+test('createLanguageModel normalizes pasted endpoint suffixes across OpenAI-compatible, Anthropic, and Google', async () => {
+  const requestedUrls: string[] = [];
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    requestedUrls.push(url);
+    if (url.includes('anthropic.com')) {
+      return new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-20250514',
+          content: [{ type: 'text', text: 'OK' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('googleapis.com')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'OK' }], role: 'model' }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        id: 'chatcmpl-1',
+        object: 'chat.completion',
+        created: 1700000000,
+        model: 'Xing4.1-Preview',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  const teleaiModel = await createLanguageModel(
+    makeConfig({
+      presetId: 'custom',
+      protocol: 'openai-compatible',
+      baseUrl: 'https://api-maas.teleai.com.cn/v1/chat/completions',
+      model: 'Xing4.1-Preview',
+      requiresApiKey: true,
+    }),
+    'sk-teleai-test',
+    mockFetch,
+  );
+  await generateText({ model: teleaiModel, prompt: 'Hi', maxRetries: 0 });
+
+  const anthropicModel = await createLanguageModel(
+    makeConfig({
+      presetId: 'anthropic',
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1/messages',
+      model: 'claude-sonnet-4-20250514',
+      requiresApiKey: true,
+    }),
+    'sk-ant-test',
+    mockFetch,
+  );
+  await generateText({ model: anthropicModel, prompt: 'Hi', maxRetries: 0 });
+
+  const googleModel = await createLanguageModel(
+    makeConfig({
+      presetId: 'google',
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      model: 'gemini-2.5-flash',
+      requiresApiKey: true,
+    }),
+    'AIzaTestKey12345678901234567890',
+    mockFetch,
+  );
+  await generateText({ model: googleModel, prompt: 'Hi', maxRetries: 0 });
+
+  assert.equal(requestedUrls[0], 'https://api-maas.teleai.com.cn/v1/chat/completions');
+  assert.equal(requestedUrls[1], 'https://api.anthropic.com/v1/messages');
+  assert.equal(
+    requestedUrls[2],
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+  );
+});
+
+test('fetchProviderModels handles pasted TeleAI /v1/chat/completions and bare-host /v1/models fallback', async () => {
+  const seenUrls: string[] = [];
+  await withMockFetch(
+    async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url === 'https://api-maas.teleai.com.cn/v1/models') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              list: [{ model_id: 'Xing4.1-Preview', ownedBy: 'teleai' }],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api-maas.teleai.com.cn/v1/chat/completions') {
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-teleai',
+            object: 'chat.completion',
+            created: 1700000000,
+            model: 'Xing4.1-Preview',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ message: 'Not Found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async () => {
+      const pastedRes = await fetchProviderModels({
+        config: makeConfig({
+          presetId: 'custom',
+          protocol: 'openai-compatible',
+          baseUrl: 'https://api-maas.teleai.com.cn/v1/chat/completions',
+          model: 'Xing4.1-Preview',
+          requiresApiKey: true,
+        }),
+        hasSavedKey: false,
+        inlineApiKey: 'sk-teleai-test',
+        verifyAvailability: true,
+      });
+      assert.equal(pastedRes.models.length, 1);
+      assert.equal(pastedRes.models[0].id, 'Xing4.1-Preview');
+      assert.equal(pastedRes.models[0].availability, 'available');
+      assert.deepEqual(seenUrls, [
+        'https://api-maas.teleai.com.cn/v1/models',
+        'https://api-maas.teleai.com.cn/v1/chat/completions',
+      ]);
+
+      seenUrls.length = 0;
+      const bareRes = await fetchProviderModels({
+        config: makeConfig({
+          presetId: 'custom',
+          protocol: 'openai-compatible',
+          baseUrl: 'https://api-maas.teleai.com.cn',
+          model: '',
+          requiresApiKey: true,
+        }),
+        hasSavedKey: false,
+        inlineApiKey: 'sk-teleai-test',
+        verifyAvailability: false,
+      });
+      assert.equal(bareRes.models.length, 1);
+      assert.equal(bareRes.models[0].id, 'Xing4.1-Preview');
+      assert.deepEqual(seenUrls, [
+        'https://api-maas.teleai.com.cn/models',
+        'https://api-maas.teleai.com.cn/v1/models',
+      ]);
+    },
+  );
+
+  const providersSrc = readFileSync(
+    resolve(import.meta.dirname, '..', 'src', 'settings', 'ai', 'AiProvidersSection.tsx'),
+    'utf8',
+  );
+  assert.ok(providersSrc.includes('checked.strippedEndpointSuffix'));
+  assert.ok(providersSrc.includes('flushUrlDrafts({ normalizeBaseUrl: true })'));
 });

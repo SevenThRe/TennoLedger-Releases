@@ -25,6 +25,7 @@ import {
   parseProviderModelsResponse,
   rankProviderModelsForChat,
   selectProbeCandidateModelIds,
+  stripPastedAssistantEndpointSuffix,
   validateAssistantBaseUrl,
   validateAssistantConfig,
   type AssistantConfig,
@@ -1209,11 +1210,17 @@ export async function createLanguageModel(
   resolvedApiKey: string | undefined,
   customFetch: typeof fetch,
 ): Promise<LanguageModel> {
-  const baseURL = config.baseUrl.trim().replace(/\/+$/, '');
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
+    allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    protocol: config.protocol,
+  });
+  const baseURL = urlCheck.ok
+    ? urlCheck.normalizedUrl
+    : stripPastedAssistantEndpointSuffix(config.baseUrl, config.protocol).url.replace(/\/+$/, '');
   const modelId = config.model.trim();
   const apiKey = resolvedApiKey?.trim() || undefined;
   const fallbackKey =
-    isLoopbackBaseUrl(config.baseUrl) || !config.requiresApiKey ? 'local-no-key' : '';
+    isLoopbackBaseUrl(baseURL) || !config.requiresApiKey ? 'local-no-key' : '';
 
   switch (config.protocol) {
     case 'openai': {
@@ -4143,10 +4150,15 @@ export async function fetchProviderModels(params: {
 
   const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
     allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    protocol: config.protocol,
   });
   if (!urlCheck.ok) {
     throw new Error(en ? urlCheck.messageEn : urlCheck.messageZh);
   }
+  const normalizedConfig: AssistantConfig =
+    urlCheck.normalizedUrl !== config.baseUrl
+      ? { ...config, baseUrl: urlCheck.normalizedUrl }
+      : config;
 
   const hasInlineKey = inlineApiKey.trim().length > 0;
   if (config.requiresApiKey && !urlCheck.loopback && !hasSavedKey && !hasInlineKey) {
@@ -4163,7 +4175,7 @@ export async function fetchProviderModels(params: {
     inlineApiKey,
     profileId ?? config.presetId,
   );
-  const endpointReq = buildModelsEndpointRequest(config, resolvedApiKey);
+  const endpointReq = buildModelsEndpointRequest(normalizedConfig, resolvedApiKey);
   const customFetch = createAssistantFetch({
     timeoutMs: 20_000,
     stream: false,
@@ -4292,7 +4304,7 @@ export async function fetchProviderModels(params: {
   }
 
   const probeResult = await probeCandidateModels({
-    config,
+    config: normalizedConfig,
     candidateIds,
     resolvedApiKey,
     inlineApiKey,
@@ -4430,25 +4442,34 @@ export async function testAssistantConnection(params: {
     throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
   }
 
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
+    allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    protocol: config.protocol,
+  });
+  const normalizedConfig: AssistantConfig =
+    urlCheck.ok && urlCheck.normalizedUrl !== config.baseUrl
+      ? { ...config, baseUrl: urlCheck.normalizedUrl }
+      : config;
+
   const resolvedApiKey = resolveApiKeyForRequest(
-    config,
+    normalizedConfig,
     hasSavedKey,
     inlineApiKey,
-    profileId ?? config.presetId,
+    profileId ?? normalizedConfig.presetId,
   );
-  const isLocalEndpoint = isLoopbackBaseUrl(config.baseUrl);
-  const originalModelId = config.model.trim();
+  const isLocalEndpoint = isLoopbackBaseUrl(normalizedConfig.baseUrl);
+  const originalModelId = normalizedConfig.model.trim();
   const stageATimeoutMs =
-    config.protocol === 'google' && isGeminiMandatoryThinkingModelId(originalModelId)
+    normalizedConfig.protocol === 'google' && isGeminiMandatoryThinkingModelId(originalModelId)
       ? 45_000
       : 30_000;
   const customFetch = createAssistantFetch({
     timeoutMs: stageATimeoutMs,
     stream: false,
-    ...extractNetworkFetchOptions(config),
+    ...extractNetworkFetchOptions(normalizedConfig),
   });
   let activeModelId = originalModelId;
-  let model = await createLanguageModel(config, resolvedApiKey, customFetch);
+  let model = await createLanguageModel(normalizedConfig, resolvedApiKey, customFetch);
 
   // Stage A: Basic connectivity & authentication check
   let startedAt = Date.now();
@@ -4487,7 +4508,7 @@ export async function testAssistantConnection(params: {
     let catalogModels: AssistantRemoteModel[] = [];
     try {
       const fetched = await fetchProviderModels({
-        config,
+        config: normalizedConfig,
         profileId,
         hasSavedKey,
         inlineApiKey,
@@ -4525,7 +4546,7 @@ export async function testAssistantConnection(params: {
     }
 
     const probe = await probeCandidateModels({
-      config,
+      config: normalizedConfig,
       candidateIds,
       resolvedApiKey,
       inlineApiKey,
@@ -4548,7 +4569,11 @@ export async function testAssistantConnection(params: {
     const statusTag = diag.statusCode ? `HTTP ${diag.statusCode}` : diag.category;
     switchReasonZh = `原模型 ${originalModelId} 当前不可用（${statusTag}），已自动切换至可用模型 ${activeModelId}`;
     switchReasonEn = `Model ${originalModelId} is unavailable (${statusTag}); automatically switched to working model ${activeModelId}`;
-    model = await createLanguageModel({ ...config, model: activeModelId }, resolvedApiKey, customFetch);
+    model = await createLanguageModel(
+      { ...normalizedConfig, model: activeModelId },
+      resolvedApiKey,
+      customFetch,
+    );
     startedAt = Date.now() - (probe.firstAvailable.latencyMs ?? 1);
     result = { text: probe.firstAvailable.reply ?? 'OK' } as Awaited<ReturnType<typeof generateText>>;
   }

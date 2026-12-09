@@ -151,7 +151,7 @@ function modelCacheKey(
   baseUrl: string,
   allowPrivateNetwork = false,
 ): string | null {
-  const checked = validateAssistantBaseUrl(baseUrl, { allowPrivateNetwork });
+  const checked = validateAssistantBaseUrl(baseUrl, { allowPrivateNetwork, protocol });
   if (!checked.ok) return null;
   return `${protocol}|${checked.normalizedUrl}`;
 }
@@ -274,14 +274,43 @@ export default function AiProvidersSection() {
   }, []);
 
   const flushUrlDrafts = useCallback(
-    (overrides?: { baseUrl?: string; proxyUrl?: string }): ReturnType<typeof getActiveAssistantProfile> => {
+    (overrides?: {
+      baseUrl?: string;
+      proxyUrl?: string;
+      normalizeBaseUrl?: boolean;
+    }): ReturnType<typeof getActiveAssistantProfile> => {
       clearUrlCommitTimer();
       const latest = activeProfileRef.current;
-      const nextBaseUrl = overrides?.baseUrl ?? baseUrlDraftRef.current;
+      let nextBaseUrl = overrides?.baseUrl ?? baseUrlDraftRef.current;
       const nextProxyUrl = overrides?.proxyUrl ?? proxyUrlDraftRef.current;
+      if (overrides?.normalizeBaseUrl) {
+        const checked = validateAssistantBaseUrl(nextBaseUrl, {
+          allowPrivateNetwork: Boolean(latest.allowPrivateNetwork),
+          protocol: latest.protocol,
+        });
+        if (checked.ok && checked.strippedEndpointSuffix) {
+          nextBaseUrl = checked.normalizedUrl;
+          baseUrlDraftRef.current = nextBaseUrl;
+          if (mountedRef.current) {
+            setBaseUrlDraft(nextBaseUrl);
+          }
+        }
+      }
       if (nextBaseUrl !== latest.baseUrl || nextProxyUrl !== (latest.proxyUrl ?? '')) {
-        modelsAbortRef.current?.abort();
-        testAbortRef.current?.abort();
+        const prevChecked = validateAssistantBaseUrl(latest.baseUrl, {
+          allowPrivateNetwork: Boolean(latest.allowPrivateNetwork),
+          protocol: latest.protocol,
+        });
+        const nextChecked = validateAssistantBaseUrl(nextBaseUrl, {
+          allowPrivateNetwork: Boolean(latest.allowPrivateNetwork),
+          protocol: latest.protocol,
+        });
+        const prevEffective = prevChecked.ok ? prevChecked.normalizedUrl : latest.baseUrl;
+        const nextEffective = nextChecked.ok ? nextChecked.normalizedUrl : nextBaseUrl;
+        if (prevEffective !== nextEffective || nextProxyUrl !== (latest.proxyUrl ?? '')) {
+          modelsAbortRef.current?.abort();
+          testAbortRef.current?.abort();
+        }
         commitStore(prev =>
           updateActiveAssistantProfile(prev, {
             baseUrl: nextBaseUrl,
@@ -365,7 +394,7 @@ export default function AiProvidersSection() {
       window.removeEventListener('storage', onStorage);
       void offNative?.then(fn => fn()).catch(() => {});
       if (urlCommitTimerRef.current !== null) {
-        flushUrlDrafts();
+        flushUrlDrafts({ normalizeBaseUrl: true });
       }
       modelsAbortRef.current?.abort();
       testAbortRef.current?.abort();
@@ -471,9 +500,10 @@ export default function AiProvidersSection() {
       draftProfile.baseUrl.trim()
         ? validateAssistantBaseUrl(draftProfile.baseUrl, {
             allowPrivateNetwork: Boolean(draftProfile.allowPrivateNetwork),
+            protocol: draftProfile.protocol,
           })
         : null,
-    [draftProfile.baseUrl, draftProfile.allowPrivateNetwork],
+    [draftProfile.baseUrl, draftProfile.allowPrivateNetwork, draftProfile.protocol],
   );
   const effectiveProxyMode: AssistantProxyMode = draftProfile.proxyMode ?? 'auto';
   const proxyUrlValidation = useMemo(
@@ -529,9 +559,20 @@ export default function AiProvidersSection() {
     modelsAbortRef.current?.abort();
     testAbortRef.current?.abort();
     setModelsError('');
+    const rawBaseUrl = baseUrlDraftRef.current;
+    const checkedBase = validateAssistantBaseUrl(rawBaseUrl, {
+      allowPrivateNetwork: Boolean(activeProfile.allowPrivateNetwork),
+      protocol: activeProfile.protocol,
+    });
+    const cleanedBaseUrl =
+      checkedBase.ok && checkedBase.strippedEndpointSuffix ? checkedBase.normalizedUrl : rawBaseUrl;
+    if (cleanedBaseUrl !== rawBaseUrl) {
+      baseUrlDraftRef.current = cleanedBaseUrl;
+      setBaseUrlDraft(cleanedBaseUrl);
+    }
     const effective = {
       ...activeProfile,
-      baseUrl: baseUrlDraftRef.current,
+      baseUrl: cleanedBaseUrl,
       proxyUrl: proxyUrlDraftRef.current,
     };
     const patch = buildCustomRelaySwitchPatch(effective);
@@ -646,7 +687,7 @@ export default function AiProvidersSection() {
     const trimmed = inlineKey.trim();
     if (!trimmed) return;
     const targetProfileId = activeProfileRef.current.id;
-    flushUrlDrafts();
+    flushUrlDrafts({ normalizeBaseUrl: true });
     setKeyBusy(true);
     setNotice(null);
     try {
@@ -737,7 +778,7 @@ export default function AiProvidersSection() {
     if (opts?.targetProfileId && activeProfileRef.current.id !== opts.targetProfileId) {
       return;
     }
-    const effective = flushUrlDrafts();
+    const effective = flushUrlDrafts({ normalizeBaseUrl: true });
     const targetProfileId = opts?.targetProfileId ?? effective.id;
     if (effective.id !== targetProfileId) {
       return;
@@ -754,6 +795,7 @@ export default function AiProvidersSection() {
       const check = effective.baseUrl.trim()
         ? validateAssistantBaseUrl(effective.baseUrl, {
             allowPrivateNetwork: Boolean(effective.allowPrivateNetwork),
+            protocol: effective.protocol,
           })
         : null;
       setModelsError(
@@ -947,7 +989,7 @@ export default function AiProvidersSection() {
   }, [activeProfile.id, activeProfile.baseUrl, activeProfile.requiresApiKey, currentModelsKey, hasEffectiveKey]);
 
   const handleTestConnection = async () => {
-    const effective = flushUrlDrafts();
+    const effective = flushUrlDrafts({ normalizeBaseUrl: true });
     const effectiveLocal = isLoopbackBaseUrl(effective.baseUrl);
     testAbortRef.current?.abort();
     const ctrl = new AbortController();
@@ -1416,12 +1458,12 @@ export default function AiProvidersSection() {
                 scheduleUrlDraftCommit();
               }}
               onBlur={() => {
-                flushUrlDrafts();
+                flushUrlDrafts({ normalizeBaseUrl: true });
               }}
               onKeyDown={e => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  flushUrlDrafts();
+                  flushUrlDrafts({ normalizeBaseUrl: true });
                 }
               }}
             />

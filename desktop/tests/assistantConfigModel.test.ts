@@ -14,6 +14,7 @@ import {
   getAssistantPreset,
   getOfficialPresetHostWarning,
   humanizeModelTitle,
+  isChatCapableModelId,
   isOrdisAiReady,
   OFFICIAL_PRESET_HOST_SUFFIXES,
   parseProviderModelsResponse,
@@ -21,6 +22,7 @@ import {
   resolveModelPickerMeta,
   resolveModelVendorSlug,
   serializeAssistantConfig,
+  stripPastedAssistantEndpointSuffix,
   validateAssistantBaseUrl,
   validateAssistantConfig,
   type AssistantToolRunRecord,
@@ -985,4 +987,143 @@ test('extractAssistantCardsFromToolResults gates unrelated daily_priority and to
     filterStreamingVisibleCards(mixed).map(c => c.kind),
     ['market_plan'],
   );
+});
+
+test('stripPastedAssistantEndpointSuffix and validateAssistantBaseUrl clean pasted full endpoint URLs', () => {
+  const teleai = stripPastedAssistantEndpointSuffix(
+    'https://api-maas.teleai.com.cn/v1/chat/completions',
+    'openai-compatible',
+  );
+  assert.deepEqual(teleai, {
+    url: 'https://api-maas.teleai.com.cn/v1',
+    strippedSuffix: '/chat/completions',
+  });
+
+  const validated = validateAssistantBaseUrl(
+    'https://api-maas.teleai.com.cn/v1/chat/completions/',
+    { protocol: 'openai-compatible' },
+  );
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.equal(validated.normalizedUrl, 'https://api-maas.teleai.com.cn/v1');
+    assert.equal(validated.strippedEndpointSuffix, '/chat/completions');
+  }
+
+  assert.equal(isChatCapableModelId('Xing4.1-Preview'), true);
+
+  const cases: readonly [string, string, string][] = [
+    ['https://api.openai.com/v1/responses', 'https://api.openai.com/v1', '/responses'],
+    ['https://api.openai.com/v1/completions', 'https://api.openai.com/v1', '/completions'],
+    ['https://api.anthropic.com/v1/messages', 'https://api.anthropic.com/v1', '/messages'],
+    ['https://api.openai.com/v1/embeddings', 'https://api.openai.com/v1', '/embeddings'],
+    ['https://api.openai.com/v1/models', 'https://api.openai.com/v1', '/models'],
+    ['https://open.bigmodel.cn/api/paas/v4/CHAT/COMPLETIONS', 'https://open.bigmodel.cn/api/paas/v4', '/CHAT/COMPLETIONS'],
+    ['https://api-maas.teleai.com.cn/chat/completions', 'https://api-maas.teleai.com.cn', '/chat/completions'],
+    [
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta',
+      '/models/gemini-2.5-flash:generateContent',
+    ],
+    [
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+      'https://generativelanguage.googleapis.com/v1beta',
+      '/models/gemini-2.5-flash:streamGenerateContent',
+    ],
+  ];
+  for (const [input, expectedUrl, expectedSuffix] of cases) {
+    const res = stripPastedAssistantEndpointSuffix(input);
+    assert.equal(res.url, expectedUrl, input);
+    assert.equal(res.strippedSuffix, expectedSuffix, input);
+  }
+
+  const unchanged = stripPastedAssistantEndpointSuffix('https://api-maas.teleai.com.cn/v1/');
+  assert.equal(unchanged.url, 'https://api-maas.teleai.com.cn/v1');
+  assert.equal(unchanged.strippedSuffix, undefined);
+
+  const healedStored = parseStoredAssistantConfig(
+    JSON.stringify({
+      presetId: 'custom',
+      protocol: 'openai-compatible',
+      baseUrl: 'https://api-maas.teleai.com.cn/v1/chat/completions',
+      model: 'Xing4.1-Preview',
+      requiresApiKey: true,
+    }),
+  );
+  assert.equal(healedStored.baseUrl, 'https://api-maas.teleai.com.cn/v1');
+  assert.equal(healedStored.model, 'Xing4.1-Preview');
+});
+
+test('buildModelsEndpointRequest normalizes pasted suffixes and adds /v1/models fallback for bare hosts', () => {
+  const teleaiReq = buildModelsEndpointRequest(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://api-maas.teleai.com.cn/v1/chat/completions',
+      requiresApiKey: true,
+    },
+    'sk-teleai',
+  );
+  assert.equal(teleaiReq.url, 'https://api-maas.teleai.com.cn/v1/models');
+  assert.equal(teleaiReq.headers.Authorization, 'Bearer sk-teleai');
+  assert.equal(teleaiReq.fallbackUrls, undefined);
+
+  const bareHostReq = buildModelsEndpointRequest(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://api-maas.teleai.com.cn',
+      requiresApiKey: true,
+    },
+    'sk-teleai',
+  );
+  assert.equal(bareHostReq.url, 'https://api-maas.teleai.com.cn/models');
+  assert.deepEqual(bareHostReq.fallbackUrls, ['https://api-maas.teleai.com.cn/v1/models']);
+
+  const bareOpenAiReq = buildModelsEndpointRequest(
+    {
+      protocol: 'openai',
+      baseUrl: 'https://api-maas.teleai.com.cn/chat/completions',
+      requiresApiKey: true,
+    },
+    'sk-teleai',
+  );
+  assert.equal(bareOpenAiReq.url, 'https://api-maas.teleai.com.cn/models');
+  assert.deepEqual(bareOpenAiReq.fallbackUrls, ['https://api-maas.teleai.com.cn/v1/models']);
+
+  const googlePastedReq = buildModelsEndpointRequest(
+    {
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      requiresApiKey: true,
+    },
+    'AIzaKey',
+  );
+  assert.equal(
+    googlePastedReq.url,
+    'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+  );
+});
+
+test('parseProviderModelsResponse supports nested MaaS envelopes and alternative model ID keys', () => {
+  const envelopes: readonly [string, unknown][] = [
+    ['data.data + model_id', { code: 0, data: { data: [{ model_id: 'Xing4.1-Preview', displayName: 'Xing 4.1 Preview', ownedBy: 'teleai' }] } }],
+    ['data.list + modelId', { data: { list: [{ modelId: 'Xing4.1-Preview', provider: 'teleai' }] } }],
+    ['data.models + modelName', { data: { models: [{ modelName: 'Xing4.1-Preview' }] } }],
+    ['data.items + model', { data: { items: [{ model: 'Xing4.1-Preview' }] } }],
+    ['top-level list + id', { list: [{ id: 'Xing4.1-Preview' }] }],
+    ['top-level items + name', { items: [{ name: 'Xing4.1-Preview' }] }],
+    ['top-level result + id', { result: [{ id: 'Xing4.1-Preview' }] }],
+    ['top-level models with explicit id', { models: [{ id: 'Xing4.1-Preview', name: 'TeleAI Xing 4.1 Preview', owned_by: 'teleai' }] }],
+  ];
+
+  for (const [label, payload] of envelopes) {
+    const parsed = parseProviderModelsResponse('openai-compatible', payload);
+    assert.equal(parsed.length, 1, label);
+    assert.equal(parsed[0].id, 'Xing4.1-Preview', label);
+  }
+
+  const explicitModelsResp = parseProviderModelsResponse('openai-compatible', {
+    models: [{ id: 'Xing4.1-Preview', name: 'TeleAI Xing 4.1 Preview', owned_by: 'teleai' }],
+  });
+  assert.equal(explicitModelsResp[0].id, 'Xing4.1-Preview');
+  assert.equal(explicitModelsResp[0].label, 'TeleAI Xing 4.1 Preview');
+  assert.equal(explicitModelsResp[0].ownedBy, 'teleai');
 });

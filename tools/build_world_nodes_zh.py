@@ -59,6 +59,17 @@ def sync_world_nodes() -> tuple[int, int, int]:
     nodes: dict[str, dict] = current.setdefault("nodes", {})
     planets: dict[str, str] = current.setdefault("planets", {})
 
+    # Canonical planet aliases used by Warframe drop tables
+    planets.setdefault("Earth Proxima", "地球比邻星域")
+    planets.setdefault("Saturn Proxima", "土星比邻星域")
+    planets.setdefault("Venus Proxima", "金星比邻星域")
+    planets.setdefault("Neptune Proxima", "海王星比邻星域")
+    planets.setdefault("Pluto Proxima", "冥王星比邻星域")
+    planets.setdefault("Veil Proxima", "面纱比邻星域")
+    planets.setdefault("Höllvania", "霍瓦尼亚")
+    planets.setdefault("The Perita Rebellion", "佩里塔叛乱")
+    planets.setdefault("Dark Refractory, Deimos", "火卫二 · 暗折射室")
+
     regions = fetch_json("ExportRegions.json")
     dict_en = fetch_json("dict.en.json")
     dict_zh = fetch_json("dict.zh.json")
@@ -136,8 +147,9 @@ def sync_world_nodes() -> tuple[int, int, int]:
 
         if sys_en and not existing.get("planet"):
             existing["planet"] = sys_en
-        if sys_zh and (not existing.get("planetZh") or existing.get("planetZh") == existing.get("planet")):
-            existing["planetZh"] = planets.get(sys_en, sys_zh)
+        resolved_planet_zh = planets.get(sys_en, sys_zh)
+        if resolved_planet_zh and (not existing.get("planetZh") or existing.get("planetZh") == existing.get("planet")):
+            existing["planetZh"] = resolved_planet_zh
 
     # Also match existing entries by (planet, name) when IDs differ (e.g. SolNode vs CrewBattleNode / Hub)
     by_name_en: dict[str, str] = {}
@@ -157,17 +169,6 @@ def sync_world_nodes() -> tuple[int, int, int]:
             if hit:
                 existing["zh"] = hit
                 updated += 1
-
-    # Canonical planet aliases used by Warframe drop tables
-    planets.setdefault("Earth Proxima", "地球比邻星域")
-    planets.setdefault("Saturn Proxima", "土星比邻星域")
-    planets.setdefault("Venus Proxima", "金星比邻星域")
-    planets.setdefault("Neptune Proxima", "海王星比邻星域")
-    planets.setdefault("Pluto Proxima", "冥王星比邻星域")
-    planets.setdefault("Veil Proxima", "面纱比邻星域")
-    planets.setdefault("Höllvania", "霍瓦尼亚")
-    planets.setdefault("The Perita Rebellion", "佩里塔叛乱")
-    planets.setdefault("Dark Refractory, Deimos", "火卫二 · 暗折射室")
 
     WORLD_NODES_PATH.write_text(
         json.dumps(current, ensure_ascii=False, separators=(",", ":")),

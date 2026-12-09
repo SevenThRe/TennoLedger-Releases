@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
+  BadRequestError,
   CLIENT_CRYPTO_SPEC,
   SlidingWindowRateLimiter,
   constantTimeHashMatch,
@@ -412,7 +413,9 @@ export function createCloudSyncServer(options = {}) {
       const status =
         err?.statusCode === 413
           ? 413
-          : err?.statusCode === 400 || KNOWN_BAD_REQUESTS.has(err?.message)
+          : err?.statusCode === 400 ||
+              err instanceof BadRequestError ||
+              KNOWN_BAD_REQUESTS.has(err?.message)
             ? 400
             : 500;
       respond(req, res, startedAt, status, {

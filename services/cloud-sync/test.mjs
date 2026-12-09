@@ -306,3 +306,54 @@ test('cloud-sync rejects non-base64 payloads, returns 400 on malformed URI, and 
     await ctx.close();
   }
 });
+
+test('cloud-sync returns HTTP 400 on invalid base64 kdfSaltB64, nonceB64, and ciphertextB64', async () => {
+  const vaultToken = 'b'.repeat(40);
+  const ctx = await start();
+  try {
+    const badSalt = await fetch(`${ctx.baseUrl}/api/v1/vaults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vaultId: 'vault_bad_b64_http_01',
+        authToken: vaultToken,
+        kdfSaltB64: '!!!not-valid-base64!!!',
+      }),
+    });
+    assert.equal(badSalt.status, 400);
+    assert.match((await badSalt.json()).error, /Invalid kdfSaltB64/);
+
+    const reg = await fetch(`${ctx.baseUrl}/api/v1/vaults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vaultId: 'vault_good_b64_http_01',
+        authToken: vaultToken,
+        kdfSaltB64: Buffer.alloc(16, 1).toString('base64'),
+      }),
+    });
+    assert.equal(reg.status, 201);
+
+    const badNonce = await fetch(`${ctx.baseUrl}/api/v1/vaults/vault_good_b64_http_01/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vaultToken}` },
+      body: JSON.stringify({
+        deltas: [makeOpaqueDelta({ nonceB64: '!!!invalid-nonce!!!' })],
+      }),
+    });
+    assert.equal(badNonce.status, 400);
+    assert.match((await badNonce.json()).error, /Invalid nonceB64/);
+
+    const badCipher = await fetch(`${ctx.baseUrl}/api/v1/vaults/vault_good_b64_http_01/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vaultToken}` },
+      body: JSON.stringify({
+        deltas: [makeOpaqueDelta({ ciphertextB64: '!!!invalid-cipher!!!' })],
+      }),
+    });
+    assert.equal(badCipher.status, 400);
+    assert.match((await badCipher.json()).error, /Invalid ciphertextB64/);
+  } finally {
+    await ctx.close();
+  }
+});

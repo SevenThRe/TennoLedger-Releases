@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   computeBayesianRating,
@@ -286,7 +287,82 @@ test('rejected submissions release their slug for legitimate publishing while ac
     const legitPkg = (await legitRes.json()).package;
     assert.equal(legitPkg.status, 'approved');
     assert.equal(legitPkg.slug, 'orokin-gold-official');
+
+    // Un-rejecting the earlier package whose slug was reclaimed must return 409 Conflict, not 500
+    const unrejectRes = await fetch(`${ctx.baseUrl}/api/v1/admin/packages/${spamPkg.id}/moderate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${modToken}`,
+      },
+      body: JSON.stringify({ status: 'approved', note: 'oops' }),
+    });
+    assert.equal(unrejectRes.status, 409);
   } finally {
     await ctx.close();
+  }
+});
+
+test('openHubDb migrates legacy table-level UNIQUE slug constraint so rejected slugs can be reclaimed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'community-hub-mig-'));
+  const dbPath = join(dir, 'legacy-hub.sqlite');
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE packages (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL,
+      version TEXT NOT NULL,
+      description TEXT NOT NULL,
+      tags_json TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      payload_sha256 TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      moderation_note TEXT NOT NULL DEFAULT '',
+      downloads INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  legacyDb.close();
+
+  const modToken = 'hub-moderator-secret-token';
+  const ctx = await start({ dbPath, moderatorToken: modToken });
+  try {
+    const sub = {
+      kind: 'theme',
+      slug: 'legacy-reclaim-slug',
+      title: 'Legacy 1',
+      author: 'Spammer',
+      version: '1.0.0',
+      description: 'Spam',
+      payload: { format: 'alecatheme', tokens: { '--accent': '#112233' } },
+    };
+    const r1 = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sub),
+    });
+    assert.equal(r1.status, 201);
+    const p1 = (await r1.json()).package;
+
+    const rej = await fetch(`${ctx.baseUrl}/api/v1/admin/packages/${p1.id}/moderate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modToken}` },
+      body: JSON.stringify({ status: 'rejected' }),
+    });
+    assert.equal(rej.status, 200);
+
+    const r2 = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...sub, author: 'LegitUser' }),
+    });
+    assert.equal(r2.status, 201);
+  } finally {
+    await ctx.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

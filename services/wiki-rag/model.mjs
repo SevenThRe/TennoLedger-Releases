@@ -9,9 +9,14 @@
  *   - Daily request & token quota enforcer
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { isPrivateOrReservedIp, isPublicHttpsUrl } from '../_shared/net-guard.mjs';
+import {
+  isPrivateOrReservedIp,
+  isPublicHttpsUrl,
+  resolvePublicHostAddresses,
+  sendPinnedHttpsRequest,
+} from '../_shared/net-guard.mjs';
 
-export { isPrivateOrReservedIp };
+export { isPrivateOrReservedIp, resolvePublicHostAddresses, sendPinnedHttpsRequest };
 export const isSafeUpstreamBaseUrl = isPublicHttpsUrl;
 
 export const ALLOWED_CATEGORIES = new Set(['wiki', 'patch_notes', 'build_guide', 'mechanics']);

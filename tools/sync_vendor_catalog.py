@@ -218,7 +218,7 @@ def collect_live_db_vendor_ids() -> set[str]:
             continue
         con = None
         try:
-            uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+            uri = db_path.resolve().as_uri() + "?mode=ro"
             con = sqlite3.connect(uri, uri=True)
             cur = con.cursor()
             row = cur.execute("SELECT payload FROM world_cache WHERE key='status'").fetchone()

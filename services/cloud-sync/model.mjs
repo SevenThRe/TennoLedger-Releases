@@ -9,6 +9,14 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+export class BadRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.statusCode = 400;
+  }
+}
+
 export const CLIENT_CRYPTO_SPEC = Object.freeze({
   specVersion: 1,
   kdf: Object.freeze({
@@ -121,7 +129,7 @@ export class SlidingWindowRateLimiter {
 export function validateVaultId(raw) {
   const id = String(raw ?? '').trim();
   if (!/^[a-zA-Z0-9_-]{12,80}$/.test(id)) {
-    throw Error('Invalid vaultId');
+    throw new BadRequestError('Invalid vaultId');
   }
   return id;
 }
@@ -131,27 +139,27 @@ const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 function decodeStrictBase64(raw, fieldName) {
   const text = String(raw ?? '').trim();
   if (!text || text.length % 4 !== 0 || !STRICT_BASE64_RE.test(text)) {
-    throw Error(`Invalid ${fieldName}`);
+    throw new BadRequestError(`Invalid ${fieldName}`);
   }
   const bytes = Buffer.from(text, 'base64');
   if (bytes.toString('base64') !== text) {
-    throw Error(`Invalid ${fieldName}`);
+    throw new BadRequestError(`Invalid ${fieldName}`);
   }
   return { text, bytes };
 }
 
 export function validateVaultRegistration(body) {
   if (!body || typeof body !== 'object') {
-    throw Error('Invalid vault registration');
+    throw new BadRequestError('Invalid vault registration');
   }
   const vaultId = validateVaultId(body.vaultId);
   const authToken = String(body.authToken ?? '').trim();
   if (authToken.length < 32 || authToken.length > 512) {
-    throw Error('authToken must be 32-512 characters');
+    throw new BadRequestError('authToken must be 32-512 characters');
   }
   const { text: kdfSaltB64, bytes: saltBytes } = decodeStrictBase64(body.kdfSaltB64, 'kdfSaltB64');
   if (saltBytes.length < 16 || saltBytes.length > 64) {
-    throw Error('kdfSaltB64 must decode to 16-64 bytes');
+    throw new BadRequestError('kdfSaltB64 must decode to 16-64 bytes');
   }
   const kdfParams = {
     algorithm: 'Argon2id',
@@ -169,20 +177,20 @@ export function validateVaultRegistration(body) {
 
 export function validateVectorClock(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw Error('Invalid vectorClock');
+    throw new BadRequestError('Invalid vectorClock');
   }
   const keys = Object.keys(raw);
   if (keys.length === 0 || keys.length > 64) {
-    throw Error('vectorClock must contain 1-64 device entries');
+    throw new BadRequestError('vectorClock must contain 1-64 device entries');
   }
   const clean = Object.create(null);
   for (const device of keys) {
     if (FORBIDDEN_CLOCK_KEYS.has(device) || !/^[a-zA-Z0-9._-]{3,64}$/.test(device)) {
-      throw Error('Invalid device id in vectorClock');
+      throw new BadRequestError('Invalid device id in vectorClock');
     }
     const tick = Number(raw[device]);
     if (!Number.isSafeInteger(tick) || tick < 1) {
-      throw Error('vectorClock counter must be a positive safe integer');
+      throw new BadRequestError('vectorClock counter must be a positive safe integer');
     }
     clean[device] = tick;
   }
@@ -229,34 +237,34 @@ export function mergeVectorClocks(a, b) {
 
 export function validateCiphertextDelta(raw) {
   if (!raw || typeof raw !== 'object') {
-    throw Error('Invalid delta item');
+    throw new BadRequestError('Invalid delta item');
   }
   const recordKey = String(raw.recordKey ?? '').trim();
   if (!/^[a-zA-Z0-9._:/-]{1,128}$/.test(recordKey)) {
-    throw Error('Invalid recordKey');
+    throw new BadRequestError('Invalid recordKey');
   }
   const deviceId = String(raw.deviceId ?? '').trim();
   if (FORBIDDEN_CLOCK_KEYS.has(deviceId) || !/^[a-zA-Z0-9._-]{3,64}$/.test(deviceId)) {
-    throw Error('Invalid deviceId');
+    throw new BadRequestError('Invalid deviceId');
   }
   const cipher = String(raw.cipher ?? 'xchacha20-poly1305').trim().toLowerCase();
   if (cipher !== 'xchacha20-poly1305') {
-    throw Error('Unsupported cipher (must be xchacha20-poly1305)');
+    throw new BadRequestError('Unsupported cipher (must be xchacha20-poly1305)');
   }
   const { text: nonceB64, bytes: nonceBytes } = decodeStrictBase64(raw.nonceB64, 'nonceB64');
   if (nonceBytes.length !== 24) {
-    throw Error('XChaCha20-Poly1305 nonce must be exactly 24 bytes');
+    throw new BadRequestError('XChaCha20-Poly1305 nonce must be exactly 24 bytes');
   }
   const { text: ciphertextB64, bytes: ctBytes } = decodeStrictBase64(
     raw.ciphertextB64,
     'ciphertextB64',
   );
   if (ctBytes.length < 16 || ctBytes.length > MAX_CIPHERTEXT_BYTES) {
-    throw Error('Invalid ciphertext size');
+    throw new BadRequestError('Invalid ciphertext size');
   }
   const updatedAtMs = Number(raw.updatedAtMs);
   if (!Number.isSafeInteger(updatedAtMs) || updatedAtMs <= 0) {
-    throw Error('updatedAtMs must be a positive integer timestamp');
+    throw new BadRequestError('updatedAtMs must be a positive integer timestamp');
   }
   const vectorClock = validateVectorClock(raw.vectorClock);
   const deleted = raw.deleted === true;

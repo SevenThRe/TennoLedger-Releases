@@ -189,9 +189,32 @@ function computeTukeyFences(sortedValid) {
   const q1 = quantile(sortedValid, 0.25);
   const q3 = quantile(sortedValid, 0.75);
   const iqr = q3 - q1;
-  const lowFence = iqr > 0 ? Math.max(1, q1 - 1.5 * iqr) : sortedValid[0];
-  const highFence = iqr > 0 ? q3 + 1.5 * iqr : sortedValid[sortedValid.length - 1];
-  return { q1, q3, lowFence, highFence };
+  if (iqr > 0) {
+    return {
+      q1,
+      q3,
+      lowFence: Math.max(1, q1 - 1.5 * iqr),
+      highFence: q3 + 1.5 * iqr,
+    };
+  }
+  const median = quantile(sortedValid, 0.5);
+  const absDevs = sortedValid.map(p => Math.abs(p - median)).sort((a, b) => a - b);
+  const mad = quantile(absDevs, 0.5);
+  if (mad > 0) {
+    const spread = 3 * 1.4826 * mad;
+    return {
+      q1,
+      q3,
+      lowFence: Math.max(1, median - spread),
+      highFence: median + spread,
+    };
+  }
+  return {
+    q1,
+    q3,
+    lowFence: Math.max(1, median * 0.5),
+    highFence: Math.max(median + 5, median * 2.0),
+  };
 }
 
 function filterChronologicalInliers(rawPrices) {
@@ -303,7 +326,7 @@ export function aggregateOhlcvCandles(ticks, rangeKey = '30d', nowMs = Date.now(
 
   for (const tick of sortedTicks) {
     const price = Number(tick.platinum ?? tick.price);
-    if (!Number.isFinite(price) || price <= 0) continue;
+    if (!Number.isFinite(price) || price <= 0 || price > 1_000_000) continue;
     const vol = parsePositiveInt(tick.quantity ?? tick.volume ?? 1, 1);
     const day = new Date(tick.ts).toISOString().slice(0, 10);
     const bucket = byDay.get(day) ?? { prices: [], volume: 0 };
@@ -312,29 +335,30 @@ export function aggregateOhlcvCandles(ticks, rangeKey = '30d', nowMs = Date.now(
     byDay.set(day, bucket);
   }
 
-  return [...byDay.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([day, bucket]) => {
-      const stats = computeAntiManipulationStats(bucket.prices);
-      const inliers = filterChronologicalInliers(bucket.prices);
-      let high = inliers[0];
-      let low = inliers[0];
-      for (let i = 1; i < inliers.length; i += 1) {
-        const p = inliers[i];
-        if (p > high) high = p;
-        if (p < low) low = p;
-      }
-      return {
-        day,
-        open: inliers[0],
-        high,
-        low,
-        close: inliers[inliers.length - 1],
-        median: stats.median,
-        volume: bucket.volume,
-        outliersRemoved: stats.outliersRemoved,
-      };
+  const candles = [];
+  for (const [day, bucket] of [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const stats = computeAntiManipulationStats(bucket.prices);
+    const inliers = filterChronologicalInliers(bucket.prices);
+    if (inliers.length === 0) continue;
+    let high = inliers[0];
+    let low = inliers[0];
+    for (let i = 1; i < inliers.length; i += 1) {
+      const p = inliers[i];
+      if (p > high) high = p;
+      if (p < low) low = p;
+    }
+    candles.push({
+      day,
+      open: inliers[0],
+      high,
+      low,
+      close: inliers[inliers.length - 1],
+      median: stats.median,
+      volume: bucket.volume,
+      outliersRemoved: stats.outliersRemoved,
     });
+  }
+  return candles;
 }
 
 export function rankDucatArbitrage(

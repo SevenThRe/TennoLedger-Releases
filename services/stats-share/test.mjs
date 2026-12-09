@@ -562,3 +562,36 @@ test('periodDetails resolves weekly, monthly, and yearly grouped buckets without
   assert.equal(detail.values.plat.value, 180);
   assert.equal(detail.values.trades.value, 7);
 });
+
+test('periodDetails keeps activity-only days on balance bars and computes balance partial only over balance samples', () => {
+  const data = {
+    fields: ['played', 'trades', 'plat'],
+    generalDataPoints: [
+      { ts: '2026-06-01T00:00:00Z', played: 1, trades: 2, plat: 100, balanceSample: true },
+      { ts: '2026-06-02T00:00:00Z', played: 1, trades: 15, plat: null, balanceSample: false },
+      { ts: '2026-06-03T00:00:00Z', played: 1, trades: 3, plat: 180, balanceSample: true },
+    ],
+  };
+  const range = { start: parseDay('2026-06-01'), end: parseDay('2026-06-30') };
+
+  const platBars = grouped(series(data, 'plat', range, 'balance'), 'weekly', true);
+  const detFromPlat = periodDetails(data, platBars[0], 'weekly', range);
+  assert.equal(detFromPlat.values.trades.value, 20);
+  assert.equal(detFromPlat.values.played.value, 3);
+  assert.equal(detFromPlat.values.plat.value, 180);
+  assert.equal(detFromPlat.values.plat.partial, false);
+
+  const tradeBars = grouped(series(data, 'trades', range, 'balance'), 'weekly', false);
+  const detFromTrades = periodDetails(data, tradeBars[0], 'weekly', range);
+  assert.equal(detFromTrades.values.trades.value, 20);
+  assert.equal(detFromTrades.values.plat.value, 180);
+  assert.equal(detFromTrades.values.plat.partial, false);
+
+  // Range intersection excludes days outside the active chart range
+  const clippedRange = { start: parseDay('2026-06-01'), end: parseDay('2026-06-02') };
+  const detClipped = periodDetails(data, platBars[0], 'weekly', clippedRange);
+  assert.equal(detClipped.values.trades.value, 17);
+  assert.equal(detClipped.values.played.value, 2);
+  assert.equal(detClipped.values.plat.value, 100);
+  assert.equal(detClipped.values.plat.partial, false);
+});

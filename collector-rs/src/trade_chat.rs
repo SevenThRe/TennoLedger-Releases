@@ -25,11 +25,11 @@ fn trade_patterns() -> &'static [Regex] {
     PATTERNS.get_or_init(|| {
         vec![
             Regex::new(
-                r#"(?i)(?:want to|would like to)\s+(buy|sell):?\s*(?:[x×]\s*\d+\s+)?(?:\[([^\[\]\r\n]+?)\]|["“]([^"“”\r\n]+?)["”])([^\[\]"“”\r\n]{0,40}?)\bfor\s+(\d+)\s*(?:platinum|plat|p)\b"#,
+                r#"(?i)(?:want to|would like to)\s+(buy|sell):?\s*([x×]\s*\d+\s+)?(?:\[([^\[\]\r\n]+?)\]|["“]([^"“”\r\n]+?)["”])([^\[\]"“”\r\n]{0,40}?)\bfor\s+(\d+)\s*(?:platinum|plat|p)\b"#,
             )
             .expect("valid en trade regex"),
             Regex::new(
-                r#"(?i)(购买|出售|收购)[:：]?\s*(?:[\[【]([^\[\]【】\r\n]+?)[\]】]|["“]([^"“”\r\n]+?)["”])([^\[\]【】"“”\r\n]{0,40}?)(\d+)\s*白金"#,
+                r#"(?i)(购买|出售|收购)[:：]?\s*([x×]\s*\d+\s+)?(?:[\[【]([^\[\]【】\r\n]+?)[\]】]|["“]([^"“”\r\n]+?)["”])([^\[\]【】"“”\r\n]{0,40}?)(\d+)\s*白金"#,
             )
             .expect("valid zh trade regex"),
         ]
@@ -39,9 +39,26 @@ fn trade_patterns() -> &'static [Regex] {
 fn quantity_pattern() -> &'static Regex {
     static QTY: OnceLock<Regex> = OnceLock::new();
     QTY.get_or_init(|| {
-        Regex::new(r#"(?i)(?:\bquantity\s*[:=]?\s*(\d+)|[x×]\s*(\d+)\b)"#)
+        Regex::new(r#"(?i)(?:\bquantity\s*[:=]?\s*(\d+)\b|(?:^|[^a-zA-Z0-9_])[x×]\s*(\d+)\b)"#)
             .expect("valid quantity regex")
     })
+}
+
+fn extract_quantity(prefix: &str, gap: &str) -> u32 {
+    for segment in [prefix, gap] {
+        if segment.is_empty() {
+            continue;
+        }
+        if let Some(qty) = quantity_pattern()
+            .captures(segment)
+            .and_then(|q| q.get(1).or_else(|| q.get(2)))
+            .and_then(|m| m.as_str().parse::<u32>().ok())
+            .filter(|&n| (1..=999).contains(&n))
+        {
+            return qty;
+        }
+    }
+    1
 }
 
 fn gap_crosses_whisper(gap: &str) -> bool {
@@ -85,27 +102,23 @@ pub fn candidates(text: &str) -> Vec<TradeCandidate> {
             let full_match = cap.get(0).unwrap();
             let full = full_match.as_str();
             let intent = cap.get(1).unwrap().as_str().to_ascii_lowercase();
-            let Some(name_match) = cap.get(2).or_else(|| cap.get(3)) else {
+            let qty_prefix = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+            let Some(name_match) = cap.get(3).or_else(|| cap.get(4)) else {
                 continue;
             };
-            let gap = cap.get(4).map(|m| m.as_str()).unwrap_or("");
+            let gap = cap.get(5).map(|m| m.as_str()).unwrap_or("");
             if gap_crosses_whisper(gap) {
                 continue;
             }
             let name = name_match.as_str();
-            let price = cap.get(5).unwrap().as_str();
+            let price = cap.get(6).unwrap().as_str();
             let Ok(amount) = price.parse::<u64>() else {
                 continue;
             };
             if amount == 0 || amount > 1_000_000_000 {
                 continue;
             }
-            let quantity = quantity_pattern()
-                .captures(full)
-                .and_then(|q| q.get(1).or_else(|| q.get(2)))
-                .and_then(|m| m.as_str().parse::<u32>().ok())
-                .filter(|&n| (1..=999).contains(&n))
-                .unwrap_or(1);
+            let quantity = extract_quantity(qty_prefix, gap);
             let partner = extract_partner(&text[..full_match.start()]);
             let mut hasher = Sha256::new();
             hasher.update(casefold(full).as_bytes());
@@ -179,5 +192,33 @@ mod tests {
         assert_eq!(got2[0].name, "Serration");
         assert_eq!(got2[0].platinum, 15);
         assert_eq!(got2[0].partner.as_deref(), Some("PlayerB"));
+    }
+
+    #[test]
+    fn ignores_x_digits_in_item_names_and_gap_words_while_parsing_explicit_quantities() {
+        let axi = candidates(r#"Hi! I want to buy: "Axi X2 Relic" for 15 platinum."#);
+        assert_eq!(axi.len(), 1);
+        assert_eq!(axi[0].name, "Axi X2 Relic");
+        assert_eq!(axi[0].quantity, 1);
+
+        let neo = candidates(r#"Hi! I want to buy: "Neo X12 Relic" for 25 platinum."#);
+        assert_eq!(neo.len(), 1);
+        assert_eq!(neo[0].quantity, 1);
+
+        let max_rank = candidates(r#"Hi! I want to buy: "Primed Continuity" max 10 for 120 platinum."#);
+        assert_eq!(max_rank.len(), 1);
+        assert_eq!(max_rank[0].quantity, 1);
+
+        let prefix_qty = candidates(r#"Hi! I want to buy: x3 "Axi X2 Relic" for 45 platinum."#);
+        assert_eq!(prefix_qty.len(), 1);
+        assert_eq!(prefix_qty[0].quantity, 3);
+
+        let gap_qty = candidates(r#"Hi! I want to buy: "Axi X2 Relic" ×5 for 75 platinum."#);
+        assert_eq!(gap_qty.len(), 1);
+        assert_eq!(gap_qty[0].quantity, 5);
+
+        let word_qty = candidates(r#"Hi! I want to buy: "Arcane Energize" quantity: 2 for 800 platinum."#);
+        assert_eq!(word_qty.len(), 1);
+        assert_eq!(word_qty[0].quantity, 2);
     }
 }

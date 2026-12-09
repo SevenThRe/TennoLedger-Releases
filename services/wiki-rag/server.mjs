@@ -20,10 +20,10 @@ import {
   extractClientIp,
   extractGatewayResponse,
   isAuthorizedBearer,
-  isPrivateOrReservedIp,
   isSafeUpstreamBaseUrl,
   parsePositiveInt,
   scoreBm25Chunks,
+  sendPinnedHttpsRequest,
   sha256Hex,
 } from './model.mjs';
 
@@ -138,8 +138,9 @@ export function createWikiRagServer(options = {}) {
   );
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const upstreamTimeoutMs = parsePositiveInt(options.upstreamTimeoutMs, 20_000);
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const dnsLookupImpl = options.dnsLookup ?? (options.fetchImpl ? null : defaultDnsLookup);
+  const fetchImpl = options.fetchImpl ?? null;
+  const httpsRequestImpl = options.httpsRequestImpl;
+  const dnsLookupImpl = options.dnsLookup ?? (fetchImpl ? null : defaultDnsLookup);
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
@@ -174,31 +175,58 @@ export function createWikiRagServer(options = {}) {
       requests = quota_usage.requests + excluded.requests,
       tokens = quota_usage.tokens + excluded.tokens
   `);
-  const refundQuotaRequestStmt = db.prepare(
-    'UPDATE quota_usage SET requests = MAX(0, requests - 1) WHERE client_key = ? AND day = ?',
+  const refundQuotaStmt = db.prepare(
+    'UPDATE quota_usage SET requests = MAX(0, requests - 1), tokens = MAX(0, tokens - ?) WHERE client_key = ? AND day = ?',
   );
-  const reserveQuotaSlot = (clientKey, day) => {
+  const reconcileQuotaTokensStmt = db.prepare(
+    'UPDATE quota_usage SET tokens = MAX(0, tokens + ? - ?) WHERE client_key = ? AND day = ?',
+  );
+  const reserveQuotaSlot = (
+    clientKey,
+    day,
+    { estimatedPromptTokens, requestedMaxTokens, hasExplicitMaxTokens },
+  ) => {
     db.exec('BEGIN IMMEDIATE');
     try {
       const current = getQuotaStmt.get(clientKey, day) ?? { requests: 0, tokens: 0 };
+      const usedRequests = Number(current.requests);
+      const usedTokens = Number(current.tokens);
+      const remainingTokens = dailyTokenQuota - usedTokens;
+      const usage = {
+        requests: usedRequests,
+        tokens: usedTokens,
+        dailyRequestQuota,
+        dailyTokenQuota,
+      };
       if (
-        Number(current.requests) >= dailyRequestQuota ||
-        Number(current.tokens) >= dailyTokenQuota
+        usedRequests >= dailyRequestQuota ||
+        remainingTokens <= 0 ||
+        remainingTokens < estimatedPromptTokens
       ) {
         db.exec('ROLLBACK');
-        return {
-          allowed: false,
-          usage: {
-            requests: Number(current.requests),
-            tokens: Number(current.tokens),
-            dailyRequestQuota,
-            dailyTokenQuota,
-          },
-        };
+        return { allowed: false, usage };
       }
-      bumpQuotaStmt.run(clientKey, day, 1, 0);
+
+      let effectiveMaxTokens;
+      let reservedTokens;
+      if (hasExplicitMaxTokens) {
+        reservedTokens = estimatedPromptTokens + requestedMaxTokens;
+        if (reservedTokens > remainingTokens) {
+          db.exec('ROLLBACK');
+          return { allowed: false, usage };
+        }
+        effectiveMaxTokens = requestedMaxTokens;
+      } else {
+        effectiveMaxTokens = Math.min(
+          requestedMaxTokens,
+          Math.max(16, remainingTokens - estimatedPromptTokens),
+        );
+        reservedTokens = Math.min(remainingTokens, estimatedPromptTokens + effectiveMaxTokens);
+      }
+
+      bumpQuotaStmt.run(clientKey, day, 1, reservedTokens);
       db.exec('COMMIT');
-      return { allowed: true };
+      return { allowed: true, reservedTokens, effectiveMaxTokens };
     } catch (err) {
       try {
         db.exec('ROLLBACK');
@@ -432,6 +460,13 @@ export function createWikiRagServer(options = {}) {
           respond(req, res, startedAt, 400, { ok: false, error: 'messages array is required' });
           return;
         }
+        if (messages.some(m => !m || typeof m !== 'object' || Array.isArray(m))) {
+          respond(req, res, startedAt, 400, {
+            ok: false,
+            error: 'Each message in messages must be a JSON object',
+          });
+          return;
+        }
         const requestedProvider =
           body.provider !== undefined && body.provider !== null && String(body.provider).trim() !== ''
             ? String(body.provider).trim().toLowerCase()
@@ -452,9 +487,43 @@ export function createWikiRagServer(options = {}) {
         }
         const provider = upstreamProvider;
 
+        let citations = [];
+        const finalMessages = messages.map(m => ({
+          role: m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
+          content: String(m.content ?? '').slice(0, 8000),
+        }));
+
+        if (body.rag !== false) {
+          const lastUser = [...finalMessages].reverse().find(m => m.role === 'user');
+          if (lastUser?.content) {
+            citations = scoreBm25Chunks(lastUser.content, loadChunks({}), {
+              topK: parsePositiveInt(body.topK, 4, { min: 1, max: 8 }),
+            });
+            if (citations.length > 0) {
+              const contextBlock = citations
+                .map((c, i) => `[${i + 1}] ${c.title}${c.heading ? ` > ${c.heading}` : ''}: ${c.text}`)
+                .join('\n');
+              finalMessages.unshift({
+                role: 'system',
+                content: `Use the following verified Warframe Wiki / patch-notes excerpts when relevant:\n${contextBlock}`,
+              });
+            }
+          }
+        }
+
+        const totalPromptChars = finalMessages.reduce((sum, m) => sum + m.content.length, 0);
+        const estimatedPromptTokens = Math.max(1, Math.ceil(totalPromptChars / 4));
+        const hasExplicitMaxTokens =
+          body.maxTokens !== undefined && body.maxTokens !== null && body.maxTokens !== '';
+        const requestedMaxTokens = parsePositiveInt(body.maxTokens, 512, { min: 16, max: 4096 });
+
         const clientKey = String(clientIp || 'unknown').slice(0, 96);
         const day = new Date(nowFn()).toISOString().slice(0, 10);
-        const reservation = reserveQuotaSlot(clientKey, day);
+        const reservation = reserveQuotaSlot(clientKey, day, {
+          estimatedPromptTokens,
+          requestedMaxTokens,
+          hasExplicitMaxTokens,
+        });
         if (!reservation.allowed) {
           respond(req, res, startedAt, 429, {
             ok: false,
@@ -468,39 +537,15 @@ export function createWikiRagServer(options = {}) {
         const refundSlot = () => {
           if (!quotaRefunded) {
             quotaRefunded = true;
-            refundQuotaRequestStmt.run(clientKey, day);
+            refundQuotaStmt.run(reservation.reservedTokens, clientKey, day);
           }
         };
 
         try {
-          let citations = [];
-          const finalMessages = messages.map(m => ({
-            role: m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
-            content: String(m.content ?? '').slice(0, 8000),
-          }));
-
-          if (body.rag !== false) {
-            const lastUser = [...finalMessages].reverse().find(m => m.role === 'user');
-            if (lastUser?.content) {
-              citations = scoreBm25Chunks(lastUser.content, loadChunks({}), {
-                topK: parsePositiveInt(body.topK, 4, { min: 1, max: 8 }),
-              });
-              if (citations.length > 0) {
-                const contextBlock = citations
-                  .map((c, i) => `[${i + 1}] ${c.title}${c.heading ? ` > ${c.heading}` : ''}: ${c.text}`)
-                  .join('\n');
-                finalMessages.unshift({
-                  role: 'system',
-                  content: `Use the following verified Warframe Wiki / patch-notes excerpts when relevant:\n${contextBlock}`,
-                });
-              }
-            }
-          }
-
           const upstreamReq = buildGatewayRequest(provider, upstreamApiKey, {
             model: body.model,
             messages: finalMessages,
-            maxTokens: body.maxTokens ?? 512,
+            maxTokens: reservation.effectiveMaxTokens,
             customBaseUrl: upstreamBaseUrl,
           });
 
@@ -512,15 +557,20 @@ export function createWikiRagServer(options = {}) {
             });
             return;
           }
-          if (dnsLookupImpl) {
-            const parsedTarget = new URL(upstreamReq.url);
-            const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
-            const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
-            if (
-              !Array.isArray(resolved) ||
-              resolved.length === 0 ||
-              resolved.some(entry => isPrivateOrReservedIp(entry?.address))
-            ) {
+
+          let upstreamRes;
+          try {
+            upstreamRes = await sendPinnedHttpsRequest(upstreamReq.url, {
+              method: upstreamReq.method,
+              headers: upstreamReq.headers,
+              body: upstreamReq.body,
+              timeoutMs: upstreamTimeoutMs,
+              dnsLookupImpl,
+              fetchImpl,
+              httpsRequestImpl,
+            });
+          } catch (err) {
+            if (err?.code === 'SSRF_BLOCKED') {
               refundSlot();
               respond(req, res, startedAt, 400, {
                 ok: false,
@@ -528,15 +578,8 @@ export function createWikiRagServer(options = {}) {
               });
               return;
             }
+            throw err;
           }
-
-          const upstreamRes = await fetchImpl(upstreamReq.url, {
-            method: upstreamReq.method,
-            headers: upstreamReq.headers,
-            body: upstreamReq.body,
-            redirect: 'error',
-            signal: AbortSignal.timeout(upstreamTimeoutMs),
-          });
           if (!upstreamRes.ok) {
             refundSlot();
             respond(req, res, startedAt, 502, {
@@ -548,7 +591,7 @@ export function createWikiRagServer(options = {}) {
           const upstreamJson = await upstreamRes.json();
           const extracted = extractGatewayResponse(provider, upstreamJson);
           const countedTokens = Math.max(1, extracted.totalTokens || Math.ceil(extracted.text.length / 4));
-          bumpQuotaStmt.run(clientKey, day, 0, countedTokens);
+          reconcileQuotaTokensStmt.run(countedTokens, reservation.reservedTokens, clientKey, day);
 
           respond(req, res, startedAt, 200, {
             ok: true,

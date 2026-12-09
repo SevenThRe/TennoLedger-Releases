@@ -14,15 +14,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
   BadRequestError,
+  OWNER_ID_RE,
   SlidingWindowRateLimiter,
   buildChannelDispatchRequest,
+  computeFailureBackoffMs,
   extractClientIp,
   isAuthorizedBearer,
-  isPrivateOrReservedIp,
-  isPublicHttpsUrl,
+  issueOwnerToken,
   matchRuleAgainstEvent,
   parsePositiveInt,
+  parseRetryAfterMs,
+  sendPinnedHttpsRequest,
   validateAlertRule,
+  verifyOwnerToken,
 } from './model.mjs';
 
 const MAX_BODY_BYTES = 512 * 1024;
@@ -67,6 +71,8 @@ function openAlertDb(dbPath) {
       condition_json TEXT NOT NULL,
       cooldown_sec INTEGER NOT NULL,
       last_triggered_at_ms INTEGER NOT NULL DEFAULT 0,
+      next_eligible_at_ms INTEGER NOT NULL DEFAULT 0,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_alert_rules_owner ON alert_rules(owner_id);
@@ -81,6 +87,13 @@ function openAlertDb(dbPath) {
       delivered_at TEXT NOT NULL
     );
   `);
+  const cols = new Set(db.prepare('PRAGMA table_info(alert_rules)').all().map(c => c.name));
+  if (!cols.has('next_eligible_at_ms')) {
+    db.exec('ALTER TABLE alert_rules ADD COLUMN next_eligible_at_ms INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!cols.has('consecutive_failures')) {
+    db.exec('ALTER TABLE alert_rules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0');
+  }
   return db;
 }
 
@@ -109,8 +122,12 @@ export function createAlertRelayServer(options = {}) {
   const evaluatorToken = String(
     options.evaluatorToken ?? process.env.ALERT_EVALUATOR_TOKEN ?? '',
   ).trim();
-  const clientToken = String(
-    options.clientToken ?? process.env.ALERT_CLIENT_TOKEN ?? '',
+  const ownerTokenSecret = String(
+    options.ownerTokenSecret ??
+      options.clientToken ??
+      process.env.ALERT_OWNER_TOKEN_SECRET ??
+      process.env.ALERT_CLIENT_TOKEN ??
+      '',
   ).trim();
   const dbPath = String(options.dbPath ?? process.env.ALERT_RELAY_DB_PATH ?? '').trim();
   const trustProxy =
@@ -133,8 +150,9 @@ export function createAlertRelayServer(options = {}) {
     { min: 1, max: 16 },
   );
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const dnsLookupImpl = options.dnsLookup ?? (options.fetchImpl ? null : defaultDnsLookup);
+  const fetchImpl = options.fetchImpl ?? null;
+  const httpsRequestImpl = options.httpsRequestImpl;
+  const dnsLookupImpl = options.dnsLookup ?? (fetchImpl ? null : defaultDnsLookup);
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
@@ -148,18 +166,21 @@ export function createAlertRelayServer(options = {}) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
   `);
   const listOwnerRulesStmt = db.prepare(
-    'SELECT id, owner_id AS ownerId, label, rule_type AS ruleType, channel, condition_json AS conditionJson, cooldown_sec AS cooldownSec, last_triggered_at_ms AS lastTriggeredAtMs, created_at AS createdAt FROM alert_rules WHERE owner_id = ? ORDER BY created_at DESC',
+    'SELECT id, owner_id AS ownerId, label, rule_type AS ruleType, channel, condition_json AS conditionJson, cooldown_sec AS cooldownSec, last_triggered_at_ms AS lastTriggeredAtMs, next_eligible_at_ms AS nextEligibleAtMs, consecutive_failures AS consecutiveFailures, created_at AS createdAt FROM alert_rules WHERE owner_id = ? ORDER BY created_at DESC',
   );
   const listAllRulesStmt = db.prepare(
-    'SELECT id, owner_id AS ownerId, label, rule_type AS ruleType, channel, target_json AS targetJson, condition_json AS conditionJson, cooldown_sec AS cooldownSec, last_triggered_at_ms AS lastTriggeredAtMs FROM alert_rules',
+    'SELECT id, owner_id AS ownerId, label, rule_type AS ruleType, channel, target_json AS targetJson, condition_json AS conditionJson, cooldown_sec AS cooldownSec, last_triggered_at_ms AS lastTriggeredAtMs, next_eligible_at_ms AS nextEligibleAtMs, consecutive_failures AS consecutiveFailures FROM alert_rules',
   );
   const deleteRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ?');
   const deleteOwnerRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ? AND owner_id = ?');
   const claimCooldownStmt = db.prepare(
-    'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ? AND (last_triggered_at_ms = 0 OR (? - last_triggered_at_ms) >= cooldown_sec * 1000)',
+    'UPDATE alert_rules SET last_triggered_at_ms = ?, next_eligible_at_ms = ? + cooldown_sec * 1000 WHERE id = ? AND next_eligible_at_ms <= ? AND (last_triggered_at_ms = 0 OR (? - last_triggered_at_ms) >= cooldown_sec * 1000)',
   );
-  const revertCooldownStmt = db.prepare(
-    'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ? AND last_triggered_at_ms = ?',
+  const markSuccessStmt = db.prepare(
+    'UPDATE alert_rules SET consecutive_failures = 0 WHERE id = ? AND last_triggered_at_ms = ?',
+  );
+  const applyFailureBackoffStmt = db.prepare(
+    'UPDATE alert_rules SET last_triggered_at_ms = ?, next_eligible_at_ms = ?, consecutive_failures = consecutive_failures + 1 WHERE id = ? AND last_triggered_at_ms = ?',
   );
   const insertDeliveryStmt = db.prepare(
     'INSERT INTO delivery_log (id, rule_id, channel, title, status, http_status, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -242,15 +263,61 @@ export function createAlertRelayServer(options = {}) {
         return;
       }
 
-      const isClientOrAdminAuthorized = header =>
-        isAuthorizedBearer(header, clientToken) || isAuthorizedBearer(header, evaluatorToken);
+      const resolveCallerAuth = header => {
+        if (isAuthorizedBearer(header, evaluatorToken)) {
+          return { role: 'admin', ownerId: null };
+        }
+        const verifiedOwner = verifyOwnerToken(header, ownerTokenSecret);
+        if (verifiedOwner) {
+          return { role: 'owner', ownerId: verifiedOwner };
+        }
+        return null;
+      };
 
-      if (req.method === 'POST' && url.pathname === '/api/v1/rules') {
-        if (!isClientOrAdminAuthorized(req.headers.authorization)) {
+      if (req.method === 'POST' && url.pathname === '/api/v1/admin/owner-tokens') {
+        if (!isAuthorizedBearer(req.headers.authorization, evaluatorToken)) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
-        const clean = validateAlertRule(await readJsonBody(req));
+        if (!ownerTokenSecret) {
+          respond(req, res, startedAt, 503, { ok: false, error: 'Owner token secret is not configured' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const targetOwner = String(body?.ownerId ?? '').trim();
+        if (!OWNER_ID_RE.test(targetOwner)) {
+          respond(req, res, startedAt, 400, { ok: false, error: 'Invalid ownerId' });
+          return;
+        }
+        respond(req, res, startedAt, 201, {
+          ok: true,
+          ownerId: targetOwner,
+          token: issueOwnerToken(targetOwner, ownerTokenSecret),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/v1/rules') {
+        const auth = resolveCallerAuth(req.headers.authorization);
+        if (!auth) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
+        const rawBody = await readJsonBody(req);
+        let rulePayload = rawBody;
+        if (auth.role === 'owner') {
+          const requestedOwner =
+            rawBody && typeof rawBody === 'object' && rawBody.ownerId !== undefined
+              ? String(rawBody.ownerId).trim()
+              : '';
+          if (requestedOwner && requestedOwner !== auth.ownerId) {
+            respond(req, res, startedAt, 403, { ok: false, error: 'Forbidden: ownerId mismatch' });
+            return;
+          }
+          rulePayload =
+            rawBody && typeof rawBody === 'object' ? { ...rawBody, ownerId: auth.ownerId } : rawBody;
+        }
+        const clean = validateAlertRule(rulePayload);
         const id = randomUUID();
         const createdAt = new Date(nowFn()).toISOString();
         insertRuleStmt.run(
@@ -282,14 +349,25 @@ export function createAlertRelayServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/rules') {
-        if (!isClientOrAdminAuthorized(req.headers.authorization)) {
+        const auth = resolveCallerAuth(req.headers.authorization);
+        if (!auth) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
-        const ownerId = (url.searchParams.get('ownerId') || '').trim();
-        if (!ownerId) {
-          respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
-          return;
+        const requestedOwnerId = (url.searchParams.get('ownerId') || '').trim();
+        let ownerId;
+        if (auth.role === 'owner') {
+          if (requestedOwnerId && requestedOwnerId !== auth.ownerId) {
+            respond(req, res, startedAt, 403, { ok: false, error: 'Forbidden: ownerId mismatch' });
+            return;
+          }
+          ownerId = auth.ownerId;
+        } else {
+          if (!requestedOwnerId) {
+            respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
+            return;
+          }
+          ownerId = requestedOwnerId;
         }
         const rows = listOwnerRulesStmt.all(ownerId);
         respond(req, res, startedAt, 200, {
@@ -311,20 +389,24 @@ export function createAlertRelayServer(options = {}) {
 
       const delMatch = url.pathname.match(/^\/api\/v1\/rules\/([a-f0-9-]{36})$/);
       if (req.method === 'DELETE' && delMatch) {
-        const isAdmin = isAuthorizedBearer(req.headers.authorization, evaluatorToken);
-        const isClient = isAuthorizedBearer(req.headers.authorization, clientToken);
-        if (!isAdmin && !isClient) {
+        const auth = resolveCallerAuth(req.headers.authorization);
+        if (!auth) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
-        const ownerId = (url.searchParams.get('ownerId') || '').trim();
-        if (!isAdmin && !ownerId) {
-          respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
-          return;
+        const requestedOwnerId = (url.searchParams.get('ownerId') || '').trim();
+        let info;
+        if (auth.role === 'owner') {
+          if (requestedOwnerId && requestedOwnerId !== auth.ownerId) {
+            respond(req, res, startedAt, 403, { ok: false, error: 'Forbidden: ownerId mismatch' });
+            return;
+          }
+          info = deleteOwnerRuleStmt.run(delMatch[1], auth.ownerId);
+        } else {
+          info = requestedOwnerId
+            ? deleteOwnerRuleStmt.run(delMatch[1], requestedOwnerId)
+            : deleteRuleStmt.run(delMatch[1]);
         }
-        const info = ownerId
-          ? deleteOwnerRuleStmt.run(delMatch[1], ownerId)
-          : deleteRuleStmt.run(delMatch[1]);
         if (info.changes === 0) {
           respond(req, res, startedAt, 404, { ok: false, error: 'Rule not found' });
           return;
@@ -355,6 +437,8 @@ export function createAlertRelayServer(options = {}) {
           condition: JSON.parse(r.conditionJson),
           cooldownSec: Number(r.cooldownSec),
           lastTriggeredAtMs: Number(r.lastTriggeredAtMs),
+          nextEligibleAtMs: Number(r.nextEligibleAtMs),
+          consecutiveFailures: Number(r.consecutiveFailures),
         }));
 
         const nowMs = nowFn();
@@ -366,7 +450,7 @@ export function createAlertRelayServer(options = {}) {
             if (matchedRuleIds.has(rule.id)) continue;
             const alert = matchRuleAgainstEvent(rule, event, nowMs);
             if (!alert) continue;
-            const claimed = claimCooldownStmt.run(nowMs, rule.id, nowMs);
+            const claimed = claimCooldownStmt.run(nowMs, nowMs, rule.id, nowMs, nowMs);
             if (claimed.changes === 0) continue;
             matchedRuleIds.add(rule.id);
             tasks.push({ rule, alert, prevTriggeredAtMs: rule.lastTriggeredAtMs });
@@ -380,40 +464,45 @@ export function createAlertRelayServer(options = {}) {
             const dispatchReq = buildChannelDispatchRequest(rule.channel, rule.target, alert);
             let statusText = 'sent';
             let httpStatus = 200;
+            let retryAfterMs = 0;
+            let ssrfBlocked = false;
             try {
-              if (!isPublicHttpsUrl(dispatchReq.url)) {
-                throw new Error('Blocked unsafe outbound dispatch URL');
-              }
-              if (dnsLookupImpl) {
-                const parsedTarget = new URL(dispatchReq.url);
-                const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
-                const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
-                if (
-                  !Array.isArray(resolved) ||
-                  resolved.length === 0 ||
-                  resolved.some(entry => isPrivateOrReservedIp(entry?.address))
-                ) {
-                  throw new Error('Blocked private or unresolvable dispatch host');
-                }
-              }
-              const outRes = await fetchImpl(dispatchReq.url, {
+              const outRes = await sendPinnedHttpsRequest(dispatchReq.url, {
                 method: dispatchReq.method,
                 headers: dispatchReq.headers,
                 body: dispatchReq.body,
-                redirect: 'error',
-                signal: AbortSignal.timeout(dispatchTimeoutMs),
+                timeoutMs: dispatchTimeoutMs,
+                dnsLookupImpl,
+                fetchImpl,
+                httpsRequestImpl,
               });
               httpStatus = outRes.status;
-              if (!outRes.ok) statusText = 'failed';
-            } catch {
+              if (!outRes.ok) {
+                statusText = 'failed';
+                const retryAfterHeader =
+                  typeof outRes.headers?.get === 'function'
+                    ? outRes.headers.get('retry-after')
+                    : outRes.headers?.['retry-after'] ?? outRes.headers?.['Retry-After'];
+                retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs);
+              }
+            } catch (err) {
               statusText = 'error';
               httpStatus = 0;
+              ssrfBlocked = err?.code === 'SSRF_BLOCKED';
             }
 
             if (statusText === 'sent') {
               rule.lastTriggeredAtMs = nowMs;
+              markSuccessStmt.run(rule.id, nowMs);
             } else {
-              revertCooldownStmt.run(prevTriggeredAtMs, rule.id, nowMs);
+              const backoffMs = computeFailureBackoffMs({
+                httpStatus,
+                ssrfBlocked,
+                retryAfterMs,
+                cooldownSec: rule.cooldownSec,
+                consecutiveFailures: rule.consecutiveFailures,
+              });
+              applyFailureBackoffStmt.run(prevTriggeredAtMs, nowMs + backoffMs, rule.id, nowMs);
             }
             const deliveryId = randomUUID();
             const deliveredAt = new Date(nowMs).toISOString();
@@ -447,21 +536,25 @@ export function createAlertRelayServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/deliveries') {
-        const isAdmin = isAuthorizedBearer(req.headers.authorization, evaluatorToken);
-        const isClient = isAuthorizedBearer(req.headers.authorization, clientToken);
-        if (!isAdmin && !isClient) {
+        const auth = resolveCallerAuth(req.headers.authorization);
+        if (!auth) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
         const limit = parsePositiveInt(url.searchParams.get('limit'), 30, { min: 1, max: 100 });
-        const ownerId = (url.searchParams.get('ownerId') || '').trim();
-        if (!isAdmin && !ownerId) {
-          respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
-          return;
+        const requestedOwnerId = (url.searchParams.get('ownerId') || '').trim();
+        let rows;
+        if (auth.role === 'owner') {
+          if (requestedOwnerId && requestedOwnerId !== auth.ownerId) {
+            respond(req, res, startedAt, 403, { ok: false, error: 'Forbidden: ownerId mismatch' });
+            return;
+          }
+          rows = listOwnerDeliveriesStmt.all(auth.ownerId, limit);
+        } else {
+          rows = requestedOwnerId
+            ? listOwnerDeliveriesStmt.all(requestedOwnerId, limit)
+            : listDeliveriesStmt.all(limit);
         }
-        const rows = ownerId
-          ? listOwnerDeliveriesStmt.all(ownerId, limit)
-          : listDeliveriesStmt.all(limit);
         respond(req, res, startedAt, 200, { ok: true, deliveries: rows });
         return;
       }

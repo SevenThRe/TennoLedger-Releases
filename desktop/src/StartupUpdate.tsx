@@ -6,30 +6,83 @@ import {useEffect,useState,type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {checkApplicationUpdate,type UpdateConfiguration} from './applicationUpdate';
 import {native} from './api';
-import {runUpdate,type UpdateState} from './updateFlow';
+import {runUpdate,type PackageUpdate,type UpdateState} from './updateFlow';
 import './startupUpdate.css';
 
 // One startup task even under React StrictMode's development effect replay.
 let startup:Promise<void>|undefined;
+let activeRun:Promise<void>|undefined;
+let activeRunSeq=0;
 let readyAcknowledged=false;
 let latest:UpdateState={phase:'checking'};
 const listeners=new Set<(s:UpdateState)=>void>();
 const report=(s:UpdateState)=>{if(s.phase==='error')reportClientFault('updater',s.error);latest=s;listeners.forEach(f=>f(s));};
-function start(){return startup??= (async()=>{
- let stage='check';
- try{
-  if(!readyAcknowledged){stage='install';await invoke('incremental_ready');readyAcknowledged=true;}
-  stage='check';
-  const config=await invoke<UpdateConfiguration>('update_configuration');
-  if(!config.configured){report({phase:'ready'});return;}
-  await runUpdate({check:()=>checkApplicationUpdate({portable:Boolean(config.portable)}),prepare:()=>invoke('update_prepare'),resume:()=>invoke('update_resume')},report);
- }catch(error){report({phase:'error',error:safeUpdateError(error,stage)});}
-})();}
+function executeUpdate(existingUpdate?:PackageUpdate|null,options?:{portable?:boolean}):Promise<void>{
+ if(activeRun||latest.phase==='downloading'||latest.phase==='installing'){
+  if(existingUpdate)void existingUpdate.close().catch(()=>{});
+  return activeRun??Promise.resolve();
+ }
+ const seq=++activeRunSeq;
+ let pending:PackageUpdate|null=existingUpdate??null;
+ const task=(async()=>{
+  let stage='check';
+  let handedOff=false;
+  report({phase:'checking'});
+  try{
+   if(!readyAcknowledged){stage='install';await invoke('incremental_ready');readyAcknowledged=true;}
+   stage='check';
+   let portable=options?.portable;
+   if(!pending){
+    const config=await invoke<UpdateConfiguration>('update_configuration');
+    if(!config.configured){report({phase:'ready'});return;}
+    portable=Boolean(config.portable);
+   }
+   handedOff=true;
+   const captured=pending;
+   pending=null;
+   await runUpdate({
+    check:async()=>captured??checkApplicationUpdate({portable:Boolean(portable)}),
+    prepare:()=>invoke('update_prepare'),
+    resume:()=>invoke('update_resume'),
+   },report);
+  }catch(error){
+   report({phase:'error',error:safeUpdateError(error,stage)});
+  }finally{
+   if(!handedOff&&pending){
+    try{await pending.close();}catch{}
+   }
+   if(activeRunSeq===seq)activeRun=undefined;
+   if(latest.phase==='error')startup=undefined;
+  }
+ })();
+ activeRun=task;
+ return task;
+}
+function start(){return startup??=executeUpdate();}
+export function installApplicationUpdate(existingUpdate?:PackageUpdate|null,options?:{portable?:boolean}):Promise<void>{
+ if(!native){
+  if(existingUpdate)void existingUpdate.close().catch(()=>{});
+  return Promise.resolve();
+ }
+ const run=executeUpdate(existingUpdate,options);
+ startup=run;
+ return run;
+}
 export default function StartupUpdate({children}:{children:ReactNode}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;
  const auxiliary=new URLSearchParams(location.search).has('arbitrationLive');
  const [state,setState]=useState(latest),[skip,setSkip]=useState(false);
- useEffect(()=>{if(!native||auxiliary)return;listeners.add(setState);setState(latest);void start();return()=>{listeners.delete(setState);};},[]);
+ useEffect(()=>{
+  if(!native||auxiliary)return;
+  const onUpdate=(next:UpdateState)=>{
+   if(next.phase==='checking'||next.phase==='downloading'||next.phase==='installing')setSkip(false);
+   setState(next);
+  };
+  listeners.add(onUpdate);
+  setState(latest);
+  void start();
+  return()=>{listeners.delete(onUpdate);};
+ },[]);
  if(auxiliary||!native||skip||state.phase==='ready'||state.phase==='checking')return children;
  if(state.phase==='error'){
   const rolledBack=isUpdateRollbackError(state.error);

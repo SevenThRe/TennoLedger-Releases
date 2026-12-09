@@ -36,6 +36,10 @@ export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
       zh:'新增更新链路「自动分流（GitHub / GitLab × 代理 / 直连）」并统一 8 秒探测超时：并发竞速拉取更新清单，块下载支持多路线粘性故障转移，并提供安全白名单化的路由诊断信息。',
       en:'Added automatic Proxy/Direct routing across GitHub and GitLab mirrors with an 8s probe timeout, hedged concurrent manifest fetching, multi-route sticky chunk failover, and allowlisted route diagnostics.',
      },
+     {
+      zh:'「关于 → 检查更新」检测到新版本后按钮自动切换为「立即更新」，可直接下载、安装并重启，无需手动重新启动应用。',
+      en:'About → Check for updates now turns into "Update now" when a new version is available, letting you download, install, and relaunch immediately without restarting manually.',
+     },
     ],
    },
    {

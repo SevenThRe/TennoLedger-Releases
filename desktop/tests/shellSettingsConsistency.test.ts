@@ -379,6 +379,7 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
   '@tauri-apps/api/core':{invoke:async()=>({configured:false})},
   '@tauri-apps/api/app':{getVersion:async()=>'0.1.14'},
   './applicationUpdate':{checkApplicationUpdate:async()=>null},
+  './StartupUpdate':{installApplicationUpdate:async()=>{}},
   './api':{native:false},
   './Collector':{useCollector:()=>({status:{enabled:false,code:'idle',scanCode:'idle',observedItems:0}})},
   './collectorStatusModel':{collectorWorkerStatus:()=>({degraded:false,label:'',hint:''})},

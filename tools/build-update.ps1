@@ -117,7 +117,7 @@ if(-not [string]::IsNullOrWhiteSpace($oldKey)){
   $key=(Resolve-Path -LiteralPath $oldKey).Path
  }else{
   $tempKeyPath=Join-Path ([IO.Path]::GetTempPath()) ("tennoledger-updater-"+[Guid]::NewGuid().ToString('N')+".key")
-  [IO.File]::WriteAllText($tempKeyPath,$oldKey.Trim()+"`n",[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($tempKeyPath,$oldKey.Trim(),[Text.UTF8Encoding]::new($false))
   $key=$tempKeyPath
  }
  $password=[string]$oldPassword

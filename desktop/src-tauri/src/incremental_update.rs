@@ -4,13 +4,18 @@ use base64::Engine;
 use std::time::{Duration,Instant};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,io::{BufReader,Read},path::{Path,PathBuf},sync::{atomic::{AtomicU64,AtomicUsize,Ordering},Mutex}};
+use std::{collections::BTreeSet,fs,io::{BufReader,Read},path::{Path,PathBuf},sync::{atomic::{AtomicBool,AtomicU64,AtomicUsize,Ordering},mpsc,Arc,Mutex}};
 use tauri::{Emitter,Manager};
-use crate::update_mirrors::{ordered_mirrors,MirrorId};
+use crate::update_mirrors::{build_archive_routes,ordered_routes,MirrorId,RouteTransport,UpdateRoute};
 const MAX_FILE:u64=512*1024*1024;
 const PARALLEL_CHUNK_SIZE:u64=4*1024*1024;
 const PARALLEL_WORKERS:usize=4;
 const CHUNK_MAX_ATTEMPTS:usize=3;
+const MANIFEST_CONNECT_TIMEOUT:Duration=Duration::from_secs(8);
+const MANIFEST_REQUEST_TIMEOUT:Duration=Duration::from_secs(15);
+const MANIFEST_HEDGE_DELAY:Duration=Duration::from_millis(2500);
+const CHUNK_CONNECT_TIMEOUT:Duration=Duration::from_secs(6);
+const CHUNK_REQUEST_TIMEOUT:Duration=Duration::from_secs(45);
 const PROGRESS_EMIT_INTERVAL:Duration=Duration::from_millis(100);
 static ATOMIC_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 #[derive(Clone,Serialize,Deserialize)]
@@ -19,9 +24,9 @@ pub struct FileEntry {pub path:String,pub sha256:String,pub size:u64,pub compres
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {pub schema:u32,pub version:String,pub archive_size:u64,pub files:Vec<FileEntry>}
-#[derive(Clone,Serialize)]pub struct Offer {pub version:String,pub files:usize,pub bytes:u64,pub mirror:String}
+#[derive(Clone,Serialize)]pub struct Offer {pub version:String,pub files:usize,pub bytes:u64,pub mirror:String,pub transport:String}
 #[derive(Clone,Serialize)]struct Change {path:String,sha256:String,size:u64,before:Option<String>}
-struct Pending {manifest:Manifest,changed:Vec<FileEntry>,removed:Vec<String>,root:PathBuf,stage:PathBuf,token:String,mirror:MirrorId,downloaded:bool}
+struct Pending {manifest:Manifest,changed:Vec<FileEntry>,removed:Vec<String>,root:PathBuf,stage:PathBuf,token:String,mirror:MirrorId,transport:RouteTransport,downloaded:bool}
 #[derive(Default)]pub struct Service(Mutex<Option<Pending>>);
 fn version(value:&str)->Result<(u32,u32,u32),String>{let p=value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().map_err(|_|crate::i18n_error::code("INC_UPDATE_VERSION_INVALID"))?;if p.len()!=3{return Err(crate::i18n_error::code("INC_UPDATE_VERSION_INVALID"));}Ok((p[0],p[1],p[2]))}
 fn valid_path(value:&str)->bool{
@@ -47,34 +52,58 @@ fn validate(m:&Manifest)->Result<(),String>{
 fn changed_files(manifest:&Manifest,root:&Path)->Result<Vec<FileEntry>,String>{
  let mut changed=vec![];for file in &manifest.files{if hash(&target(root,&file.path)?)?.as_deref()!=Some(file.sha256.as_str()){changed.push(file.clone());}}Ok(changed)
 }
-fn client()->Result<reqwest::blocking::Client,String>{
+fn manifest_clients()->Result<(reqwest::blocking::Client,Option<reqwest::blocking::Client>,bool),String>{
  let start=Instant::now();
- crate::assistant_proxy::build_system_blocking_client(|b|b.connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300)))
-  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))
+ let (sys,has_proxy)=crate::assistant_proxy::build_system_blocking_client_with_proxy_flag(|b|b.connect_timeout(MANIFEST_CONNECT_TIMEOUT).timeout(MANIFEST_REQUEST_TIMEOUT))
+  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))?;
+ let direct=if has_proxy{
+  Some(crate::assistant_proxy::build_direct_blocking_client(|b|b.connect_timeout(MANIFEST_CONNECT_TIMEOUT).timeout(MANIFEST_REQUEST_TIMEOUT))
+   .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))?)
+ }else{None};
+ Ok((sys,direct,has_proxy))
 }
-fn chunk_client()->Result<reqwest::blocking::Client,String>{
+fn chunk_clients()->Result<(reqwest::blocking::Client,Option<reqwest::blocking::Client>,bool),String>{
  let start=Instant::now();
- crate::assistant_proxy::build_system_blocking_client(|b|b.connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45)).pool_max_idle_per_host(PARALLEL_WORKERS+2))
-  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))
+ let (sys,has_proxy)=crate::assistant_proxy::build_system_blocking_client_with_proxy_flag(|b|b.connect_timeout(CHUNK_CONNECT_TIMEOUT).timeout(CHUNK_REQUEST_TIMEOUT).pool_max_idle_per_host(PARALLEL_WORKERS+2))
+  .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))?;
+ let direct=if has_proxy{
+  Some(crate::assistant_proxy::build_direct_blocking_client(|b|b.connect_timeout(CHUNK_CONNECT_TIMEOUT).timeout(CHUNK_REQUEST_TIMEOUT).pool_max_idle_per_host(PARALLEL_WORKERS+2))
+   .map_err(|_|diagnostics::failure("client","transport",start,None,vec![]))?)
+ }else{None};
+ Ok((sys,direct,has_proxy))
 }
-fn bounded(mut response:reqwest::blocking::Response,max:u64,stage:&str,start:Instant)->Result<Vec<u8>,String>{
- if !response.status().is_success(){return Err(diagnostics::failure(stage,"http",start,Some(response.status().as_u16()),vec![]));}
- if response.content_length().is_some_and(|n|n>max){return Err(diagnostics::failure(stage,"size",start,None,vec![]));}
- let mut data=vec![];response.by_ref().take(max+1).read_to_end(&mut data).map_err(|e|diagnostics::io(stage,&e,start))?;
- if data.len()as u64>max{return Err(diagnostics::failure(stage,"size",start,None,vec![]));}Ok(data)
+fn client_for_transport<'a>(transport:RouteTransport,sys:&'a reqwest::blocking::Client,direct:Option<&'a reqwest::blocking::Client>)->&'a reqwest::blocking::Client{
+ match transport{
+  RouteTransport::Direct=>direct.unwrap_or(sys),
+  RouteTransport::Proxy=>sys,
+ }
 }
-fn manifest_body(response:reqwest::blocking::Response,start:Instant)->Result<Option<Vec<u8>>,String>{
+fn bounded_classified(mut response:reqwest::blocking::Response,max:u64,stage:&'static str,start:Instant,mirror:Option<MirrorId>,transport:Option<RouteTransport>)->Result<Vec<u8>,diagnostics::ClassifiedFailure>{
+ if !response.status().is_success(){return Err(diagnostics::classify_failure(stage,"http",start,Some(response.status().as_u16()),vec![],mirror,transport));}
+ if response.content_length().is_some_and(|n|n>max){return Err(diagnostics::classify_failure(stage,"size",start,None,vec![],mirror,transport));}
+ let mut data=vec![];response.by_ref().take(max+1).read_to_end(&mut data).map_err(|e|diagnostics::classify_io(stage,&e,start,mirror,transport))?;
+ if data.len()as u64>max{return Err(diagnostics::classify_failure(stage,"size",start,None,vec![],mirror,transport));}Ok(data)
+}
+fn manifest_body_classified(response:reqwest::blocking::Response,start:Instant,mirror:Option<MirrorId>,transport:Option<RouteTransport>)->Result<Option<Vec<u8>>,diagnostics::ClassifiedFailure>{
  if response.status()==reqwest::StatusCode::NOT_FOUND{return Ok(None);}
- bounded(response,2*1024*1024,"manifest",start).map(Some)
+ bounded_classified(response,2*1024*1024,"manifest",start,mirror,transport).map(Some)
+}
+#[cfg(test)]
+fn manifest_body(response:reqwest::blocking::Response,start:Instant)->Result<Option<Vec<u8>>,String>{
+ manifest_body_classified(response,start,None,None).map_err(|e|e.to_diagnostic_json(&[]))
 }
 fn decode(value:&str)->Result<String,String>{String::from_utf8(base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|e|e.to_string())?).map_err(|e|e.to_string())}
-fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
- let start=Instant::now();let rejected=||diagnostics::failure("signature","signature",start,None,vec![]);
+fn verify_classified(raw:&[u8],sig:&str,key:&str,mirror:Option<MirrorId>,transport:Option<RouteTransport>)->Result<Manifest,diagnostics::ClassifiedFailure>{
+ let start=Instant::now();let rejected=||diagnostics::classify_failure("signature","signature",start,None,vec![],mirror,transport);
  let key=minisign_verify::PublicKey::decode(&decode(key).map_err(|_|rejected())?).map_err(|_|rejected())?;
  let signature=minisign_verify::Signature::decode(&decode(sig).map_err(|_|rejected())?).map_err(|_|rejected())?;
  key.verify(raw,&signature,false).map_err(|_|rejected())?;
- let manifest:Manifest=serde_json::from_slice(raw).map_err(|_|diagnostics::failure("manifest","parse",start,None,vec![]))?;
- validate(&manifest).map_err(|_|diagnostics::failure("manifest","validation",start,None,vec![]))?;Ok(manifest)
+ let manifest:Manifest=serde_json::from_slice(raw).map_err(|_|diagnostics::classify_failure("manifest","parse",start,None,vec![],mirror,transport))?;
+ validate(&manifest).map_err(|_|diagnostics::classify_failure("manifest","validation",start,None,vec![],mirror,transport))?;Ok(manifest)
+}
+#[cfg(test)]
+fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
+ verify_classified(raw,sig,key,None,None).map_err(|e|e.to_diagnostic_json(&[]))
 }
 fn write_atomic(path:&Path,data:&[u8])->Result<(),String>{
  use std::io::Write as _;
@@ -107,41 +136,175 @@ fn write_atomic(path:&Path,data:&[u8])->Result<(),String>{
  let _=fs::remove_file(&tmp);
  Err(last_err.map(|e|e.to_string()).unwrap_or_else(||crate::i18n_error::code("INC_UPDATE_STATE_WRITE_FAILED")))
 }
-fn fetch_verified_manifest_from_endpoints<T:Copy>(http:&reqwest::blocking::Client,endpoints:&[(T,&str,&str)],key:&str)->Result<Option<(T,Manifest)>,String>{
- let mut last_error:Option<String>=None;
+struct ManifestRouteEndpoint<T>{
+ tag:T,
+ http:reqwest::blocking::Client,
+ manifest_url:String,
+ signature_url:String,
+ mirror:Option<MirrorId>,
+ transport:Option<RouteTransport>,
+}
+enum ManifestRouteOutcome<T>{
+ Verified(T,Manifest),
+ Absent,
+ Retriable(diagnostics::ClassifiedFailure),
+ FailClosed(diagnostics::ClassifiedFailure),
+}
+fn record_attempt_dedup(attempts:&mut Vec<diagnostics::RouteAttempt>,failure:&diagnostics::ClassifiedFailure){
+ let Some(attempt)=failure.to_attempt() else{return;};
+ if let Some(slot)=attempts.iter_mut().find(|a|a.mirror==attempt.mirror&&a.transport==attempt.transport){
+  *slot=attempt;
+ }else if attempts.len()<8{
+  attempts.push(attempt);
+ }
+}
+fn fetch_single_manifest_route<T:Copy>(endpoint:&ManifestRouteEndpoint<T>,key:&str,request_timeout:Duration,cancelled:&AtomicBool)->Option<ManifestRouteOutcome<T>>{
+ if cancelled.load(Ordering::Acquire){return None;}
+ let started=Instant::now();
+ let response=match endpoint.http.get(&endpoint.manifest_url).timeout(request_timeout).send(){
+  Ok(r)=>r,
+  Err(e)=>return Some(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("manifest",&e,started,endpoint.mirror,endpoint.transport))),
+ };
+ let raw=match manifest_body_classified(response,started,endpoint.mirror,endpoint.transport){
+  Ok(Some(bytes))=>bytes,
+  Ok(None)=>return Some(ManifestRouteOutcome::Absent),
+  Err(e)=>return Some(ManifestRouteOutcome::Retriable(e)),
+ };
+ if cancelled.load(Ordering::Acquire){return None;}
+ let started=Instant::now();
+ let sig_response=match endpoint.http.get(&endpoint.signature_url).timeout(request_timeout).send(){
+  Ok(r)=>r,
+  Err(e)=>return Some(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("signature",&e,started,endpoint.mirror,endpoint.transport))),
+ };
+ let sig=match bounded_classified(sig_response,4096,"signature",started,endpoint.mirror,endpoint.transport){
+  Ok(bytes)=>bytes,
+  Err(e)=>return Some(ManifestRouteOutcome::Retriable(e)),
+ };
+ // Signature or manifest validation failures always fail closed without mirror or transport fallback.
+ let sig_text=match std::str::from_utf8(&sig){
+  Ok(text)=>text,
+  Err(_)=>return Some(ManifestRouteOutcome::FailClosed(diagnostics::classify_failure("signature","parse",started,None,vec![],endpoint.mirror,endpoint.transport))),
+ };
+ match verify_classified(&raw,sig_text,key,endpoint.mirror,endpoint.transport){
+  Ok(manifest)=>Some(ManifestRouteOutcome::Verified(endpoint.tag,manifest)),
+  Err(err)=>Some(ManifestRouteOutcome::FailClosed(err)),
+ }
+}
+fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
+ endpoints:Vec<ManifestRouteEndpoint<T>>,
+ key:&str,
+ hedge_delay:Duration,
+ request_timeout:Duration,
+)->Result<Option<(T,Manifest)>,String>{
+ if endpoints.is_empty(){return Ok(None);}
+ let total=endpoints.len();
+ let mut iter=endpoints.into_iter();
+ let key_arc=Arc::new(key.to_owned());
+ let cancelled=Arc::new(AtomicBool::new(false));
+ let (tx,rx)=mpsc::channel::<ManifestRouteOutcome<T>>();
+ let mut in_flight=0usize;
+ let mut launched=0usize;
+ let mut last_launch=Instant::now();
  let mut saw_absent=false;
- for &(mirror,manifest_url,signature_url) in endpoints{
-  let started=Instant::now();
-  let response=match http.get(manifest_url).timeout(std::time::Duration::from_secs(25)).send(){
-   Ok(r)=>r,
-   Err(e)=>{last_error=Some(diagnostics::transport("manifest",&e,started));continue;}
+ let mut attempts:Vec<diagnostics::RouteAttempt>=Vec::new();
+ let mut last_failure:Option<diagnostics::ClassifiedFailure>=None;
+
+ let launch_next=|iter:&mut std::vec::IntoIter<ManifestRouteEndpoint<T>>,launched:&mut usize,in_flight:&mut usize,last_launch:&mut Instant|{
+  let Some(endpoint)=iter.next() else{return false;};
+  *launched+=1;
+  *in_flight+=1;
+  *last_launch=Instant::now();
+  let tx_worker=tx.clone();
+  let key_worker=Arc::clone(&key_arc);
+  let cancel_worker=Arc::clone(&cancelled);
+  std::thread::spawn(move||{
+   if let Some(outcome)=fetch_single_manifest_route(&endpoint,&key_worker,request_timeout,&cancel_worker){
+    let _=tx_worker.send(outcome);
+   }
+  });
+  true
+ };
+
+ launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+ while in_flight>0||launched<total{
+  if in_flight==0&&launched<total{
+   launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+  }
+  let recv_res=if launched<total{
+   let elapsed=last_launch.elapsed();
+   if elapsed>=hedge_delay{
+    launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+    continue;
+   }
+   rx.recv_timeout(hedge_delay-elapsed)
+  }else{
+   rx.recv().map_err(|_|mpsc::RecvTimeoutError::Disconnected)
   };
-  let raw=match manifest_body(response,started){
-   Ok(Some(bytes))=>bytes,
-   Ok(None)=>{saw_absent=true;continue;}
-   Err(e)=>{last_error=Some(e);continue;}
-  };
-  let started=Instant::now();
-  let sig_response=match http.get(signature_url).timeout(std::time::Duration::from_secs(25)).send(){
-   Ok(r)=>r,
-   Err(e)=>{last_error=Some(diagnostics::transport("signature",&e,started));continue;}
-  };
-  let sig=match bounded(sig_response,4096,"signature",started){
-   Ok(bytes)=>bytes,
-   Err(e)=>{last_error=Some(e);continue;}
-  };
-  // Signature or manifest validation failures always fail closed without mirror fallback.
-  let sig_text=std::str::from_utf8(&sig).map_err(|_|diagnostics::failure("signature","parse",started,None,vec![]))?;
-  let manifest=verify(&raw,sig_text,key)?;
-  return Ok(Some((mirror,manifest)));
+  match recv_res{
+   Ok(outcome)=>{
+    in_flight=in_flight.saturating_sub(1);
+    match outcome{
+     ManifestRouteOutcome::Verified(tag,manifest)=>{
+      cancelled.store(true,Ordering::Release);
+      return Ok(Some((tag,manifest)));
+     }
+     ManifestRouteOutcome::FailClosed(failure)=>{
+      cancelled.store(true,Ordering::Release);
+      return Err(failure.to_diagnostic_json(&attempts));
+     }
+     ManifestRouteOutcome::Absent=>{
+      saw_absent=true;
+      if launched<total{
+       launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+      }
+     }
+     ManifestRouteOutcome::Retriable(failure)=>{
+      record_attempt_dedup(&mut attempts,&failure);
+      last_failure=Some(failure);
+      if launched<total{
+       launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+      }
+     }
+    }
+   }
+   Err(mpsc::RecvTimeoutError::Timeout)=>{
+    if launched<total{
+     launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+    }
+   }
+   Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+  }
  }
  if saw_absent{return Ok(None);}
- match last_error{Some(err)=>Err(err),None=>Ok(None)}
+ match last_failure{Some(err)=>Err(err.to_diagnostic_json(&attempts)),None=>Ok(None)}
 }
-fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],key:&str)->Result<Option<(MirrorId,Manifest)>,String>{
- let owned:Vec<_>=mirrors.iter().map(|&m|(m,m.manifest_url(),m.signature_url())).collect();
- let endpoints:Vec<_>=owned.iter().map(|(m,manifest_url,sig_url)|(*m,manifest_url.as_str(),sig_url.as_str())).collect();
- fetch_verified_manifest_from_endpoints(http,&endpoints,key)
+#[cfg(test)]
+fn fetch_verified_manifest_from_endpoints<T:Copy+Send+'static>(http:&reqwest::blocking::Client,endpoints:&[(T,&str,&str)],key:&str)->Result<Option<(T,Manifest)>,String>{
+ let built:Vec<_>=endpoints.iter().map(|&(tag,manifest_url,signature_url)|ManifestRouteEndpoint{
+  tag,
+  http:http.clone(),
+  manifest_url:manifest_url.to_owned(),
+  signature_url:signature_url.to_owned(),
+  mirror:None,
+  transport:None,
+ }).collect();
+ fetch_verified_manifest_hedged(built,key,MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
+}
+fn fetch_verified_manifest_routes(
+ routes:&[UpdateRoute],
+ sys_http:&reqwest::blocking::Client,
+ direct_http:Option<&reqwest::blocking::Client>,
+ key:&str,
+)->Result<Option<(UpdateRoute,Manifest)>,String>{
+ let endpoints:Vec<_>=routes.iter().map(|&route|ManifestRouteEndpoint{
+  tag:route,
+  http:client_for_transport(route.transport,sys_http,direct_http).clone(),
+  manifest_url:route.mirror.manifest_url(),
+  signature_url:route.mirror.signature_url(),
+  mirror:Some(route.mirror),
+  transport:Some(route.transport),
+ }).collect();
+ fetch_verified_manifest_hedged(endpoints,key,MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
 }
 #[cfg(windows)]
 fn write_all_at(file:&fs::File,mut offset:u64,mut data:&[u8])->std::io::Result<()>{
@@ -165,37 +328,50 @@ fn write_all_at(file:&fs::File,mut offset:u64,mut data:&[u8])->std::io::Result<(
  }
  Ok(())
 }
-fn download_span_bytes(http:&reqwest::blocking::Client,url:&str,abs_start:u64,len:u64,archive_size:u64,mut on_chunk:impl FnMut(u64))->Result<Vec<u8>,String>{
+struct ArchiveRoute<'a>{
+ route:UpdateRoute,
+ client:&'a reqwest::blocking::Client,
+ url:String,
+}
+fn download_span_bytes_classified(
+ http:&reqwest::blocking::Client,
+ url:&str,
+ abs_start:u64,
+ len:u64,
+ archive_size:u64,
+ mirror:Option<MirrorId>,
+ transport:Option<RouteTransport>,
+ mut on_chunk:impl FnMut(u64),
+)->Result<Vec<u8>,diagnostics::ClassifiedFailure>{
  let end=abs_start+len-1;
  let started=Instant::now();
- let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={abs_start}-{end}")).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
- if !response.status().is_success(){return Err(diagnostics::failure("archive","http",started,Some(response.status().as_u16()),vec![]));}
+ let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={abs_start}-{end}")).send().map_err(|e|diagnostics::classify_transport("archive",&e,started,mirror,transport))?;
+ if !response.status().is_success(){return Err(diagnostics::classify_failure("archive","http",started,Some(response.status().as_u16()),vec![],mirror,transport));}
  let range=format!("bytes {abs_start}-{end}/{archive_size}");
- if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
+ if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::classify_failure("archive","range",started,None,vec![],mirror,transport));}
  let mut response=response;
  let mut out=Vec::with_capacity(len.min(PARALLEL_CHUNK_SIZE) as usize);
  let mut buffer=[0u8;65536];
  loop{
-  let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;
+  let n=response.read(&mut buffer).map_err(|e|diagnostics::classify_io("archive",&e,started,mirror,transport))?;
   if n==0{break;}
   out.extend_from_slice(&buffer[..n]);
-  if out.len() as u64>len{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
+  if out.len() as u64>len{return Err(diagnostics::classify_failure("archive","size",started,None,vec![],mirror,transport));}
   on_chunk(n as u64);
  }
- if out.len() as u64!=len{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
+ if out.len() as u64!=len{return Err(diagnostics::classify_failure("archive","body",started,None,vec![],mirror,transport));}
  Ok(out)
 }
+#[cfg(test)]
 fn download_range_bytes_with_progress(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,mut on_progress:impl FnMut(u64,u64))->Result<Vec<u8>,String>{
  let mut acc=0u64;
- download_span_bytes(http,url,f.offset,f.compressed_size,archive_size,|n|{
+ download_span_bytes_classified(http,url,f.offset,f.compressed_size,archive_size,None,None,|n|{
   acc+=n;
   on_progress(downloaded+acc,total);
- })
+ }).map_err(|e|e.to_diagnostic_json(&[]))
 }
-fn download_entry_parallel_to_file(
- http:&reqwest::blocking::Client,
- primary_url:&str,
- fallback_url:&str,
+fn download_entry_parallel_routes_to_file(
+ routes:&[ArchiveRoute<'_>],
  f:&FileEntry,
  archive_size:u64,
  chunk_size:u64,
@@ -203,18 +379,20 @@ fn download_entry_parallel_to_file(
  downloaded_before:u64,
  total:u64,
  on_progress:&(impl Fn(u64,u64)+Sync),
-)->Result<bool,String>{
- use std::sync::atomic::AtomicBool;
+)->Result<UpdateRoute,String>{
+ if routes.is_empty(){return Err(crate::i18n_error::code("INC_UPDATE_CHUNK_DOWNLOAD_FAILED"));}
  let chunk_len=chunk_size.max(1);
  let chunk_count=f.compressed_size.div_ceil(chunk_len) as usize;
  let out_file=fs::OpenOptions::new().create(true).truncate(true).write(true).read(true).open(gz_path).map_err(|e|e.to_string())?;
  out_file.set_len(f.compressed_size).map_err(|e|e.to_string())?;
 
  let next_chunk=AtomicUsize::new(0);
- let prefer_fallback=AtomicBool::new(false);
+ let active_route_idx=AtomicUsize::new(0);
  let bytes_done=AtomicU64::new(0);
  let failed=AtomicBool::new(false);
- let first_error:Mutex<Option<String>>=Mutex::new(None);
+ let attempts_log:Mutex<Vec<diagnostics::RouteAttempt>>=Mutex::new(Vec::new());
+ let last_failure:Mutex<Option<diagnostics::ClassifiedFailure>>=Mutex::new(None);
+ let io_error:Mutex<Option<String>>=Mutex::new(None);
  let last_emit:Mutex<Instant>=Mutex::new(Instant::now()-PROGRESS_EMIT_INTERVAL);
  let workers=chunk_count.min(PARALLEL_WORKERS).max(1);
 
@@ -229,35 +407,46 @@ fn download_entry_parallel_to_file(
      let len=(f.compressed_size-rel_start).min(chunk_len);
      let abs_start=f.offset+rel_start;
 
-     let mut chunk_err:Option<String>=None;
+     let mut chunk_failure:Option<diagnostics::ClassifiedFailure>=None;
      let mut downloaded_chunk:Option<Vec<u8>>=None;
      for attempt in 0..CHUNK_MAX_ATTEMPTS{
       if failed.load(Ordering::Acquire){return;}
-      let use_fallback_first=prefer_fallback.load(Ordering::Relaxed);
-      let urls=if use_fallback_first{[fallback_url,primary_url]}else{[primary_url,fallback_url]};
+      let start_idx=active_route_idx.load(Ordering::Relaxed)%routes.len();
       let mut succeeded=false;
-      for (slot,url) in urls.into_iter().enumerate(){
+      for offset in 0..routes.len(){
        if failed.load(Ordering::Acquire){return;}
+       let route_idx=(start_idx+offset)%routes.len();
+       let target_route=&routes[route_idx];
        let mut attempt_added=0u64;
-       match download_span_bytes(http,url,abs_start,len,archive_size,|delta|{
-        attempt_added+=delta;
-        let done_now=bytes_done.fetch_add(delta,Ordering::Relaxed)+delta;
-        if let Ok(mut last)=last_emit.try_lock(){
-         if last.elapsed()>=PROGRESS_EMIT_INTERVAL{
-          *last=Instant::now();
-          on_progress((downloaded_before+done_now).min(total),total);
+       match download_span_bytes_classified(
+        target_route.client,
+        &target_route.url,
+        abs_start,
+        len,
+        archive_size,
+        Some(target_route.route.mirror),
+        Some(target_route.route.transport),
+        |delta|{
+         attempt_added+=delta;
+         let done_now=bytes_done.fetch_add(delta,Ordering::Relaxed)+delta;
+         if let Ok(mut last)=last_emit.try_lock(){
+          if last.elapsed()>=PROGRESS_EMIT_INTERVAL{
+           *last=Instant::now();
+           on_progress((downloaded_before+done_now).min(total),total);
+          }
          }
-        }
-       }){
+        },
+       ){
         Ok(bytes)=>{
-         if slot==1{prefer_fallback.store(!use_fallback_first,Ordering::Relaxed);}
+         if offset>0{active_route_idx.store(route_idx,Ordering::Relaxed);}
          downloaded_chunk=Some(bytes);
          succeeded=true;
          break;
         }
         Err(err)=>{
          if attempt_added>0{bytes_done.fetch_sub(attempt_added,Ordering::Relaxed);}
-         if chunk_err.is_none(){chunk_err=Some(err);}
+         if let Ok(mut log)=attempts_log.lock(){record_attempt_dedup(&mut log,&err);}
+         chunk_failure=Some(err);
         }
        }
       }
@@ -267,14 +456,14 @@ fn download_entry_parallel_to_file(
 
      let Some(bytes)=downloaded_chunk else{
       failed.store(true,Ordering::Release);
-      if let Ok(mut guard)=first_error.lock(){
-       if guard.is_none(){*guard=Some(chunk_err.unwrap_or_else(||crate::i18n_error::code("INC_UPDATE_CHUNK_DOWNLOAD_FAILED")));}
+      if let Ok(mut guard)=last_failure.lock(){
+       if guard.is_none(){*guard=chunk_failure;}
       }
       break;
      };
      if let Err(err)=write_all_at(&out_file,rel_start,&bytes){
       failed.store(true,Ordering::Release);
-      if let Ok(mut guard)=first_error.lock(){
+      if let Ok(mut guard)=io_error.lock(){
        if guard.is_none(){*guard=Some(err.to_string());}
       }
       break;
@@ -284,12 +473,41 @@ fn download_entry_parallel_to_file(
   }
  });
 
- if let Some(err)=first_error.into_inner().ok().flatten(){
+ if let Some(err)=io_error.into_inner().ok().flatten(){
   return Err(err);
+ }
+ if failed.load(Ordering::Acquire){
+  let attempts=attempts_log.into_inner().unwrap_or_default();
+  if let Some(failure)=last_failure.into_inner().ok().flatten(){
+   return Err(failure.to_diagnostic_json(&attempts));
+  }
+  return Err(crate::i18n_error::code("INC_UPDATE_CHUNK_DOWNLOAD_FAILED"));
  }
  out_file.sync_all().map_err(|e|e.to_string())?;
  on_progress((downloaded_before+f.compressed_size).min(total),total);
- Ok(prefer_fallback.load(Ordering::Relaxed))
+ Ok(routes[active_route_idx.load(Ordering::Relaxed)%routes.len()].route)
+}
+#[cfg(test)]
+fn download_entry_parallel_to_file(
+ http:&reqwest::blocking::Client,
+ primary_url:&str,
+ fallback_url:&str,
+ f:&FileEntry,
+ archive_size:u64,
+ chunk_size:u64,
+ gz_path:&Path,
+ downloaded_before:u64,
+ total:u64,
+ on_progress:&(impl Fn(u64,u64)+Sync),
+)->Result<bool,String>{
+ let primary=UpdateRoute{mirror:MirrorId::Github,transport:RouteTransport::Direct};
+ let fallback=UpdateRoute{mirror:MirrorId::Gitlab,transport:RouteTransport::Direct};
+ let routes=[
+  ArchiveRoute{route:primary,client:http,url:primary_url.to_owned()},
+  ArchiveRoute{route:fallback,client:http,url:fallback_url.to_owned()},
+ ];
+ let chosen=download_entry_parallel_routes_to_file(&routes,f,archive_size,chunk_size,gz_path,downloaded_before,total,on_progress)?;
+ Ok(chosen==fallback)
 }
 fn peek_status_for(service: &Service, disabled: bool, current_version: &str) -> serde_json::Value {
  if disabled {
@@ -321,6 +539,7 @@ fn peek_status_for(service: &Service, disabled: bool, current_version: &str) -> 
     "files": p.changed.len() + p.removed.len(),
     "bytes": p.changed.iter().map(|f| f.compressed_size).sum::<u64>(),
     "mirror": p.mirror.as_str(),
+    "transport": p.transport.as_str(),
     "currentVersion": current_version,
    }),
    None => serde_json::json!({
@@ -349,10 +568,10 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
 
 #[tauri::command]pub async fn incremental_check(app:tauri::AppHandle)->Result<Option<Offer>,String>{tauri::async_runtime::spawn_blocking(move||{
  if crate::pre_build::should_disable_updater(&app.config().identifier, crate::pre_build::is_pre_build()) || app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
- let http=client()?;
+ let (sys_http,direct_http,_has_proxy)=manifest_clients()?;
  let key=app.config().plugins.0.get("updater").and_then(|v|v["pubkey"].as_str()).ok_or_else(|| crate::i18n_error::code("INC_UPDATE_PUBKEY_MISSING"))?.to_owned();
- let mirrors=ordered_mirrors();
- let Some((mirror,manifest))=fetch_verified_manifest(&http,&mirrors,&key)? else{return Ok(None);};
+ let routes=ordered_routes();
+ let Some((route,manifest))=fetch_verified_manifest_routes(&routes,&sys_http,direct_http.as_ref(),&key)? else{return Ok(None);};
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;
  *guard=None;
  if version(&manifest.version)?<=version(&app.package_info().version.to_string())?{return Ok(None);}
@@ -362,28 +581,31 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
  let latest:BTreeSet<_>=manifest.files.iter().map(|f|f.path.to_ascii_lowercase()).collect();
  let removed:Vec<_>=baseline.into_iter().filter(|p|!latest.contains(&p.to_ascii_lowercase())).collect();
  let token=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());let stage=root.join(".tennoledger-update").join(&token);no_links(&stage)?;
- let offer=Offer{version:manifest.version.clone(),files:changed.len()+removed.len(),bytes:changed.iter().map(|f|f.compressed_size).sum(),mirror:mirror.as_str().to_owned()};
- *guard=Some(Pending{manifest,changed,removed,root,stage,token,mirror,downloaded:false});Ok(Some(offer))
+ let offer=Offer{version:manifest.version.clone(),files:changed.len()+removed.len(),bytes:changed.iter().map(|f|f.compressed_size).sum(),mirror:route.mirror.as_str().to_owned(),transport:route.transport.as_str().to_owned()};
+ *guard=Some(Pending{manifest,changed,removed,root,stage,token,mirror:route.mirror,transport:route.transport,downloaded:false});Ok(Some(offer))
 }).await.map_err(|e|e.to_string())?}
 #[tauri::command]pub async fn incremental_download(app:tauri::AppHandle)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||{
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;let p=guard.as_mut().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_CHECK_FIRST"))?;
  p.downloaded=false;no_links(&p.stage)?;fs::create_dir_all(&p.stage).map_err(|e|e.to_string())?;
+ let mut active_route=UpdateRoute{mirror:p.mirror,transport:p.transport};
  let download_res:Result<(),String>=(||{
-  let http=chunk_client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
-  let mut active_mirror=p.mirror;
+  let (sys_http,direct_http,has_proxy)=chunk_clients()?;
+  if !has_proxy{active_route.transport=RouteTransport::Direct;}
+  let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
   let emit_progress=|done:u64,all:u64|{
    let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
   };
   for f in &p.changed{
    let before=hash(&target(&p.root,&f.path)?)?;
-   let primary_url=active_mirror.archive_url(&p.manifest.version);
-   let fallback=active_mirror.alternate();
-   let fallback_url=fallback.archive_url(&p.manifest.version);
+   let candidate_routes=build_archive_routes(active_route,has_proxy);
+   let archive_routes:Vec<ArchiveRoute<'_>>=candidate_routes.into_iter().map(|route|ArchiveRoute{
+    route,
+    client:client_for_transport(route.transport,&sys_http,direct_http.as_ref()),
+    url:route.mirror.archive_url(&p.manifest.version),
+   }).collect();
    let gz_tmp=p.stage.join(".download.gz");
-   let used_fallback=download_entry_parallel_to_file(
-    &http,
-    &primary_url,
-    &fallback_url,
+   let winning_route=match download_entry_parallel_routes_to_file(
+    &archive_routes,
     f,
     p.manifest.archive_size,
     PARALLEL_CHUNK_SIZE,
@@ -391,12 +613,11 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
     downloaded,
     total,
     &emit_progress,
-   );
-   let used_fallback=match used_fallback{
-    Ok(flag)=>flag,
+   ){
+    Ok(route)=>route,
     Err(err)=>{let _=fs::remove_file(&gz_tmp);return Err(err);}
    };
-   if used_fallback{active_mirror=fallback;}
+   active_route=winning_route;
 
    let started=Instant::now();
    let dest=target(&p.stage.join("files"),&f.path)?;fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;
@@ -410,16 +631,17 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
    })();
    let _=fs::remove_file(&gz_tmp);
    let written=decompress_res?;
-   if written!=f.size||hash(&dest)?.as_deref()!=Some(f.sha256.as_str()){return Err(diagnostics::failure("archive","hash",started,None,vec![]));}
+   if written!=f.size||hash(&dest)?.as_deref()!=Some(f.sha256.as_str()){return Err(diagnostics::classify_failure("archive","hash",started,None,vec![],Some(active_route.mirror),Some(active_route.transport)).to_diagnostic_json(&[]));}
    changes.push(Change{path:f.path.clone(),sha256:f.sha256.clone(),size:f.size,before});downloaded+=f.compressed_size;
    emit_progress(downloaded,total);
   }
-  p.mirror=active_mirror;
   let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
   let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"portable":crate::portable::is_portable(),"files":changes,"remove":remove});
   fs::write(p.stage.join("plan.json"),serde_json::to_vec(&plan).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
   Ok(())
  })();
+ p.mirror=active_route.mirror;
+ p.transport=active_route.transport;
  if let Err(err)=download_res{
   if no_links(&p.stage).is_ok(){let _=fs::remove_dir_all(&p.stage);}
   return Err(err);
@@ -855,6 +1077,7 @@ pub fn recover_if_needed()->Result<bool,String>{
     stage: PathBuf::from("."),
     token: "tok-12345678".into(),
     mirror: MirrorId::Github,
+    transport: RouteTransport::Direct,
     downloaded: true,
    });
    // Holding lock simulates active check/download -> peek must report busy without blocking.
@@ -876,5 +1099,500 @@ pub fn recover_if_needed()->Result<bool,String>{
   assert_eq!(pending_again["hasPending"], true);
   assert_eq!(pending_again["downloaded"], true);
   assert_eq!(pending_again["version"], "0.1.21");
+  assert_eq!(pending_again["transport"], "direct");
+ }
+
+ const TEST_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QgcHVia2V5ClJXUVJJak5FVldaM2lCR3p5ZGtsRnBrMk4zbWpnVXVCRFVVV3AvZndwZ2lsVTEyeTlCeitiVkRrCg==";
+ const TEST_SIGNED_MANIFEST: &str = r#"{"schema":1,"version":"9.9.9","archive_size":16,"files":[{"path":"myframe-desktop.exe","sha256":"0000000000000000000000000000000000000000000000000000000000000000","size":16,"compressed_size":16,"offset":0}]}"#;
+ const TEST_MANIFEST_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qgc2lnClJVUVJJak5FVldaM2lDMXc2VDZBMGJSQmIrVytpLzl1RlFwaDFaenlFVmhucDJyRCtBd1I4OVd3emtZZHh3cEVQcDJWSkdlUGhwdlpzem15M3p0K2hOc1cyRlVVR2x1T29RQT0KdHJ1c3RlZCBjb21tZW50OiB0ZXN0LWZpeHR1cmUKSm1WRkxUb3NrdGVsNXA5YndrcGdkNjV5OUJMQ3lENytqakpreTNPNDVUK2RwZ0VZa1JDemw2WWNna0UzbVdUbmRRaHl4djY1VFNUUVo4cXZ1Z3RTQWc9PQo=";
+
+ #[test]
+ fn hedged_manifest_fetch_falls_back_from_stalled_primary_and_proxy_to_direct() {
+  use std::{io::Write as _, net::TcpListener};
+  let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+  let stalled_addr = stalled.local_addr().unwrap();
+  let release_stalled = Arc::new(AtomicBool::new(false));
+  let release_clone = Arc::clone(&release_stalled);
+  let t_stalled = std::thread::spawn(move || {
+   if let Ok((_s, _)) = stalled.accept() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !release_clone.load(Ordering::Acquire) {
+     std::thread::sleep(Duration::from_millis(20));
+    }
+   }
+  });
+
+  let failing_503 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let failing_addr = failing_503.local_addr().unwrap();
+  let t_503 = std::thread::spawn(move || {
+   if let Ok((mut s, _)) = failing_503.accept() {
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let _ = write!(
+     s,
+     "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+   }
+  });
+
+  let healthy = TcpListener::bind("127.0.0.1:0").unwrap();
+  let healthy_addr = healthy.local_addr().unwrap();
+  let t_healthy = std::thread::spawn(move || {
+   for _ in 0..2 {
+    let (mut s, _) = healthy.accept().unwrap();
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let req = String::from_utf8_lossy(&buf);
+    let body = if req.contains(".sig") {
+     TEST_MANIFEST_SIG
+    } else {
+     TEST_SIGNED_MANIFEST
+    };
+    let _ = write!(
+     s,
+     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+     body.len(),
+     body
+    );
+   }
+  });
+
+  let direct = reqwest::blocking::Client::builder()
+   .no_proxy()
+   .timeout(Duration::from_secs(4))
+   .build()
+   .unwrap();
+
+  let r1 = UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Proxy };
+  let r2 = UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Proxy };
+  let r3 = UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct };
+
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: r1,
+    http: direct.clone(),
+    manifest_url: format!("http://{stalled_addr}/incremental.json"),
+    signature_url: format!("http://{stalled_addr}/incremental.json.sig"),
+    mirror: Some(r1.mirror),
+    transport: Some(r1.transport),
+   },
+   ManifestRouteEndpoint {
+    tag: r2,
+    http: direct.clone(),
+    manifest_url: format!("http://{failing_addr}/incremental.json"),
+    signature_url: format!("http://{failing_addr}/incremental.json.sig"),
+    mirror: Some(r2.mirror),
+    transport: Some(r2.transport),
+   },
+   ManifestRouteEndpoint {
+    tag: r3,
+    http: direct,
+    manifest_url: format!("http://{healthy_addr}/incremental.json"),
+    signature_url: format!("http://{healthy_addr}/incremental.json.sig"),
+    mirror: Some(r3.mirror),
+    transport: Some(r3.transport),
+   },
+  ];
+
+  let started = Instant::now();
+  let (winning_route, manifest) = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_MINISIGN_PUBKEY,
+   Duration::from_millis(120),
+   Duration::from_secs(4),
+  )
+  .unwrap()
+  .unwrap();
+  let elapsed = started.elapsed();
+  release_stalled.store(true, Ordering::Release);
+
+  assert_eq!(winning_route, r3);
+  assert_eq!(manifest.version, "9.9.9");
+  assert!(elapsed < Duration::from_millis(1800), "hedged fetch waited too long: {elapsed:?}");
+
+  t_healthy.join().unwrap();
+  t_503.join().unwrap();
+  t_stalled.join().unwrap();
+ }
+
+ #[test]
+ fn hedged_manifest_tampered_signature_fails_closed_without_transport_fallback() {
+  use std::{io::Write as _, net::TcpListener};
+  let m1 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a1 = m1.local_addr().unwrap();
+  let m2 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a2 = m2.local_addr().unwrap();
+  m2.set_nonblocking(true).unwrap();
+
+  let tampered_manifest = TEST_SIGNED_MANIFEST.replace("9.9.9", "9.9.8");
+  let t1 = std::thread::spawn(move || {
+   for _ in 0..2 {
+    let (mut s, _) = m1.accept().unwrap();
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let req = String::from_utf8_lossy(&buf);
+    let body = if req.contains(".sig") {
+     TEST_MANIFEST_SIG
+    } else {
+     tampered_manifest.as_str()
+    };
+    let _ = write!(
+     s,
+     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+     body.len(),
+     body
+    );
+   }
+  });
+
+  let direct = reqwest::blocking::Client::builder()
+   .no_proxy()
+   .timeout(Duration::from_secs(2))
+   .build()
+   .unwrap();
+
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Proxy },
+    http: direct.clone(),
+    manifest_url: format!("http://{a1}/incremental.json"),
+    signature_url: format!("http://{a1}/incremental.json.sig"),
+    mirror: Some(MirrorId::Github),
+    transport: Some(RouteTransport::Proxy),
+   },
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    http: direct,
+    manifest_url: format!("http://{a2}/incremental.json"),
+    signature_url: format!("http://{a2}/incremental.json.sig"),
+    mirror: Some(MirrorId::Gitlab),
+    transport: Some(RouteTransport::Direct),
+   },
+  ];
+
+  let err = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_MINISIGN_PUBKEY,
+   Duration::from_millis(1500),
+   Duration::from_secs(2),
+  )
+  .err()
+  .unwrap();
+  let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+  assert_eq!(parsed["stage"], "signature");
+  assert_eq!(parsed["kind"], "signature");
+  assert!(m2.accept().is_err(), "fallback route must never be contacted after bad signature");
+  t1.join().unwrap();
+ }
+
+ #[test]
+ fn hedged_manifest_records_all_route_attempts_when_all_routes_fail() {
+  use std::{io::Write as _, net::TcpListener};
+  let dead_proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+  let dead_proxy_addr = dead_proxy.local_addr().unwrap();
+  drop(dead_proxy);
+
+  let l503 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a503 = l503.local_addr().unwrap();
+  let t503 = std::thread::spawn(move || {
+   if let Ok((mut s, _)) = l503.accept() {
+    let mut buf = [0u8; 512];
+    let _ = s.read(&mut buf);
+    let _ = write!(s, "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+   }
+  });
+
+  let ltls = TcpListener::bind("127.0.0.1:0").unwrap();
+  let atls = ltls.local_addr().unwrap();
+  let ttls = std::thread::spawn(move || {
+   if let Ok((mut s, _)) = ltls.accept() {
+    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    std::thread::sleep(Duration::from_millis(40));
+   }
+  });
+
+  let proxy_client = reqwest::blocking::Client::builder()
+   .proxy(reqwest::Proxy::all(format!("http://{dead_proxy_addr}")).unwrap())
+   .timeout(Duration::from_secs(2))
+   .build()
+   .unwrap();
+  let direct_client = reqwest::blocking::Client::builder()
+   .no_proxy()
+   .timeout(Duration::from_secs(2))
+   .build()
+   .unwrap();
+
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Proxy },
+    http: proxy_client,
+    manifest_url: "http://example.invalid/incremental.json?token=secret".into(),
+    signature_url: "http://example.invalid/incremental.json.sig".into(),
+    mirror: Some(MirrorId::Github),
+    transport: Some(RouteTransport::Proxy),
+   },
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Proxy },
+    http: direct_client.clone(),
+    manifest_url: format!("http://{a503}/incremental.json"),
+    signature_url: format!("http://{a503}/incremental.json.sig"),
+    mirror: Some(MirrorId::Gitlab),
+    transport: Some(RouteTransport::Proxy),
+   },
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    http: direct_client,
+    manifest_url: format!("https://{atls}/incremental.json?token=secret2"),
+    signature_url: format!("https://{atls}/incremental.json.sig"),
+    mirror: Some(MirrorId::Gitlab),
+    transport: Some(RouteTransport::Direct),
+   },
+  ];
+
+  let err = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_MINISIGN_PUBKEY,
+   Duration::from_millis(150),
+   Duration::from_secs(2),
+  )
+  .err()
+  .unwrap();
+  t503.join().unwrap();
+  ttls.join().unwrap();
+
+  assert!(!err.contains("secret"));
+  assert!(!err.contains("example.invalid"));
+  let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+  let attempts = parsed["attempts"].as_array().unwrap();
+  assert_eq!(attempts.len(), 3, "{err}");
+  assert!(attempts.iter().any(|a| a["mirror"] == "github" && a["transport"] == "proxy"));
+  assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "proxy" && a["status"] == 503));
+  assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "direct" && a["kind"] == "tls"));
+ }
+
+ #[test]
+ fn parallel_chunk_download_fails_over_proxy_to_direct_and_promotes_sticky_route() {
+  use std::{io::Write as _, net::TcpListener};
+  let payload: Vec<u8> = (0..8_192usize).map(|i| ((i * 17 + 3) & 0xff) as u8).collect();
+  let prefix_len = 64u64;
+  let archive_size = prefix_len + payload.len() as u64 + 32;
+  let payload_clone = payload.clone();
+
+  let dead_proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+  let dead_proxy_addr = dead_proxy.local_addr().unwrap();
+  drop(dead_proxy);
+
+  let direct_server = TcpListener::bind("127.0.0.1:0").unwrap();
+  let direct_addr = direct_server.local_addr().unwrap();
+  direct_server.set_nonblocking(true).unwrap();
+  let stop = Arc::new(AtomicBool::new(false));
+  let stop_ref = Arc::clone(&stop);
+  let direct_hits = Arc::new(AtomicUsize::new(0));
+  let direct_hits_ref = Arc::clone(&direct_hits);
+  let server_thread = std::thread::spawn(move || {
+   while !stop_ref.load(Ordering::Relaxed) {
+    if let Ok((mut s, _)) = direct_server.accept() {
+     let _ = s.set_nonblocking(false);
+     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+     let mut req = Vec::new();
+     let mut buf = [0u8; 512];
+     while req.len() < 4096 {
+      match s.read(&mut buf) {
+       Ok(0) | Err(_) => break,
+       Ok(n) => {
+        req.extend_from_slice(&buf[..n]);
+        if req.windows(4).any(|w| w == b"\r\n\r\n") {
+         break;
+        }
+       }
+      }
+     }
+     let text = String::from_utf8_lossy(&req);
+     if let Some(line) = text.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes=")) {
+      direct_hits_ref.fetch_add(1, Ordering::Relaxed);
+      let spec = line.split("bytes=").nth(1).unwrap_or("").trim();
+      let mut parts = spec.split('-');
+      let start: u64 = parts.next().unwrap().parse().unwrap();
+      let end: u64 = parts.next().unwrap().parse().unwrap();
+      let slice = &payload_clone[(start - prefix_len) as usize..=(end - prefix_len) as usize];
+      let header = format!(
+       "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{archive_size}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+       slice.len()
+      );
+      let _ = s.write_all(header.as_bytes());
+      let _ = s.write_all(slice);
+      let _ = s.flush();
+     }
+    } else {
+     std::thread::sleep(Duration::from_millis(5));
+    }
+   }
+  });
+
+  let proxy_client = reqwest::blocking::Client::builder()
+   .proxy(reqwest::Proxy::all(format!("http://{dead_proxy_addr}")).unwrap())
+   .connect_timeout(Duration::from_secs(2))
+   .timeout(Duration::from_secs(2))
+   .build()
+   .unwrap();
+  let direct_client = reqwest::blocking::Client::builder()
+   .no_proxy()
+   .connect_timeout(Duration::from_secs(2))
+   .timeout(Duration::from_secs(5))
+   .build()
+   .unwrap();
+
+  let dir = std::env::temp_dir().join(format!(
+   "tennoledger-proxy-direct-{}-{}",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap()
+  ));
+  fs::create_dir_all(&dir).unwrap();
+  let gz_path = dir.join("out.gz");
+  let entry = FileEntry {
+   path: "myframe-desktop.exe".into(),
+   sha256: "0".repeat(64),
+   size: payload.len() as u64,
+   compressed_size: payload.len() as u64,
+   offset: prefix_len,
+  };
+
+  let routes = vec![
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Proxy },
+    client: &proxy_client,
+    url: format!("http://{direct_addr}/archive.bin"),
+   },
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Proxy },
+    client: &proxy_client,
+    url: format!("http://{direct_addr}/archive.bin"),
+   },
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    client: &direct_client,
+    url: format!("http://{direct_addr}/archive.bin"),
+   },
+  ];
+
+  let winning = download_entry_parallel_routes_to_file(
+   &routes,
+   &entry,
+   archive_size,
+   1024,
+   &gz_path,
+   0,
+   payload.len() as u64,
+   &|_, _| {},
+  )
+  .unwrap();
+
+  stop.store(true, Ordering::Relaxed);
+  server_thread.join().unwrap();
+
+  assert_eq!(
+   winning,
+   UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct }
+  );
+  assert_eq!(fs::read(&gz_path).unwrap(), payload);
+  assert_eq!(direct_hits.load(Ordering::Relaxed), 8);
+  let _ = fs::remove_dir_all(&dir);
+ }
+
+ #[test]
+ fn parallel_chunk_download_reports_all_attempted_routes_when_all_fail() {
+  use std::{io::Write as _, net::TcpListener};
+  let spawn_status = |code: u16| {
+   let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+   let addr = listener.local_addr().unwrap();
+   listener.set_nonblocking(true).unwrap();
+   let stop = Arc::new(AtomicBool::new(false));
+   let stop_ref = Arc::clone(&stop);
+   let handle = std::thread::spawn(move || {
+    while !stop_ref.load(Ordering::Relaxed) {
+     if let Ok((mut s, _)) = listener.accept() {
+      let _ = s.set_nonblocking(false);
+      let mut buf = [0u8; 512];
+      let _ = s.read(&mut buf);
+      let _ = write!(
+       s,
+       "HTTP/1.1 {code} Err\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      );
+     } else {
+      std::thread::sleep(Duration::from_millis(5));
+     }
+    }
+   });
+   (addr, stop, handle)
+  };
+
+  let (a1, s1, h1) = spawn_status(503);
+  let (a2, s2, h2) = spawn_status(502);
+  let (a3, s3, h3) = spawn_status(500);
+
+  let client = reqwest::blocking::Client::builder()
+   .no_proxy()
+   .timeout(Duration::from_secs(2))
+   .build()
+   .unwrap();
+  let dir = std::env::temp_dir().join(format!(
+   "tennoledger-all-fail-{}-{}",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap()
+  ));
+  fs::create_dir_all(&dir).unwrap();
+  let gz_path = dir.join("out.gz");
+  let entry = FileEntry {
+   path: "myframe-desktop.exe".into(),
+   sha256: "0".repeat(64),
+   size: 16,
+   compressed_size: 16,
+   offset: 0,
+  };
+  let routes = vec![
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Proxy },
+    client: &client,
+    url: format!("http://{a1}/archive.bin?secret=topsecret"),
+   },
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Proxy },
+    client: &client,
+    url: format!("http://{a2}/archive.bin"),
+   },
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    client: &client,
+    url: format!("http://{a3}/archive.bin"),
+   },
+  ];
+
+  let err = download_entry_parallel_routes_to_file(
+   &routes,
+   &entry,
+   16,
+   16,
+   &gz_path,
+   0,
+   16,
+   &|_, _| {},
+  )
+  .unwrap_err();
+
+  s1.store(true, Ordering::Relaxed);
+  s2.store(true, Ordering::Relaxed);
+  s3.store(true, Ordering::Relaxed);
+  h1.join().unwrap();
+  h2.join().unwrap();
+  h3.join().unwrap();
+  let _ = fs::remove_dir_all(&dir);
+
+  assert!(!err.contains("topsecret"));
+  let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+  let attempts = parsed["attempts"].as_array().unwrap();
+  assert_eq!(attempts.len(), 3, "{err}");
+  assert!(attempts.iter().any(|a| a["mirror"] == "github" && a["transport"] == "proxy" && a["status"] == 503));
+  assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "proxy" && a["status"] == 502));
+  assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "direct" && a["status"] == 500));
  }
 }

@@ -53,3 +53,86 @@ test('actual applicationUpdate keeps null fallback but blocks every error and sa
  }
  const ctx:any={Error,invokeMock:async()=>null,checkMock:async()=>{throw Error(malicious);}};vm.createContext(ctx);vm.runInContext(result.outputFiles[0].text,ctx);await assert.rejects(ctx.AppUpdate.checkApplicationUpdate(),e=>!String(e).includes('secret'));
 });
+test('mirror probe summary displays optional direct/proxy transport badge in both zh and en',()=>{
+ const directProbe:diagnostics.MirrorProbe={id:'gitlab',reachable:true,latencyMs:4450,status:200,errorKind:null,releaseUrl:diagnostics.gitlabUpdateUrl,transport:'direct'};
+ const proxyFailProbe:diagnostics.MirrorProbe={id:'github',reachable:false,latencyMs:5004,status:null,errorKind:'tls',releaseUrl:diagnostics.manualUpdateUrl,transport:'proxy'};
+ assert.equal(diagnostics.mirrorProbeSummary(directProbe,false),'可用 · 直连 (4450 ms)');
+ assert.equal(diagnostics.mirrorProbeSummary(directProbe,true),'Reachable · Direct (4450 ms)');
+ assert.equal(diagnostics.mirrorProbeSummary(proxyFailProbe,false),'TLS 失败 · 代理 (5004 ms)');
+ assert.equal(diagnostics.mirrorProbeSummary(proxyFailProbe,true),'TLS error · Proxy (5004 ms)');
+});
+test('route attempt diagnostics stay strictly allowlisted, capped at 8, and summarized bilingually',()=>{
+ const validDiag=JSON.stringify({
+  type:'update-diagnostic',
+  schema:1,
+  stage:'archive',
+  kind:'tls',
+  elapsedMs:5004,
+  status:null,
+  causes:['tls'],
+  mirror:'gitlab',
+  transport:'direct',
+  attempts:[
+   {mirror:'github',transport:'proxy',kind:'tls',elapsedMs:5004,status:null},
+   {mirror:'gitlab',transport:'proxy',kind:'http',elapsedMs:320,status:503},
+   {mirror:'gitlab',transport:'direct',kind:'timeout',elapsedMs:8001,status:null},
+  ],
+ });
+ const zhSummary=diagnostics.updateErrorSummary(validDiag,false);
+ assert.ok(zhSummary.includes('GitHub/代理 TLS'),zhSummary);
+ assert.ok(zhSummary.includes('GitLab/代理 HTTP 503'),zhSummary);
+ assert.ok(zhSummary.includes('GitLab/直连 超时'),zhSummary);
+ const enSummary=diagnostics.updateErrorSummary(validDiag,true);
+ assert.ok(enSummary.includes('GitHub/Proxy TLS'),enSummary);
+ assert.ok(enSummary.includes('GitLab/Direct Timeout'),enSummary);
+
+ const forged=JSON.stringify({
+  type:'update-diagnostic',
+  schema:1,
+  stage:'archive',
+  kind:'tls',
+  elapsedMs:100,
+  status:null,
+  causes:['tls'],
+  mirror:malicious,
+  transport:malicious,
+  attempts:[
+   {mirror:malicious,transport:'proxy',kind:'tls',elapsedMs:10,status:null,url:malicious},
+   ...Array.from({length:12},(_,i)=>({mirror:i%2===0?'github':'gitlab',transport:i%2===0?'proxy':'direct',kind:malicious,elapsedMs:i,status:999,extra:malicious})),
+  ],
+ });
+ const safe=diagnostics.safeUpdateError(forged);
+ for(const secret of ['proxyuser','proxypass','evil.invalid','token=','Authorization','private']){
+  assert.ok(!safe.includes(secret),safe);
+ }
+ const parsed=JSON.parse(safe);
+ assert.equal(parsed.mirror,undefined);
+ assert.equal(parsed.transport,undefined);
+ assert.ok(Array.isArray(parsed.attempts));
+ assert.equal(parsed.attempts.length,7);
+ assert.equal(parsed.attempts[0].kind,'unknown');
+ assert.equal(parsed.attempts[0].status,null);
+});
+test('startup update failure heading distinguishes download/archive, install, rollback, and check errors',()=>{
+ const archiveErr=diagnostic('tls','archive');
+ const downloadErr=diagnostic('timeout','download');
+ const installErr=diagnostic('unknown','install');
+ const prepareErr=diagnostic('unknown','prepare');
+ const manifestErr=diagnostic('timeout','manifest');
+ const rollbackErr=JSON.stringify({type:'update-diagnostic',schema:1,stage:'install',kind:'rollback',elapsedMs:null,status:null,causes:[]});
+
+ assert.equal(diagnostics.startupUpdateFailureHeading(archiveErr,false),'更新下载失败');
+ assert.equal(diagnostics.startupUpdateFailureHeading(archiveErr,true),'Update download failed');
+ assert.equal(diagnostics.startupUpdateFailureHeading(downloadErr,false),'更新下载失败');
+ assert.equal(diagnostics.startupUpdateFailureHeading(downloadErr,true),'Update download failed');
+ assert.equal(diagnostics.startupUpdateFailureHeading(installErr,false),'更新安装失败');
+ assert.equal(diagnostics.startupUpdateFailureHeading(installErr,true),'Update install failed');
+ assert.equal(diagnostics.startupUpdateFailureHeading(prepareErr,false),'更新安装失败');
+ assert.equal(diagnostics.startupUpdateFailureHeading(manifestErr,false),'暂时无法检查更新');
+ assert.equal(diagnostics.startupUpdateFailureHeading(manifestErr,true),'Could not check for updates');
+ assert.equal(diagnostics.startupUpdateFailureHeading(rollbackErr,false),'上次更新已回滚');
+ assert.equal(diagnostics.startupUpdateFailureHeading(rollbackErr,true),'Previous update rolled back');
+
+ const startupSource=readFileSync(new URL('../src/StartupUpdate.tsx',import.meta.url),'utf8');
+ assert.ok(startupSource.includes('startupUpdateFailureHeading('));
+});

@@ -1,5 +1,5 @@
 import UpdateFailureNotice from './UpdateFailureNotice';
-import {isUpdateRollbackError,safeUpdateError} from './updateDiagnostics';
+import {isUpdateRollbackError,safeUpdateError,startupUpdateFailureHeading} from './updateDiagnostics';
 import {reportClientFault} from './clientDiagnostics';
 import {useTranslation} from 'react-i18next';
 import {useEffect,useState,type ReactNode} from 'react';
@@ -33,8 +33,9 @@ export default function StartupUpdate({children}:{children:ReactNode}){
  if(auxiliary||!native||skip||state.phase==='ready'||state.phase==='checking')return children;
  if(state.phase==='error'){
   const rolledBack=isUpdateRollbackError(state.error);
+  const heading=startupUpdateFailureHeading(state.error,en);
   const acknowledgeRollback=()=>{readyAcknowledged=true;report({phase:'ready'});setSkip(true);};
-  return <>{children}<aside className="startupUpdateNotice" role="status"><div><strong>{rolledBack?L('上次更新已回滚','Previous update rolled back'):L('暂时无法检查更新','Could not check for updates')}</strong><p>{rolledBack?L('已恢复到旧版本，可以继续使用。','Restored to the previous version. You can continue using this version.'):L('可以继续使用当前版本。','You can continue using this version.')}</p><UpdateFailureNotice error={state.error} en={en}/></div>{rolledBack?<button onClick={acknowledgeRollback}>{L('继续使用','Continue')}</button>:<button onClick={()=>{report({phase:'checking'});startup=undefined;void start();}}>{L('重试','Retry')}</button>}<button aria-label={L('关闭更新提示','Dismiss update notice')} onClick={rolledBack?acknowledgeRollback:()=>setSkip(true)}>×</button></aside></>;
+  return <>{children}<aside className="startupUpdateNotice" role="status"><div><strong>{heading}</strong><p>{rolledBack?L('已恢复到旧版本，可以继续使用。','Restored to the previous version. You can continue using this version.'):L('可以继续使用当前版本。','You can continue using this version.')}</p><UpdateFailureNotice error={state.error} en={en}/></div>{rolledBack?<button onClick={acknowledgeRollback}>{L('继续使用','Continue')}</button>:<button onClick={()=>{report({phase:'checking'});startup=undefined;void start();}}>{L('重试','Retry')}</button>}<button aria-label={L('关闭更新提示','Dismiss update notice')} onClick={rolledBack?acknowledgeRollback:()=>setSkip(true)}>×</button></aside></>;
  }
  const progress=state.total?Math.min(100,Math.round((state.downloaded??0)/state.total*100)):undefined;
  return <section className="startupUpdate" aria-live="polite"><img src="/tenno-ledger.svg" alt=""/><h1>{L('天诺手账','TennoLedger')}</h1>

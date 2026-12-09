@@ -1469,15 +1469,48 @@ pub(crate) fn apply_system_auto_proxy_to_blocking_builder(
     Ok(builder)
 }
 
-pub(crate) fn build_system_blocking_client<F>(configure: F) -> Result<reqwest::blocking::Client, String>
+pub(crate) fn resolved_proxy_plan_is_active(plan: &ResolvedProxyPlan) -> bool {
+    plan.http.is_some() || plan.https.is_some() || plan.all.is_some()
+}
+
+pub(crate) fn system_proxy_plan_is_active() -> bool {
+    let (_, plan) = resolve_system_auto_proxy_plan();
+    resolved_proxy_plan_is_active(&plan)
+}
+
+pub(crate) fn build_system_blocking_client_with_proxy_flag<F>(
+    configure: F,
+) -> Result<(reqwest::blocking::Client, bool), String>
 where
     F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
 {
     let (_, plan) = resolve_system_auto_proxy_plan();
+    let has_proxy = resolved_proxy_plan_is_active(&plan);
     let builder = configure(reqwest::blocking::Client::builder());
-    apply_system_auto_proxy_to_blocking_builder(builder, &plan)?
+    let client = apply_system_auto_proxy_to_blocking_builder(builder, &plan)?
+        .build()
+        .map_err(|e| format_error_chain(&e))?;
+    Ok((client, has_proxy))
+}
+
+pub(crate) fn build_direct_blocking_client<F>(
+    configure: F,
+) -> Result<reqwest::blocking::Client, String>
+where
+    F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+{
+    let builder = configure(reqwest::blocking::Client::builder());
+    apply_system_auto_proxy_to_blocking_builder(builder, &ResolvedProxyPlan::default())?
         .build()
         .map_err(|e| format_error_chain(&e))
+}
+
+#[allow(dead_code)]
+pub(crate) fn build_system_blocking_client<F>(configure: F) -> Result<reqwest::blocking::Client, String>
+where
+    F: FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+{
+    build_system_blocking_client_with_proxy_flag(configure).map(|(client, _)| client)
 }
 
 pub(crate) fn cached_system_blocking_client<F>(

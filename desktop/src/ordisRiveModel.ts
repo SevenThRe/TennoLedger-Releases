@@ -714,3 +714,45 @@ export function resolveOrdisPhysiology(
     wingPulseBoost,
   };
 }
+
+export type RiveCanvasFrameStatus = 'blank' | 'splash' | 'ready';
+
+/** Classifies a rendered Rive 2D canvas frame so bootup splash frames stay hidden. */
+export function inspectRiveCanvasFrameReady(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): RiveCanvasFrameStatus {
+  if (width < 8 || height < 8 || rgba.length < width * height * 4) {
+    return 'blank';
+  }
+  const inset = Math.max(1, Math.min(4, Math.floor(Math.min(width, height) * 0.04)));
+  const alphaAt = (x: number, y: number): number => rgba[(y * width + x) * 4 + 3] ?? 0;
+
+  const corners: ReadonlyArray<readonly [number, number]> = [
+    [inset, inset],
+    [width - 1 - inset, inset],
+    [inset, height - 1 - inset],
+    [width - 1 - inset, height - 1 - inset],
+  ];
+  for (const [cx, cy] of corners) {
+    if (alphaAt(cx, cy) > 8) {
+      return 'splash';
+    }
+  }
+
+  let visibleInterior = 0;
+  for (let gy = 0; gy < 5; gy += 1) {
+    const py = Math.floor((0.22 + gy * 0.14) * height);
+    for (let gx = 0; gx < 5; gx += 1) {
+      const px = Math.floor((0.22 + gx * 0.14) * width);
+      if (alphaAt(px, py) >= 24) {
+        visibleInterior += 1;
+        if (visibleInterior >= 2) {
+          return 'ready';
+        }
+      }
+    }
+  }
+  return 'blank';
+}

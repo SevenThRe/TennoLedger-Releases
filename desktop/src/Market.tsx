@@ -35,6 +35,7 @@ import {
  type ProjectedOrder,
 } from './marketOrderQueueModel';
 import {marketRelicOwned} from './relicAliases';
+import {localizeRelicBase} from './dropLocation';
 import type {Relic} from './relicModel';
 import {marketTradeDefaults,marketExtras,specialNumbers,marketSubtypeLabel,type MarketExtras} from './marketSpecial';
 import {useTranslation} from 'react-i18next';
@@ -252,7 +253,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const marketById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
  const marketName=(i?:Row)=>i?.i18n?.en?.name??i?.name??i?.slug??L('未知物品','Unknown item');
 
- const displayName=useCallback((m:Row)=>marketDisplayName(m,localItem(m),i18n.language),[localItem,i18n.language]);
+ const displayName=useCallback((m:Row)=>localizeRelicBase(marketDisplayName(m,localItem(m),i18n.language),en),[localItem,i18n.language,en]);
  const info=useCallback((order:Row):{market:Row;local?:Row;name:string;category:string}=>{const m=marketById.get(order.itemId)??order.item??{id:order.itemId,name:order.itemId};const local=localItem(m);return {market:m,local:local?{...local,...(artwork[local.id]??artwork[m.slug])}:artwork[m.slug]?{image:artwork[m.slug].image}:m.slug?.includes('riven')?{image:icon('mod_riven')}:undefined,name:displayName(m),category:marketOrderCategory(m,local)};},[marketById,localItem,artwork,displayName]);
  useEffect(()=>{
   if(!native||!session.connected||!items.length||!rows.length||queueState.active||bulkRunning)return;
@@ -340,7 +341,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
   setSelectedIds(new Set());setLastSelectedId(null);setBatchDeleteConfirm(false);
  }
 
- const searchIndex=useMemo(()=>items.map(item=>{const local=localItem(item);return {item,text:`${marketDisplayName(item,local,i18n.language)} ${marketName(item)} ${local?.zh??''} ${local?.name??''}`};}),[items,localItem,i18n.language]);
+ const searchIndex=useMemo(()=>items.map(item=>{const local=localItem(item);return {item,text:`${localizeRelicBase(marketDisplayName(item,local,i18n.language),en)} ${marketName(item)} ${local?.zh??''} ${local?.name??''}`};}),[items,localItem,i18n.language,en]);
  const matches=useMemo(()=>{const term=query.trim().toLowerCase();return searchIndex.filter(entry=>searchText(term,entry.text)).map(entry=>entry.item);},[searchIndex,query]);
  useEffect(()=>{setSearchLimit(30);if(searchRoot.current)searchRoot.current.scrollTop=0;},[query,items,i18n.language]);
  useEffect(()=>{const root=searchRoot.current,target=searchEnd.current;if(!root||!target||!query.trim()||searchLimit>=matches.length)return;const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){observer.disconnect();setSearchLimit(n=>Math.min(n+30,matches.length));}},{root,rootMargin:'0px 0px 100px 0px'});observer.observe(target);return()=>observer.disconnect();},[query,searchLimit,matches.length]);

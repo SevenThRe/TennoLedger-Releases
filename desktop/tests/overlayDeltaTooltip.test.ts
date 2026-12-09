@@ -149,6 +149,7 @@ test('RelicRecommendationsOverlay, InventoryListing, and InventorySets have zero
   './useRelicFavorites':{useRelicFavorites:()=>({favorites:[],toggleFavorite:()=>{},favoriteError:''})},
   './relicAliases':{mergeRelicAliases:(x:unknown[])=>x,relicOwned:()=>0},
   './relicLabels':{refinementLabel,relicEraLabel},
+  './dropLocation':{localizeRelicBase:(s:string)=>s},
   './relicImage':{relicImage:()=>'/relic.png'},
   './relicRecommendationsModel':{recommendationRows:()=>[],mergeRecommendationQuotes:(a:unknown)=>a,voidTraceId:'/trace'},
   './ThemeSelect':{default:themeSelectStub,__esModule:true},

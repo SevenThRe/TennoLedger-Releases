@@ -1,6 +1,6 @@
-import {durationLabel,runStatus,type ArbitrationRun} from './arbitrationRunModel';
-import {captureSeconds,reportIntervals,observationSeries,type ObservationMetric} from './arbitrationRunView';
-import {localizeBackendErrorIfStructured} from './backendErrorModel';
+import {durationLabel,localizeArbitrationQualityNote,runStatus,type ArbitrationRun} from './arbitrationRunModel.ts';
+import {captureSeconds,reportIntervals,observationSeries,type ObservationMetric} from './arbitrationRunView.ts';
+import {localizeBackendErrorIfStructured} from './backendErrorModel.ts';
 export type ImageMetric='intervals'|ObservationMetric;
 export function reportImage(run:ArbitrationRun,metric:ImageMetric,en:boolean){
  const L=(zh:string,english:string)=>en?english:zh,canvas=document.createElement('canvas');canvas.width=1400;canvas.height=850;
@@ -22,7 +22,7 @@ export function reportImage(run:ArbitrationRun,metric:ImageMetric,en:boolean){
  if(isolated.length){c.fillStyle='#dfbc82';for(const dot of isolated){c.beginPath();c.arc(dot.x,dot.y,4,0,Math.PI*2);c.fill();}}
  if(!hasData)text(L('此记录没有完整观测数据','No complete observations in this capture'),480,490,18);
  text([runStatus(run.status,en),run.hasGap?L('部分采集','Partial capture'):L('完整采集','Complete capture'),run.source].join(', '),60,660,20,'#f0f4fa');
- const firstQualityNote=run.qualityNotes[0]?(localizeBackendErrorIfStructured(run.qualityNotes[0],en?'en':'zh')??run.qualityNotes[0]):'';
+ const firstQualityNote=run.qualityNotes[0]?localizeArbitrationQualityNote(localizeBackendErrorIfStructured(run.qualityNotes[0],en?'en':'zh')??run.qualityNotes[0],en):'';
  text(L('生成事件不等于击杀或掉落。','Observed spawn events, not kills or drops. ')+firstQualityNote.slice(0,100),60,708,17);
  text(L('不含玩家名称 · TennoLedger','Player names hidden · TennoLedger'),60,753,17);
  return canvas.toDataURL('image/png');

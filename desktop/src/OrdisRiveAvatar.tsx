@@ -42,6 +42,7 @@ import type { OrdisReactionKind } from './ordisReactionModel';
 import {
   classifyOrdisBodyZone,
   detectHeadPatStroke,
+  inspectRiveCanvasFrameReady,
   resolveOrdisPhysiology,
   resolveOrdisRiveTargets,
   type OrdisBodyZone,
@@ -258,36 +259,84 @@ function OrdisRiveAvatarInner({
     if (!loaded || firstFrameDrawn) return;
     let cancelled = false;
     let rafId = 0;
-    let fallbackTimer = 0;
-    const markDrawn = () => {
-      if (cancelled || !mountedRef.current) return;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0;
-        if (!cancelled && mountedRef.current) {
-          setFirstFrameDrawn(true);
-        }
-      });
-    };
-    const onAdvance = () => {
-      rive?.off(EventType.Advance, onAdvance);
-      markDrawn();
-    };
-    if (rive) {
-      rive.on(EventType.Advance, onAdvance);
-    }
-    fallbackTimer = window.setTimeout(markDrawn, 120);
-    return () => {
-      cancelled = true;
+    let pollTimer = 0;
+    let unreadableFallbackTimer = 0;
+    let readyStreak = 0;
+
+    const cleanupProbe = () => {
       if (rive) {
-        rive.off(EventType.Advance, onAdvance);
+        rive.off(EventType.Advance, scheduleProbe);
       }
       if (rafId) {
         window.cancelAnimationFrame(rafId);
+        rafId = 0;
       }
-      if (fallbackTimer) {
-        window.clearTimeout(fallbackTimer);
+      if (pollTimer) {
+        window.clearInterval(pollTimer);
+        pollTimer = 0;
       }
+      if (unreadableFallbackTimer) {
+        window.clearTimeout(unreadableFallbackTimer);
+        unreadableFallbackTimer = 0;
+      }
+    };
+
+    const scheduleUnreadableFallback = () => {
+      if (unreadableFallbackTimer || cancelled) return;
+      unreadableFallbackTimer = window.setTimeout(() => {
+        unreadableFallbackTimer = 0;
+        if (!cancelled && mountedRef.current) {
+          cleanupProbe();
+          setFirstFrameDrawn(true);
+        }
+      }, 1800);
+    };
+
+    const probeCanvas = () => {
+      if (cancelled || !mountedRef.current) return;
+      const canvas = canvasWrapRef.current?.querySelector('canvas');
+      if (!canvas || canvas.width < 8 || canvas.height < 8) {
+        readyStreak = 0;
+        return;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        scheduleUnreadableFallback();
+        return;
+      }
+      try {
+        const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const status = inspectRiveCanvasFrameReady(frame.data, canvas.width, canvas.height);
+        if (status === 'ready') {
+          readyStreak += 1;
+          if (readyStreak >= 2) {
+            cleanupProbe();
+            setFirstFrameDrawn(true);
+          }
+        } else {
+          readyStreak = 0;
+        }
+      } catch {
+        scheduleUnreadableFallback();
+      }
+    };
+
+    const scheduleProbe = () => {
+      if (cancelled || !mountedRef.current || rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        probeCanvas();
+      });
+    };
+
+    if (rive) {
+      rive.on(EventType.Advance, scheduleProbe);
+    }
+    pollTimer = window.setInterval(scheduleProbe, 60);
+    scheduleProbe();
+    return () => {
+      cancelled = true;
+      cleanupProbe();
     };
   }, [loaded, firstFrameDrawn, rive]);
 

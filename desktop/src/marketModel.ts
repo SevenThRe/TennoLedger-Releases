@@ -1,5 +1,6 @@
 import {officialItemName} from './officialItemNames.ts';
 import {isLegacyOrFlawedMod} from './modVariantModel.ts';
+import {localizeRelicBase} from './dropLocation.ts';
 type Row=Record<string,any>;
 export function marketDisplayName(item:Row,local:Row|undefined,language='zh-CN'):string{
  const english=item.i18n?.en?.name||item.name||item.slug||'未知物品';
@@ -12,7 +13,7 @@ export function marketDisplayName(item:Row,local:Row|undefined,language='zh-CN')
  if(valid(local?.zh))return local!.zh+(String(item.slug??'').endsWith('_set')?' 套装':'');
  const veiled:Record<string,string>={rifle:'步枪',shotgun:'霰弹枪',pistol:'手枪',melee:'近战',kitgun:'组合枪',zaw:'组合近战',archgun:'Archwing 枪械',companion_weapon:'同伴武器'};
  const category=String(item.slug??'').replace(/_riven_mod_veiled$/,'');
- return category!==item.slug&&veiled[category]?veiled[category]+'紫卡（未揭示）':english;
+ return category!==item.slug&&veiled[category]?veiled[category]+'紫卡（未揭示）':localizeRelicBase(english,false);
 }
 export const marketSlug=(s:string)=>s.replace(/&/g,' and ').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
 export function marketCatalogResolver(catalog:Row[],marketSlugs:Record<string,string>={}){

@@ -97,8 +97,9 @@
 .windowContent .tradingPage .railVendors .baroTrigger{min-height:56px;padding:8px;gap:7px}
 .windowContent .tradingPage .railVendors .baroTrigger>img{width:20px;height:28px}
 .windowContent .tradingPage .railVendors .baroTrigger strong,.windowContent .tradingPage .railVendors .baroTrigger time{white-space:normal;overflow:visible;text-overflow:clip}
-.windowContent .tradingPage .collectionTradeTabs{height:38px;min-height:38px;display:grid;grid-template-columns:minmax(0,1.5fr) repeat(2,minmax(0,1fr));gap:4px;padding:4px 8px;background:var(--color-bg-1)}
-.windowContent .tradingPage .collectionTradeTabs button{min-height:30px;height:30px;font-size:12px;padding:0 10px;gap:7px;white-space:nowrap}
+.windowContent .tradingPage .collectionTradeTabs{height:38px;min-height:38px;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr) minmax(0,1.15fr);gap:3px;padding:4px 6px;background:var(--color-bg-1)}
+.windowContent .tradingPage .unifiedWorldRail:not(.is-collapsed) .collectionTradeTabs{padding-right:38px}
+.windowContent .tradingPage .collectionTradeTabs button{min-height:30px;height:30px;font-size:11.5px;padding:0 6px;gap:5px;white-space:nowrap}
 .windowContent .tradingPage .collectionTradeSidebar{display:flex;flex-direction:column;min-height:0}
 .windowContent .tradingPage .collectionTradeSidebar>.tradeQuotePanel{flex:1;min-height:0;border:0;border-radius:0;background:var(--color-bg-2)}
 .windowContent .tradingPage .quoteListings{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}

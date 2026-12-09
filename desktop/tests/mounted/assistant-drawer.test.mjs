@@ -280,7 +280,7 @@ createRoot(document.getElementById('root')).render(<Harness />);`,
           if (a.path.includes('api/event')) {
             return {
               loader: 'js',
-              contents: `export const listen = async (ev, cb) => { window.eventListeners[ev] = cb; return () => { delete window.eventListeners[ev]; }; };`,
+              contents: `export const listen = async (ev, cb) => { window.eventListeners[ev] = cb; return () => { delete window.eventListeners[ev]; }; }; export const emit = async () => {}; export const emitTo = async () => {};`,
             };
           }
           if (a.path.endsWith('/api') || a.path.endsWith('/api.ts')) {

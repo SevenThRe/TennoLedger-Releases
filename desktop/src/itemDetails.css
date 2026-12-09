@@ -64,7 +64,7 @@
 .foundrySelectedComponentHeader>div{min-width:0}
 .foundrySelectedComponentHeader h3{margin:0 0 3px;font-size:17px;line-height:23px;font-weight:500;overflow-wrap:anywhere}
 .foundrySelectedComponentHeader .itemDetailsDescription{font-size:var(--ui-font-small,13px);line-height:18px}
-.detailTradeButton{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:34px;padding:0 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-sell);color:var(--color-text);font:inherit;font-size:13px;cursor:pointer}
+.detailTradeButton{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:34px;padding:0 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-sell);color:var(--color-text-bg,#fff);font:inherit;font-size:13px;cursor:pointer}
 .detailTradeButton strong{display:flex;align-items:center;gap:4px;font-weight:500}.detailTradeButton img{width:16px;height:16px;object-fit:contain}.detailTradeButton:hover{background:var(--color-sell-hover)}
 .foundrySingleOwnership{min-height:20px;padding-left:54px;margin-top:4px;font-size:var(--ui-font-caption,12px);color:var(--color-navigation-hover)}
 .foundryLocationsHeading{margin-top:14px;padding-top:10px;border-top:1px solid var(--ui-line)}

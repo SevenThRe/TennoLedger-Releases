@@ -301,7 +301,7 @@ export function updateGameplaySessionTracker(
     const segmentMs = Math.max(0, refLast - tracker.activeSinceMs);
     return {
       activeSinceMs: null,
-      lastActiveMs: Math.max(refLast, nowMs),
+      lastActiveMs: refLast,
       accumulatedMs: tracker.accumulatedMs + segmentMs,
       lastPhase: signal.missionPhase,
     };

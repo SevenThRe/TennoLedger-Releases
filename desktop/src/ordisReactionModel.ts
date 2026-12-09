@@ -142,6 +142,7 @@ export type EconomySnapshotBaseline = {
 export type PendingTradeDedupeWindow = {
   deltaPlatinum: number;
   expiresAtMs: number;
+  entries?: number[];
 };
 
 export type ComboTracker = {
@@ -2786,6 +2787,13 @@ export function evaluateTradeFinishedReaction({
     return { reaction: null, pendingDedupe: activePendingDedupe };
   }
 
+  const priorEntries = activePendingDedupe
+    ? (activePendingDedupe.entries && activePendingDedupe.entries.length > 0
+        ? activePendingDedupe.entries
+        : [activePendingDedupe.deltaPlatinum])
+    : [];
+  const nextEntries = [...priorEntries, signedDelta];
+
   const kind: OrdisReactionKind = signedDelta > 0 ? 'plat_gain' : 'plat_spend';
   const threshold = kind === 'plat_gain' ? prefs.platGainMin : prefs.platSpendMin;
   if (Math.abs(signedDelta) < threshold) {
@@ -2794,6 +2802,7 @@ export function evaluateTradeFinishedReaction({
       pendingDedupe: {
         deltaPlatinum: (activePendingDedupe ? activePendingDedupe.deltaPlatinum : 0) + signedDelta,
         expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
+        ...(nextEntries.length > 1 ? { entries: nextEntries } : {}),
       },
     };
   }
@@ -2840,6 +2849,7 @@ export function evaluateTradeFinishedReaction({
   const pendingDedupe: PendingTradeDedupeWindow = {
     deltaPlatinum: priorDelta + signedDelta,
     expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
+    ...(nextEntries.length > 1 ? { entries: nextEntries } : {}),
   };
 
   return { reaction, pendingDedupe };
@@ -2892,16 +2902,56 @@ export function reconcileEconomySnapshot({
   const deltaDucats = diffBalance(prevBaseline.ducats, nextBaseline.ducats);
   const deltaAya = diffBalance(prevBaseline.aya, nextBaseline.aya);
 
-  // Anti-double-fire: suppress snapshot platinum reaction when matching a recent trade event.
+  // Anti-double-fire: suppress snapshot platinum reaction when matching recent trade event(s).
   let platSuppressed = false;
-  if (
-    nextDedupe &&
-    deltaPlat !== null &&
-    deltaPlat !== 0 &&
-    Math.abs(deltaPlat - nextDedupe.deltaPlatinum) <= TRADE_DEDUPE_TOLERANCE_PLAT
-  ) {
-    platSuppressed = true;
-    nextDedupe = null;
+  if (nextDedupe && deltaPlat !== null && deltaPlat !== 0) {
+    if (Math.abs(deltaPlat - nextDedupe.deltaPlatinum) <= TRADE_DEDUPE_TOLERANCE_PLAT) {
+      platSuppressed = true;
+      nextDedupe = null;
+    } else if (nextDedupe.entries && nextDedupe.entries.length > 0) {
+      let matchedRemaining: number[] | null = null;
+      let prefixSum = 0;
+      for (let i = 0; i < nextDedupe.entries.length; i += 1) {
+        prefixSum += nextDedupe.entries[i];
+        if (Math.abs(deltaPlat - prefixSum) <= TRADE_DEDUPE_TOLERANCE_PLAT) {
+          matchedRemaining = nextDedupe.entries.slice(i + 1);
+          break;
+        }
+      }
+      if (!matchedRemaining) {
+        const idx = nextDedupe.entries.findIndex(
+          entry => Math.abs(deltaPlat - entry) <= TRADE_DEDUPE_TOLERANCE_PLAT,
+        );
+        if (idx >= 0) {
+          matchedRemaining = [
+            ...nextDedupe.entries.slice(0, idx),
+            ...nextDedupe.entries.slice(idx + 1),
+          ];
+        }
+      }
+      if (matchedRemaining) {
+        platSuppressed = true;
+        const remainingSum = matchedRemaining.reduce((acc, v) => acc + v, 0);
+        nextDedupe =
+          matchedRemaining.length > 0 && remainingSum !== 0
+            ? {
+                deltaPlatinum: remainingSum,
+                expiresAtMs: nextDedupe.expiresAtMs,
+                ...(matchedRemaining.length > 1 ? { entries: matchedRemaining } : {}),
+              }
+            : null;
+      }
+    } else if (
+      Math.sign(deltaPlat) === Math.sign(nextDedupe.deltaPlatinum) &&
+      Math.abs(deltaPlat) <= Math.abs(nextDedupe.deltaPlatinum) + TRADE_DEDUPE_TOLERANCE_PLAT
+    ) {
+      platSuppressed = true;
+      const remaining = nextDedupe.deltaPlatinum - deltaPlat;
+      nextDedupe =
+        Math.abs(remaining) > TRADE_DEDUPE_TOLERANCE_PLAT
+          ? { deltaPlatinum: remaining, expiresAtMs: nextDedupe.expiresAtMs }
+          : null;
+    }
   }
 
   if (!prefs.enabled) {

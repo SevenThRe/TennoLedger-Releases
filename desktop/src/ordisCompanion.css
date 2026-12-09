@@ -64,7 +64,7 @@ html[data-custom-theme='true'][data-ordis-float='true'] #root {
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 590;
+  z-index: 440;
   width: var(--ordis-pet-size, 104px);
   height: var(--ordis-pet-size, 104px);
   pointer-events: none;
@@ -78,7 +78,7 @@ html[data-custom-theme='true'][data-ordis-float='true'] #root {
 }
 
 .ordisPetRoot.is-dragging {
-  z-index: 640;
+  z-index: 460;
 }
 
 .ordisPetRoot.is-drawer-open {
@@ -1164,7 +1164,7 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
   font-size: 12.5px;
   font-weight: 700;
   line-height: 1.35;
-  color: #f8fbff;
+  color: var(--ordis-text, #f8fbff);
   word-break: break-word;
 }
 
@@ -1288,7 +1288,7 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisBubbleClose {
 
 .ordisMenu {
   position: fixed;
-  z-index: 660;
+  z-index: 480;
   min-width: 224px;
   max-height: calc(100vh - 56px);
   overflow-y: auto;
@@ -2565,7 +2565,7 @@ html[data-custom-theme='true'] .settingsPage button.ordisShowcasePill:hover:not(
  * ============================================================================ */
 .ordisQuickAsk {
   position: fixed;
-  z-index: 665;
+  z-index: 485;
   width: 364px;
   padding: 10px 12px 11px;
   border-radius: 14px;

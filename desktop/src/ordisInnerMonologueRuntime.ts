@@ -125,6 +125,10 @@ export async function generateProactiveOrdisLine(params: {
     return { text: fallbackText, quip: fallbackQuip, usedLlm: false };
   }
 
+  if (params.abortSignal?.aborted) {
+    return { text: fallbackText, quip: fallbackQuip, usedLlm: false };
+  }
+
   const timeoutMs = params.timeoutMs ?? PROACTIVE_LLM_TIMEOUT_MS;
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
@@ -156,6 +160,9 @@ export async function generateProactiveOrdisLine(params: {
       params.emotionState,
       params.lang,
     );
+    if (controller.signal.aborted) {
+      return { text: fallbackText, quip: fallbackQuip, usedLlm: false };
+    }
     const runner = params.generateTextImpl ?? aiMod!.generateText;
     const result = await runner({
       model,

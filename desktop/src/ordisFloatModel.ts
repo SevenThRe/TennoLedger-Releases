@@ -145,6 +145,92 @@ export function pickMonitorForPoint(
   return best;
 }
 
+export function pickMonitorForPetRect(
+  petX: number,
+  petY: number,
+  petSizeLogical: number,
+  monitors: readonly ScreenMonitorWorkArea[],
+): ScreenMonitorWorkArea {
+  if (!monitors.length) return FALLBACK_MONITOR;
+  const safeSize = Number.isFinite(petSizeLogical) && petSizeLogical > 0 ? petSizeLogical : 68;
+  let best: ScreenMonitorWorkArea | null = null;
+  let bestRatio = 0;
+  let bestCenterInside = false;
+
+  for (const m of monitors) {
+    const scale = safeScale(m);
+    const petPhys = Math.max(1, Math.round(safeSize * scale));
+    const right = m.x + m.width;
+    const bottom = m.y + m.height;
+    const ox = Math.max(0, Math.min(petX + petPhys, right) - Math.max(petX, m.x));
+    const oy = Math.max(0, Math.min(petY + petPhys, bottom) - Math.max(petY, m.y));
+    const ratio = (ox * oy) / (petPhys * petPhys);
+    const cx = petX + petPhys / 2;
+    const cy = petY + petPhys / 2;
+    const centerInside = cx >= m.x && cx < right && cy >= m.y && cy < bottom;
+
+    if (
+      ratio > bestRatio + 1e-6 ||
+      (ratio > 0 && Math.abs(ratio - bestRatio) <= 1e-6 && centerInside && !bestCenterInside)
+    ) {
+      best = m;
+      bestRatio = ratio;
+      bestCenterInside = centerInside;
+    }
+  }
+
+  if (best && bestRatio > 0) return best;
+  return pickMonitorForPoint(petX, petY, monitors);
+}
+
+export function pickMonitorForWindowRect(
+  win: { x: number; y: number; width: number; height?: number },
+  monitors: readonly ScreenMonitorWorkArea[],
+): ScreenMonitorWorkArea {
+  const cx = win.x + Math.max(0, Number.isFinite(win.width) ? win.width : 0) / 2;
+  const height = typeof win.height === 'number' && Number.isFinite(win.height) ? Math.max(0, win.height) : 80;
+  const cy = win.y + Math.min(height / 2, 40);
+  return pickMonitorForPoint(cx, cy, monitors);
+}
+
+function resolveContiguousMonitorSpan(
+  monitors: readonly ScreenMonitorWorkArea[],
+  baseMonitor: ScreenMonitorWorkArea,
+  axis: 'x' | 'y',
+  crossCoord: number,
+): { start: number; end: number } {
+  const matching = monitors.filter(m =>
+    axis === 'x'
+      ? crossCoord >= m.y && crossCoord < m.y + m.height
+      : crossCoord >= m.x && crossCoord < m.x + m.width,
+  );
+  const pool = matching.length > 0 ? matching : [baseMonitor];
+  const intervals = pool
+    .map(m =>
+      axis === 'x'
+        ? { start: m.x, end: m.x + m.width }
+        : { start: m.y, end: m.y + m.height },
+    )
+    .sort((a, b) => a.start - b.start);
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const iv of intervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.start <= prev.end + 1) {
+      prev.end = Math.max(prev.end, iv.end);
+    } else {
+      merged.push({ start: iv.start, end: iv.end });
+    }
+  }
+
+  const baseAnchor = axis === 'x' ? baseMonitor.x : baseMonitor.y;
+  const hit = merged.find(iv => baseAnchor >= iv.start && baseAnchor < iv.end);
+  if (hit) return hit;
+  return axis === 'x'
+    ? { start: baseMonitor.x, end: baseMonitor.x + baseMonitor.width }
+    : { start: baseMonitor.y, end: baseMonitor.y + baseMonitor.height };
+}
+
 export function defaultDesktopPetPosition(
   monitors: readonly ScreenMonitorWorkArea[],
   petSize = 68,
@@ -164,12 +250,28 @@ export function clampDesktopPetPosition(
   petY: number,
   monitors: readonly ScreenMonitorWorkArea[],
   petSize = 68,
+  options?: { allowMonitorStraddle?: boolean },
 ): { petX: number; petY: number; monitor: ScreenMonitorWorkArea } {
-  const probeScale = monitors.length ? safeScale(monitors[0]) : 1;
-  const approxHalf = Math.round((petSize * probeScale) / 2);
-  const monitor = pickMonitorForPoint(petX + approxHalf, petY + approxHalf, monitors);
+  const monitor = pickMonitorForPetRect(petX, petY, petSize, monitors);
   const scale = safeScale(monitor);
   const petPhys = Math.round(petSize * scale);
+  if (options?.allowMonitorStraddle && monitors.length > 1) {
+    const crossY = clampNum(petY + petPhys / 2, monitor.y, monitor.y + Math.max(0, monitor.height - 1));
+    const spanX = resolveContiguousMonitorSpan(monitors, monitor, 'x', crossY);
+    const clampedX = Math.round(
+      clampNum(petX, spanX.start, spanX.start + Math.max(0, spanX.end - spanX.start - petPhys)),
+    );
+    const crossX = clampNum(
+      clampedX + petPhys / 2,
+      spanX.start,
+      spanX.start + Math.max(0, spanX.end - spanX.start - 1),
+    );
+    const spanY = resolveContiguousMonitorSpan(monitors, monitor, 'y', crossX);
+    const clampedY = Math.round(
+      clampNum(petY, spanY.start, spanY.start + Math.max(0, spanY.end - spanY.start - petPhys)),
+    );
+    return { petX: clampedX, petY: clampedY, monitor };
+  }
   const clampedX = Math.round(clampNum(petX, monitor.x, monitor.x + Math.max(0, monitor.width - petPhys)));
   const clampedY = Math.round(clampNum(petY, monitor.y, monitor.y + Math.max(0, monitor.height - petPhys)));
   return { petX: clampedX, petY: clampedY, monitor };
@@ -238,6 +340,7 @@ export function computeOrdisFloatWindowFrame(
     input.petY,
     input.monitors,
     petSize,
+    { allowMonitorStraddle: input.dragging },
   );
   const scale = safeScale(monitor);
   const petPhys = Math.round(petSize * scale);
@@ -391,12 +494,29 @@ export function computeOrdisFloatWindowFrame(
     windowLogicalH = Math.round(windowPhysH / scale);
     const desiredWinX = Math.round(petX - padLeft * scale);
     const desiredWinY = Math.round(petY - padTop * scale);
-    windowX = Math.round(
-      clampNum(desiredWinX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
-    );
-    windowY = Math.round(
-      clampNum(desiredWinY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
-    );
+    if (input.dragging && input.monitors.length > 1) {
+      const crossY = clampNum(petY + petPhys / 2, monitor.y, monitor.y + Math.max(0, monitor.height - 1));
+      const spanX = resolveContiguousMonitorSpan(input.monitors, monitor, 'x', crossY);
+      const crossX = clampNum(
+        petX + petPhys / 2,
+        spanX.start,
+        spanX.start + Math.max(0, spanX.end - spanX.start - 1),
+      );
+      const spanY = resolveContiguousMonitorSpan(input.monitors, monitor, 'y', crossX);
+      windowX = Math.round(
+        clampNum(desiredWinX, spanX.start, spanX.start + Math.max(0, spanX.end - spanX.start - windowPhysW)),
+      );
+      windowY = Math.round(
+        clampNum(desiredWinY, spanY.start, spanY.start + Math.max(0, spanY.end - spanY.start - windowPhysH)),
+      );
+    } else {
+      windowX = Math.round(
+        clampNum(desiredWinX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
+      );
+      windowY = Math.round(
+        clampNum(desiredWinY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
+      );
+    }
   }
 
   const petLocalX = Math.round((petX - windowX) / scale);

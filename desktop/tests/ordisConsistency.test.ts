@@ -526,8 +526,8 @@ test('Multi-Rive companion avatar, CSS hit-testing, poke disambiguation, void po
   assert.doesNotMatch(companionCss, /\.ordisRiveRoot\b/);
   assert.doesNotMatch(companionCss, /\.ordisAvatarSvg|\.ordisSentinel|\.ordisCube/);
 
-  // OrdisCompanion coordinates double-click pokes, persists appearance via ref, and clears void_portal_out auto-reset timer
-  assert.match(companionSource, /onPointerUpCapture=\{e\s*=>\s*\{\s*lastPointerUpDetailRef\.current\s*=\s*e\.detail;/);
+  // OrdisCompanion defers setPointerCapture until drag threshold so Rive double-click pokes fire, persists appearance via ref, and clears void_portal_out auto-reset timer
+  assert.doesNotMatch(companionSource, /lastPointerUpDetailRef/);
   assert.match(companionSource, /nowTapMs\s*-\s*prevTap\.atMs\s*<=\s*340/);
   assert.match(
     companionSource,

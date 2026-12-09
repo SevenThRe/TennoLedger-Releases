@@ -16,6 +16,7 @@ import {
   defaultDesktopPetPosition,
   ordisHitRegionsSignature,
   pickMonitorForPoint,
+  pickMonitorForWindowRect,
   snapDesktopPetToEdge,
   type OrdisDesktopPosition,
   type OrdisFloatWindowFrame,
@@ -26,6 +27,7 @@ import {
   computeDesktopFlingBounds,
   createOrdisFlingState,
   findWindowPerchTarget,
+  resolveFlingReleaseVelocity,
   shouldLaunchOrdisFling,
   stepOrdisFling,
   stepPerchedTitlebarWalk,
@@ -74,6 +76,10 @@ export type DragSessionState = {
   pointerId: number;
   startClientX: number;
   startClientY: number;
+  startScreenX: number;
+  startScreenY: number;
+  lastScreenX: number;
+  lastScreenY: number;
   originX: number;
   originY: number;
   moved: boolean;
@@ -180,7 +186,7 @@ export type UseOrdisPointerPhysicsParams = {
   hoverLeaveTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   lastHitRegionSigRef: MutableRefObject<string>;
   syncDesktopHitRegionsRef: MutableRefObject<((force?: boolean) => void) | null>;
-  lastPointerUpDetailRef: MutableRefObject<number>;
+  onCancelFlingCommitRef: MutableRefObject<(() => void) | null>;
   cancelAutonomousMove: () => void;
   wakeIfDozing: () => void;
   stopBehavior: () => void;
@@ -262,7 +268,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
     hoverLeaveTimerRef,
     lastHitRegionSigRef,
     syncDesktopHitRegionsRef,
-    lastPointerUpDetailRef,
+    onCancelFlingCommitRef,
     cancelAutonomousMove,
     wakeIfDozing,
     stopBehavior,
@@ -281,6 +287,8 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
 
   const [look, setLook] = useState<OrdisEyeLook>(ZERO_LOOK);
   const dragPollInFlightRef = useRef(false);
+  const dragPollDirtyRef = useRef(false);
+  const dragReleaseSeqRef = useRef(0);
   const dragDecayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wingTurnTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -386,7 +394,10 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         perchedWalkRef.current.winWidth = evt.payload.trackedWindow.width;
       }
       const mons = desktopMonitorsRef.current;
-      const monitor = pickMonitorForPoint(winX, winY, mons);
+      const monitor = pickMonitorForWindowRect(
+        { x: winX, y: winY, width: perchedWalkRef.current.winWidth },
+        mons,
+      );
       const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
       const petSizePhys = Math.round(petSizeRef.current * scale);
       const clamped = clampDesktopPetPosition(
@@ -449,7 +460,10 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       const walkMeta = perchedWalkRef.current;
       if (walkMeta.winWidth < 260) return;
       const mons = desktopMonitorsRef.current;
-      const monitor = pickMonitorForPoint(walkMeta.winX, walkMeta.winY, mons);
+      const monitor = pickMonitorForWindowRect(
+        { x: walkMeta.winX, y: walkMeta.winY, width: walkMeta.winWidth },
+        mons,
+      );
       const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
       const petSizePhys = Math.round(petSizeRef.current * scale);
       const pauseMinMs = Math.max(45_000, idlePrefsRef.current.motionIntervalMinutes * 30_000);
@@ -781,22 +795,268 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
     }, HOVER_LEAVE_GRACE_MS);
   }, [hoverChipEnterTimerRef, hoverLeaveTimerRef, setHoverChipArmed, setHovered]);
 
+  const commitDesktopSnap = useCallback(
+    (px: number, py: number) => {
+      const applyDesktopPos = (snapped: OrdisDesktopPosition) => {
+        setDesktopPos(snapped);
+        writeDesktopPetPos(snapped);
+        const nextStored: OrdisStoredState = {
+          ...readStoredOrdisState(),
+          appearance: ordisAppearanceRef.current,
+          dockedEdge: snapped.dockedEdge,
+          hidden: false,
+        };
+        setStored(nextStored);
+        writeStoredOrdisState(nextStored);
+      };
+      const fallbackSnap = snapDesktopPetToEdge(
+        px,
+        py,
+        desktopMonitorsRef.current,
+        petSizeRef.current,
+        DOCK_SNAP_THRESHOLD,
+      );
+      if (native && envPrefsRef.current.windowAndPresence) {
+        const monitor = pickMonitorForPoint(px, py, desktopMonitorsRef.current);
+        const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
+        const petSizePhys = Math.round(petSizeRef.current * scale);
+        void invoke<DesktopWindowRect[]>('ordis_float_list_window_edges')
+          .then(windows => {
+            const windowsList = Array.isArray(windows) ? windows : [];
+            const perch = findWindowPerchTarget(
+              px,
+              py,
+              petSizePhys,
+              windowsList,
+              Math.round(56 * scale),
+              desktopMonitorsRef.current,
+            );
+            if (perch) {
+              const matchedWin = perch.rect;
+              const matchedHwnd = typeof matchedWin.hwnd === 'number' ? matchedWin.hwnd : null;
+              const offsetX = perch.x - matchedWin.x;
+              perchedWindowRef.current = {
+                hwnd: matchedHwnd,
+                offsetX,
+                category: normalizeWindowCategory(matchedWin.category),
+              };
+              perchedWalkRef.current = {
+                targetOffsetX: null,
+                nextPauseUntilMs: Date.now() + 7000,
+                winWidth: matchedWin.width,
+                winX: matchedWin.x,
+                winY: matchedWin.y,
+              };
+              setIsPerchedOnWindow(true);
+              if (matchedHwnd !== null) {
+                void invoke('ordis_float_set_perched_target', {
+                  hwnd: matchedHwnd,
+                  relWinX: Math.round(offsetX),
+                  relWinY: -petSizePhys,
+                  petWidth: petSizePhys,
+                }).catch(() => {});
+              }
+              applyDesktopPos({ petX: perch.x, petY: perch.y, dockedEdge: 'none' });
+              return;
+            }
+            perchedWindowRef.current = null;
+            setIsPerchedOnWindow(false);
+            void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
+            applyDesktopPos(fallbackSnap);
+          })
+          .catch(() => {
+            perchedWindowRef.current = null;
+            setIsPerchedOnWindow(false);
+            void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
+            applyDesktopPos(fallbackSnap);
+          });
+        return;
+      }
+      perchedWindowRef.current = null;
+      setIsPerchedOnWindow(false);
+      void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
+      applyDesktopPos(fallbackSnap);
+    },
+    [
+      desktopMonitorsRef,
+      envPrefsRef,
+      ordisAppearanceRef,
+      perchedWalkRef,
+      perchedWindowRef,
+      petSizeRef,
+      setDesktopPos,
+      setIsPerchedOnWindow,
+      setStored,
+    ],
+  );
+
+  const commitViewportSnap = useCallback(
+    (px: number, py: number) => {
+      setDragPos(null);
+      const snapped = resolveOrdisDockSnap(
+        px,
+        py,
+        viewportRef.current.width,
+        viewportRef.current.height,
+        petSizeRef.current,
+        DOCK_SNAP_THRESHOLD,
+        TOP_OFFSET,
+      );
+      const ratios = positionToOrdisRatios(
+        snapped.x,
+        snapped.y,
+        viewportRef.current.width,
+        viewportRef.current.height,
+        petSizeRef.current,
+        VIEWPORT_MARGIN,
+        TOP_OFFSET,
+      );
+      const currentStored = readStoredOrdisState();
+      const nextStored: OrdisStoredState = {
+        xRatio: ratios.xRatio,
+        yRatio: ratios.yRatio,
+        dockedEdge: snapped.dockedEdge,
+        hidden: false,
+        appearance: ordisAppearanceRef.current,
+        petSize: currentStored.petSize,
+      };
+      setStored(nextStored);
+      writeStoredOrdisState(nextStored);
+    },
+    [ordisAppearanceRef, petSizeRef, setDragPos, setStored, viewportRef],
+  );
+
+  const applyDesktopCursorSample = useCallback(
+    (session: DragSessionState, cursor: [number, number]) => {
+      if (
+        session.desktopStartCursorX === undefined ||
+        session.desktopStartCursorY === undefined ||
+        session.desktopStartPetX === undefined ||
+        session.desktopStartPetY === undefined
+      ) {
+        return;
+      }
+      const nowMs = performance.now();
+      const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
+      const rawPetX = session.desktopStartPetX + (cursor[0] - session.desktopStartCursorX);
+      const rawPetY = session.desktopStartPetY + (cursor[1] - session.desktopStartCursorY);
+      const clamped = clampDesktopPetPosition(
+        rawPetX,
+        rawPetY,
+        desktopMonitorsRef.current,
+        petSizeRef.current,
+        { allowMonitorStraddle: true },
+      );
+      const scale = clamped.monitor.scaleFactor || 1;
+      const vx = (cursor[0] - (session.desktopPrevCursorX ?? cursor[0])) / scale / dtFrames;
+      const vy = (cursor[1] - (session.desktopPrevCursorY ?? cursor[1])) / scale / dtFrames;
+      session.lastVx = (session.lastVx ?? vx) * 0.4 + vx * 0.6;
+      session.lastVy = (session.lastVy ?? vy) * 0.4 + vy * 0.6;
+      session.desktopPrevCursorX = cursor[0];
+      session.desktopPrevCursorY = cursor[1];
+      session.prevTimeMs = nowMs;
+      session.desktopLastPetX = clamped.petX;
+      session.desktopLastPetY = clamped.petY;
+      setDesktopPos({ petX: clamped.petX, petY: clamped.petY, dockedEdge: 'none' });
+
+      clearTimeout(dragDecayTimerRef.current);
+      dragDecayTimerRef.current = setTimeout(() => {
+        if (dragSessionRef.current === session) {
+          session.lastVx = 0;
+          session.lastVy = 0;
+        }
+        setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+        setFlightVelocity(null);
+      }, 110);
+
+      if (!reduced) {
+        setFacing(prev =>
+          resolveOrdisFacing({
+            centerX: (clamped.petX - clamped.monitor.x) / scale + petSizeRef.current / 2,
+            viewportW: clamped.monitor.width / scale,
+            prevFacing: prev,
+            dragging: true,
+            dragVx: vx,
+          }),
+        );
+        setDragInertia(computeOrdisDragInertia(vx, vy));
+        setFlightVelocity({ vx, vy });
+      }
+    },
+    [
+      desktopMonitorsRef,
+      dragSessionRef,
+      petSizeRef,
+      reduced,
+      setDesktopPos,
+      setDragInertia,
+      setFacing,
+      setFlightVelocity,
+    ],
+  );
+
+  const pollDesktopDragCursor = useCallback(
+    (session: DragSessionState) => {
+      if (dragPollInFlightRef.current) {
+        dragPollDirtyRef.current = true;
+        return;
+      }
+      if (
+        session.desktopStartCursorX === undefined ||
+        session.desktopStartCursorY === undefined
+      ) {
+        dragPollDirtyRef.current = true;
+        return;
+      }
+      dragPollInFlightRef.current = true;
+      dragPollDirtyRef.current = false;
+      void invoke<[number, number]>('ordis_float_cursor_pos')
+        .then(cursor => {
+          dragPollInFlightRef.current = false;
+          if (dragSessionRef.current !== session) return;
+          applyDesktopCursorSample(session, cursor);
+          if (dragPollDirtyRef.current) {
+            dragPollDirtyRef.current = false;
+            pollDesktopDragCursor(session);
+          }
+        })
+        .catch(() => {
+          dragPollInFlightRef.current = false;
+          dragPollDirtyRef.current = false;
+        });
+    },
+    [applyDesktopCursorSample, dragSessionRef],
+  );
+
   const cancelActiveDragSession = useCallback(() => {
     const session = dragSessionRef.current;
     if (!session) return;
     dragSessionRef.current = null;
     dragPollInFlightRef.current = false;
+    dragPollDirtyRef.current = false;
     clearTimeout(dragDecayTimerRef.current);
     setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
     setFlightVelocity(null);
     if (session.moved) {
       setDragging(false);
-      setDragPos(null);
+      if (isDesktopMode) {
+        setDragPos(null);
+        const finalX = session.desktopLastPetX ?? desktopPosRef.current?.petX;
+        const finalY = session.desktopLastPetY ?? desktopPosRef.current?.petY;
+        if (typeof finalX === 'number' && typeof finalY === 'number') {
+          commitDesktopSnap(finalX, finalY);
+        }
+      } else {
+        commitViewportSnap(session.lastX, session.lastY);
+      }
     }
     if (isDesktopMode) {
       window.requestAnimationFrame(() => syncDesktopHitRegionsRef.current?.(true));
     }
   }, [
+    commitDesktopSnap,
+    commitViewportSnap,
+    desktopPosRef,
     dragSessionRef,
     isDesktopMode,
     setDragInertia,
@@ -830,17 +1090,11 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
   const handlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0) return;
+      dragReleaseSeqRef.current += 1;
       clearTimeout(hoverChipEnterTimerRef.current);
       cancelAutonomousMove();
       wakeIfDozing();
       setMenuPos(null);
-      if (typeof e.currentTarget.setPointerCapture === 'function') {
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic pointer events
-        }
-      }
       if (isDesktopMode) {
         const dpr =
           Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
@@ -854,10 +1108,19 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         }).catch(() => {});
       }
       const currentDesktop = desktopPosRef.current;
+      const fallbackDesktop =
+        currentDesktop ??
+        (isDesktopMode && desktopMonitorsRef.current.length > 0
+          ? defaultDesktopPetPosition(desktopMonitorsRef.current, petSizeRef.current)
+          : null);
       const session: DragSessionState = {
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
+        startScreenX: e.screenX,
+        startScreenY: e.screenY,
+        lastScreenX: e.screenX,
+        lastScreenY: e.screenY,
         originX: activePos.x,
         originY: activePos.y,
         moved: false,
@@ -866,25 +1129,40 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         prevClientX: e.clientX,
         prevClientY: e.clientY,
         prevTimeMs: performance.now(),
-        desktopStartPetX: currentDesktop?.petX,
-        desktopStartPetY: currentDesktop?.petY,
-        desktopLastPetX: currentDesktop?.petX,
-        desktopLastPetY: currentDesktop?.petY,
+        desktopStartPetX: fallbackDesktop?.petX,
+        desktopStartPetY: fallbackDesktop?.petY,
+        desktopLastPetX: fallbackDesktop?.petX,
+        desktopLastPetY: fallbackDesktop?.petY,
       };
       dragSessionRef.current = session;
+      dragPollDirtyRef.current = false;
       if (isDesktopMode) {
-        void Promise.all([
-          invoke<[number, number]>('ordis_float_cursor_pos'),
-          invoke<OrdisWindowGeometryPayload>('ordis_float_geometry'),
-        ])
-          .then(([cursor, geo]) => {
-            const mons = Array.isArray(geo.monitors) ? geo.monitors : desktopMonitorsRef.current;
-            if (mons.length > 0) setDesktopMonitors(mons);
+        void invoke<[number, number]>('ordis_float_cursor_pos')
+          .then(cursor => {
             if (dragSessionRef.current !== session) return;
             session.desktopStartCursorX = cursor[0];
             session.desktopStartCursorY = cursor[1];
             session.desktopPrevCursorX = cursor[0];
             session.desktopPrevCursorY = cursor[1];
+            if (session.desktopStartPetX === undefined || session.desktopStartPetY === undefined) {
+              const fallback = defaultDesktopPetPosition(desktopMonitorsRef.current, petSizeRef.current);
+              session.desktopStartPetX = fallback.petX;
+              session.desktopStartPetY = fallback.petY;
+              session.desktopLastPetX = fallback.petX;
+              session.desktopLastPetY = fallback.petY;
+            }
+            if (session.moved || dragPollDirtyRef.current) {
+              dragPollDirtyRef.current = false;
+              pollDesktopDragCursor(session);
+            }
+          })
+          .catch(() => {});
+
+        void invoke<OrdisWindowGeometryPayload>('ordis_float_geometry')
+          .then(geo => {
+            const mons = Array.isArray(geo.monitors) ? geo.monitors : desktopMonitorsRef.current;
+            if (mons.length > 0) setDesktopMonitors(mons);
+            if (dragSessionRef.current !== session) return;
             if (session.desktopStartPetX === undefined || session.desktopStartPetY === undefined) {
               const fallback = defaultDesktopPetPosition(mons, petSizeRef.current);
               session.desktopStartPetX = fallback.petX;
@@ -908,6 +1186,7 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       isDesktopMode,
       lastHitRegionSigRef,
       petSizeRef,
+      pollDesktopDragCursor,
       setDesktopMonitors,
       setMenuPos,
       wakeIfDozing,
@@ -919,15 +1198,28 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       const session = dragSessionRef.current;
       if (!session || session.pointerId !== e.pointerId) return;
 
-      const deltaX = e.clientX - session.startClientX;
-      const deltaY = e.clientY - session.startClientY;
-      if (!session.moved && Math.hypot(deltaX, deltaY) < DRAG_THRESHOLD_PX) {
+      session.lastScreenX = e.screenX;
+      session.lastScreenY = e.screenY;
+
+      const thresholdDx = isDesktopMode
+        ? e.screenX - session.startScreenX
+        : e.clientX - session.startClientX;
+      const thresholdDy = isDesktopMode
+        ? e.screenY - session.startScreenY
+        : e.clientY - session.startClientY;
+      if (!session.moved && Math.hypot(thresholdDx, thresholdDy) < DRAG_THRESHOLD_PX) {
         return;
       }
 
       if (!session.moved) {
         session.moved = true;
-        e.currentTarget.setPointerCapture(e.pointerId);
+        if (typeof e.currentTarget.setPointerCapture === 'function') {
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore synthetic pointer events
+          }
+        }
         perchedWindowRef.current = null;
         setIsPerchedOnWindow(false);
         if (isDesktopMode) {
@@ -941,67 +1233,12 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       }
 
       if (isDesktopMode) {
-        if (dragPollInFlightRef.current) return;
-        dragPollInFlightRef.current = true;
-        void invoke<[number, number]>('ordis_float_cursor_pos')
-          .then(cursor => {
-            dragPollInFlightRef.current = false;
-            if (dragSessionRef.current !== session) return;
-            if (
-              session.desktopStartCursorX === undefined ||
-              session.desktopStartCursorY === undefined ||
-              session.desktopStartPetX === undefined ||
-              session.desktopStartPetY === undefined
-            ) {
-              return;
-            }
-            const nowMs = performance.now();
-            const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
-            const rawPetX = session.desktopStartPetX + (cursor[0] - session.desktopStartCursorX);
-            const rawPetY = session.desktopStartPetY + (cursor[1] - session.desktopStartCursorY);
-            const clamped = clampDesktopPetPosition(
-              rawPetX,
-              rawPetY,
-              desktopMonitorsRef.current,
-              petSizeRef.current,
-            );
-            const scale = clamped.monitor.scaleFactor || 1;
-            const vx = (cursor[0] - (session.desktopPrevCursorX ?? cursor[0])) / scale / dtFrames;
-            const vy = (cursor[1] - (session.desktopPrevCursorY ?? cursor[1])) / scale / dtFrames;
-            session.lastVx = (session.lastVx ?? vx) * 0.4 + vx * 0.6;
-            session.lastVy = (session.lastVy ?? vy) * 0.4 + vy * 0.6;
-            session.desktopPrevCursorX = cursor[0];
-            session.desktopPrevCursorY = cursor[1];
-            session.prevTimeMs = nowMs;
-            session.desktopLastPetX = clamped.petX;
-            session.desktopLastPetY = clamped.petY;
-            setDesktopPos({ petX: clamped.petX, petY: clamped.petY, dockedEdge: 'none' });
-
-            if (!reduced) {
-              setFacing(prev =>
-                resolveOrdisFacing({
-                  centerX: (clamped.petX - clamped.monitor.x) / scale + petSizeRef.current / 2,
-                  viewportW: clamped.monitor.width / scale,
-                  prevFacing: prev,
-                  dragging: true,
-                  dragVx: vx,
-                }),
-              );
-              setDragInertia(computeOrdisDragInertia(vx, vy));
-              setFlightVelocity({ vx, vy });
-              clearTimeout(dragDecayTimerRef.current);
-              dragDecayTimerRef.current = setTimeout(() => {
-                setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
-                setFlightVelocity(null);
-              }, 110);
-            }
-          })
-          .catch(() => {
-            dragPollInFlightRef.current = false;
-          });
+        pollDesktopDragCursor(session);
         return;
       }
 
+      const deltaX = e.clientX - session.startClientX;
+      const deltaY = e.clientY - session.startClientY;
       const nowMs = performance.now();
       const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
       const vx = (e.clientX - session.prevClientX) / dtFrames;
@@ -1025,6 +1262,16 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       session.lastY = next.y;
       setDragPos(next);
 
+      clearTimeout(dragDecayTimerRef.current);
+      dragDecayTimerRef.current = setTimeout(() => {
+        if (dragSessionRef.current === session) {
+          session.lastVx = 0;
+          session.lastVy = 0;
+        }
+        setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+        setFlightVelocity(null);
+      }, 110);
+
       if (!reduced) {
         setFacing(prev =>
           resolveOrdisFacing({
@@ -1037,23 +1284,17 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
         );
         setDragInertia(computeOrdisDragInertia(vx, vy));
         setFlightVelocity({ vx, vy });
-        clearTimeout(dragDecayTimerRef.current);
-        dragDecayTimerRef.current = setTimeout(() => {
-          setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
-          setFlightVelocity(null);
-        }, 110);
       }
     },
     [
       clearBubble,
-      desktopMonitorsRef,
       dismissReaction,
       dragSessionRef,
       isDesktopMode,
       perchedWindowRef,
       petSizeRef,
+      pollDesktopDragCursor,
       reduced,
-      setDesktopPos,
       setDragInertia,
       setDragPos,
       setDragging,
@@ -1072,302 +1313,246 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       if (!session || session.pointerId !== e.pointerId) return;
       dragSessionRef.current = null;
       dragPollInFlightRef.current = false;
+      dragPollDirtyRef.current = false;
       clearTimeout(dragDecayTimerRef.current);
       setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
       setFlightVelocity(null);
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-      if (isDesktopMode && (!session.moved || cancelled)) {
+      if (isDesktopMode) {
         window.requestAnimationFrame(() => syncDesktopHitRegionsRef.current?.(true));
       }
 
       if (session.moved) {
         setDragging(false);
-        const releaseVx = session.lastVx ?? 0;
-        const releaseVy = session.lastVy ?? 0;
+        const idleBeforeReleaseMs = Math.max(0, performance.now() - session.prevTimeMs);
+        const { vx: releaseVx, vy: releaseVy } = resolveFlingReleaseVelocity(
+          session.lastVx ?? 0,
+          session.lastVy ?? 0,
+          idleBeforeReleaseMs,
+        );
         const canFling = !cancelled && !reduced && shouldLaunchOrdisFling(releaseVx, releaseVy);
 
         if (isDesktopMode) {
           setDragPos(null);
-          if (!cancelled) {
-            const finalX = session.desktopLastPetX ?? desktopPosRef.current?.petX;
-            const finalY = session.desktopLastPetY ?? desktopPosRef.current?.petY;
-            if (typeof finalX === 'number' && typeof finalY === 'number') {
-              const commitDesktopSnap = (px: number, py: number) => {
-                const applyDesktopPos = (snapped: OrdisDesktopPosition) => {
-                  setDesktopPos(snapped);
-                  writeDesktopPetPos(snapped);
-                  const nextStored: OrdisStoredState = {
-                    ...readStoredOrdisState(),
-                    appearance: ordisAppearanceRef.current,
-                    dockedEdge: snapped.dockedEdge,
-                    hidden: false,
-                  };
-                  setStored(nextStored);
-                  writeStoredOrdisState(nextStored);
-                };
-                const fallbackSnap = snapDesktopPetToEdge(
-                  px,
-                  py,
-                  desktopMonitorsRef.current,
-                  petSizeRef.current,
-                  DOCK_SNAP_THRESHOLD,
-                );
-                if (native && envPrefsRef.current.windowAndPresence) {
-                  const monitor = pickMonitorForPoint(px, py, desktopMonitorsRef.current);
-                  const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
-                  const petSizePhys = Math.round(petSizeRef.current * scale);
-                  void invoke<DesktopWindowRect[]>('ordis_float_list_window_edges')
-                    .then(windows => {
-                      const windowsList = Array.isArray(windows) ? windows : [];
-                      const perch = findWindowPerchTarget(
-                        px,
-                        py,
-                        petSizePhys,
-                        windowsList,
-                        Math.round(56 * scale),
-                        desktopMonitorsRef.current,
-                      );
-                      if (perch) {
-                        const matchedWin = perch.rect;
-                        const matchedHwnd = typeof matchedWin.hwnd === 'number' ? matchedWin.hwnd : null;
-                        const offsetX = perch.x - matchedWin.x;
-                        perchedWindowRef.current = {
-                          hwnd: matchedHwnd,
-                          offsetX,
-                          category: normalizeWindowCategory(matchedWin.category),
-                        };
-                        perchedWalkRef.current = {
-                          targetOffsetX: null,
-                          nextPauseUntilMs: Date.now() + 7000,
-                          winWidth: matchedWin.width,
-                          winX: matchedWin.x,
-                          winY: matchedWin.y,
-                        };
-                        setIsPerchedOnWindow(true);
-                        if (matchedHwnd !== null) {
-                          void invoke('ordis_float_set_perched_target', {
-                            hwnd: matchedHwnd,
-                            relWinX: Math.round(offsetX),
-                            relWinY: -petSizePhys,
-                            petWidth: petSizePhys,
-                          }).catch(() => {});
-                        }
-                        applyDesktopPos({ petX: perch.x, petY: perch.y, dockedEdge: 'none' });
-                        return;
-                      }
-                      perchedWindowRef.current = null;
-                      setIsPerchedOnWindow(false);
-                      void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
-                      applyDesktopPos(fallbackSnap);
+          const settleDesktopRelease = (finalX: number, finalY: number) => {
+            const desktopBounds = canFling
+              ? computeDesktopFlingBounds(desktopMonitorsRef.current, finalX, finalY, petSizeRef.current)
+              : null;
+
+            if (canFling && desktopBounds) {
+              if (flingRafRef.current) {
+                window.cancelAnimationFrame(flingRafRef.current);
+                flingRafRef.current = 0;
+              }
+              let flingState = createOrdisFlingState(
+                finalX,
+                finalY,
+                releaseVx * desktopBounds.scaleFactor,
+                releaseVy * desktopBounds.scaleFactor,
+                42 * desktopBounds.scaleFactor,
+              );
+              onCancelFlingCommitRef.current = () => {
+                commitDesktopSnap(Math.round(flingState.x), Math.round(flingState.y));
+              };
+              let lastTickMs = performance.now();
+              let bounceCount = 0;
+              const tickDesktopFling = (now: number) => {
+                const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
+                lastTickMs = now;
+                const preSpeedLogical =
+                  Math.hypot(flingState.vx, flingState.vy) / (desktopBounds.scaleFactor || 1);
+                const stepped = stepOrdisFling(flingState, desktopBounds.bounds, dtMs, {
+                  stopSpeed: 0.35 * desktopBounds.scaleFactor,
+                });
+                flingState = stepped.state;
+                setDesktopPos({
+                  petX: Math.round(flingState.x),
+                  petY: Math.round(flingState.y),
+                  dockedEdge: 'none',
+                });
+                const logVx = flingState.vx / desktopBounds.scaleFactor;
+                const logVy = flingState.vy / desktopBounds.scaleFactor;
+                if (stepped.hitEdge) {
+                  bounceCount += 1;
+                  pushAmbientEvent(
+                    'physical_fling',
+                    `Operator flung Ordis into screen edge (bounce #${bounceCount})`,
+                  );
+                  const highImpact = preSpeedLogical >= 11 && !reducedRef.current;
+                  if (highImpact) {
+                    startBehavior('screen_bonk');
+                    flashGlitch(320);
+                  }
+                  if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
+                    void playOrdisSound(
+                      highImpact ? 'screen_bonk' : 'glitch_micro',
+                      'default',
+                      ordisAppearanceRef.current,
+                    );
+                  }
+                }
+                if (flingState.active) {
+                  setFlightVelocity({ vx: logVx, vy: logVy });
+                  setDragInertia(computeOrdisDragInertia(logVx, logVy));
+                  if (Math.abs(logVx) > 0.6) {
+                    setFacing(logVx > 0 ? 'right' : 'left');
+                  }
+                  flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
+                } else {
+                  flingRafRef.current = 0;
+                  onCancelFlingCommitRef.current = null;
+                  setFlightVelocity(null);
+                  setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+                  if (bounceCount > 0) {
+                    void recordOrdisEmotionEvent(accountScope, {
+                      type: 'physical_fling',
+                      bounceCount,
                     })
-                    .catch(() => {
-                      perchedWindowRef.current = null;
-                      setIsPerchedOnWindow(false);
-                      void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
-                      applyDesktopPos(fallbackSnap);
-                    });
+                      .then(next => setEmotionState(next))
+                      .catch(() => {});
+                  }
+                  commitDesktopSnap(Math.round(flingState.x), Math.round(flingState.y));
+                }
+              };
+              flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
+            } else {
+              commitDesktopSnap(finalX, finalY);
+            }
+          };
+
+          const fallbackScale =
+            desktopFrameRef.current?.scaleFactor ??
+            (Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+              ? window.devicePixelRatio
+              : 1);
+          const screenFallbackX =
+            typeof session.desktopStartPetX === 'number'
+              ? Math.round(session.desktopStartPetX + (e.screenX - session.startScreenX) * fallbackScale)
+              : undefined;
+          const screenFallbackY =
+            typeof session.desktopStartPetY === 'number'
+              ? Math.round(session.desktopStartPetY + (e.screenY - session.startScreenY) * fallbackScale)
+              : undefined;
+          const fallbackX =
+            session.desktopLastPetX ?? screenFallbackX ?? desktopPosRef.current?.petX;
+          const fallbackY =
+            session.desktopLastPetY ?? screenFallbackY ?? desktopPosRef.current?.petY;
+
+          if (
+            !cancelled &&
+            typeof session.desktopStartCursorX === 'number' &&
+            typeof session.desktopStartCursorY === 'number' &&
+            typeof session.desktopStartPetX === 'number' &&
+            typeof session.desktopStartPetY === 'number'
+          ) {
+            const releaseSeq = ++dragReleaseSeqRef.current;
+            const startCursorX = session.desktopStartCursorX;
+            const startCursorY = session.desktopStartCursorY;
+            const startPetX = session.desktopStartPetX;
+            const startPetY = session.desktopStartPetY;
+            void invoke<[number, number]>('ordis_float_cursor_pos')
+              .then(cursor => {
+                if (dragReleaseSeqRef.current !== releaseSeq || dragSessionRef.current !== null) {
                   return;
                 }
-                perchedWindowRef.current = null;
-                setIsPerchedOnWindow(false);
-                void invoke('ordis_float_set_perched_target', { hwnd: null }).catch(() => {});
-                applyDesktopPos(fallbackSnap);
-              };
-
-              const desktopBounds = canFling
-                ? computeDesktopFlingBounds(desktopMonitorsRef.current, finalX, finalY, petSizeRef.current)
-                : null;
-
-              if (canFling && desktopBounds) {
-                if (flingRafRef.current) {
-                  window.cancelAnimationFrame(flingRafRef.current);
-                  flingRafRef.current = 0;
+                const rawPetX = startPetX + (cursor[0] - startCursorX);
+                const rawPetY = startPetY + (cursor[1] - startCursorY);
+                settleDesktopRelease(rawPetX, rawPetY);
+              })
+              .catch(() => {
+                if (dragReleaseSeqRef.current !== releaseSeq || dragSessionRef.current !== null) {
+                  return;
                 }
-                let flingState = createOrdisFlingState(
-                  finalX,
-                  finalY,
-                  releaseVx * desktopBounds.scaleFactor,
-                  releaseVy * desktopBounds.scaleFactor,
-                  42 * desktopBounds.scaleFactor,
-                );
-                let lastTickMs = performance.now();
-                let bounceCount = 0;
-                const tickDesktopFling = (now: number) => {
-                  const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
-                  lastTickMs = now;
-                  const preSpeedLogical =
-                    Math.hypot(flingState.vx, flingState.vy) / (desktopBounds.scaleFactor || 1);
-                  const stepped = stepOrdisFling(flingState, desktopBounds.bounds, dtMs, {
-                    stopSpeed: 0.35 * desktopBounds.scaleFactor,
-                  });
-                  flingState = stepped.state;
-                  setDesktopPos({
-                    petX: Math.round(flingState.x),
-                    petY: Math.round(flingState.y),
-                    dockedEdge: 'none',
-                  });
-                  const logVx = flingState.vx / desktopBounds.scaleFactor;
-                  const logVy = flingState.vy / desktopBounds.scaleFactor;
-                  if (stepped.hitEdge) {
-                    bounceCount += 1;
-                    pushAmbientEvent(
-                      'physical_fling',
-                      `Operator flung Ordis into screen edge (bounce #${bounceCount})`,
-                    );
-                    const highImpact = preSpeedLogical >= 11 && !reducedRef.current;
-                    if (highImpact) {
-                      startBehavior('screen_bonk');
-                      flashGlitch(320);
-                    }
-                    if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
-                      void playOrdisSound(
-                        highImpact ? 'screen_bonk' : 'glitch_micro',
-                        'default',
-                        ordisAppearanceRef.current,
-                      );
-                    }
-                  }
-                  if (flingState.active) {
-                    setFlightVelocity({ vx: logVx, vy: logVy });
-                    setDragInertia(computeOrdisDragInertia(logVx, logVy));
-                    if (Math.abs(logVx) > 0.6) {
-                      setFacing(logVx > 0 ? 'right' : 'left');
-                    }
-                    flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
-                  } else {
-                    flingRafRef.current = 0;
-                    setFlightVelocity(null);
-                    setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
-                    if (bounceCount > 0) {
-                      void recordOrdisEmotionEvent(accountScope, {
-                        type: 'physical_fling',
-                        bounceCount,
-                      })
-                        .then(next => setEmotionState(next))
-                        .catch(() => {});
-                    }
-                    commitDesktopSnap(Math.round(flingState.x), Math.round(flingState.y));
-                  }
-                };
-                flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
-              } else {
-                commitDesktopSnap(finalX, finalY);
-              }
-            }
+                if (typeof fallbackX === 'number' && typeof fallbackY === 'number') {
+                  settleDesktopRelease(fallbackX, fallbackY);
+                }
+              });
+            return;
+          }
+
+          if (typeof fallbackX === 'number' && typeof fallbackY === 'number') {
+            settleDesktopRelease(fallbackX, fallbackY);
           }
           return;
         }
 
-        if (!cancelled) {
-          const commitViewportSnap = (px: number, py: number) => {
-            setDragPos(null);
-            const snapped = resolveOrdisDockSnap(
-              px,
-              py,
-              viewportRef.current.width,
-              viewportRef.current.height,
-              petSizeRef.current,
-              DOCK_SNAP_THRESHOLD,
-              TOP_OFFSET,
-            );
-            const ratios = positionToOrdisRatios(
-              snapped.x,
-              snapped.y,
-              viewportRef.current.width,
-              viewportRef.current.height,
-              petSizeRef.current,
-              VIEWPORT_MARGIN,
-              TOP_OFFSET,
-            );
-            const currentStored = readStoredOrdisState();
-            const nextStored: OrdisStoredState = {
-              xRatio: ratios.xRatio,
-              yRatio: ratios.yRatio,
-              dockedEdge: snapped.dockedEdge,
-              hidden: false,
-              appearance: ordisAppearanceRef.current,
-              petSize: currentStored.petSize,
-            };
-            setStored(nextStored);
-            writeStoredOrdisState(nextStored);
-          };
-
-          if (canFling) {
-            if (flingRafRef.current) {
-              window.cancelAnimationFrame(flingRafRef.current);
-              flingRafRef.current = 0;
-            }
-            const vpBounds = {
-              minX: VIEWPORT_MARGIN,
-              maxX: Math.max(
-                VIEWPORT_MARGIN,
-                viewportRef.current.width - petSizeRef.current - VIEWPORT_MARGIN,
-              ),
-              minY: TOP_OFFSET,
-              maxY: Math.max(
-                TOP_OFFSET,
-                viewportRef.current.height - petSizeRef.current - VIEWPORT_MARGIN,
-              ),
-            };
-            let flingState = createOrdisFlingState(session.lastX, session.lastY, releaseVx, releaseVy);
-            let lastTickMs = performance.now();
-            let bounceCount = 0;
-            const tickViewportFling = (now: number) => {
-              const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
-              lastTickMs = now;
-              const preSpeedLogical = Math.hypot(flingState.vx, flingState.vy);
-              const stepped = stepOrdisFling(flingState, vpBounds, dtMs);
-              flingState = stepped.state;
-              setDragPos({ x: flingState.x, y: flingState.y });
-              if (stepped.hitEdge) {
-                bounceCount += 1;
-                pushAmbientEvent(
-                  'physical_fling',
-                  `Operator flung Ordis into screen edge (bounce #${bounceCount})`,
-                );
-                const highImpact = preSpeedLogical >= 11 && !reducedRef.current;
-                if (highImpact) {
-                  startBehavior('screen_bonk');
-                  flashGlitch(320);
-                }
-                if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
-                  void playOrdisSound(
-                    highImpact ? 'screen_bonk' : 'glitch_micro',
-                    'default',
-                    ordisAppearanceRef.current,
-                  );
-                }
-              }
-              if (flingState.active) {
-                setFlightVelocity({ vx: flingState.vx, vy: flingState.vy });
-                setDragInertia(computeOrdisDragInertia(flingState.vx, flingState.vy));
-                if (Math.abs(flingState.vx) > 0.6) {
-                  setFacing(flingState.vx > 0 ? 'right' : 'left');
-                }
-                flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
-              } else {
-                flingRafRef.current = 0;
-                setFlightVelocity(null);
-                setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
-                if (bounceCount > 0) {
-                  void recordOrdisEmotionEvent(accountScope, {
-                    type: 'physical_fling',
-                    bounceCount,
-                  })
-                    .then(next => setEmotionState(next))
-                    .catch(() => {});
-                }
-                commitViewportSnap(flingState.x, flingState.y);
-              }
-            };
-            flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
-          } else {
-            commitViewportSnap(session.lastX, session.lastY);
+        if (canFling) {
+          if (flingRafRef.current) {
+            window.cancelAnimationFrame(flingRafRef.current);
+            flingRafRef.current = 0;
           }
+          const vpBounds = {
+            minX: VIEWPORT_MARGIN,
+            maxX: Math.max(
+              VIEWPORT_MARGIN,
+              viewportRef.current.width - petSizeRef.current - VIEWPORT_MARGIN,
+            ),
+            minY: TOP_OFFSET,
+            maxY: Math.max(
+              TOP_OFFSET,
+              viewportRef.current.height - petSizeRef.current - VIEWPORT_MARGIN,
+            ),
+          };
+          let flingState = createOrdisFlingState(session.lastX, session.lastY, releaseVx, releaseVy);
+          onCancelFlingCommitRef.current = () => {
+            commitViewportSnap(flingState.x, flingState.y);
+          };
+          let lastTickMs = performance.now();
+          let bounceCount = 0;
+          const tickViewportFling = (now: number) => {
+            const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
+            lastTickMs = now;
+            const preSpeedLogical = Math.hypot(flingState.vx, flingState.vy);
+            const stepped = stepOrdisFling(flingState, vpBounds, dtMs);
+            flingState = stepped.state;
+            setDragPos({ x: flingState.x, y: flingState.y });
+            if (stepped.hitEdge) {
+              bounceCount += 1;
+              pushAmbientEvent(
+                'physical_fling',
+                `Operator flung Ordis into screen edge (bounce #${bounceCount})`,
+              );
+              const highImpact = preSpeedLogical >= 11 && !reducedRef.current;
+              if (highImpact) {
+                startBehavior('screen_bonk');
+                flashGlitch(320);
+              }
+              if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
+                void playOrdisSound(
+                  highImpact ? 'screen_bonk' : 'glitch_micro',
+                  'default',
+                  ordisAppearanceRef.current,
+                );
+              }
+            }
+            if (flingState.active) {
+              setFlightVelocity({ vx: flingState.vx, vy: flingState.vy });
+              setDragInertia(computeOrdisDragInertia(flingState.vx, flingState.vy));
+              if (Math.abs(flingState.vx) > 0.6) {
+                setFacing(flingState.vx > 0 ? 'right' : 'left');
+              }
+              flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
+            } else {
+              flingRafRef.current = 0;
+              onCancelFlingCommitRef.current = null;
+              setFlightVelocity(null);
+              setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+              if (bounceCount > 0) {
+                void recordOrdisEmotionEvent(accountScope, {
+                  type: 'physical_fling',
+                  bounceCount,
+                })
+                  .then(next => setEmotionState(next))
+                  .catch(() => {});
+              }
+              commitViewportSnap(flingState.x, flingState.y);
+            }
+          };
+          flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
         } else {
-          setDragPos(null);
+          commitViewportSnap(session.lastX, session.lastY);
         }
         return;
       }
@@ -1412,18 +1597,19 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
     },
     [
       accountScope,
+      commitDesktopSnap,
+      commitViewportSnap,
+      desktopFrameRef,
       desktopMonitorsRef,
       desktopPosRef,
       dragSessionRef,
       drawerOpenRef,
-      envPrefsRef,
       flashGlitch,
       flingRafRef,
       isDesktopMode,
+      onCancelFlingCommitRef,
       openQuickAsk,
       ordisAppearanceRef,
-      perchedWalkRef,
-      perchedWindowRef,
       petSizeRef,
       pushAmbientEvent,
       quickAskOpenRef,
@@ -1438,10 +1624,8 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       setEmotionState,
       setFacing,
       setFlightVelocity,
-      setIsPerchedOnWindow,
       setQuickAskDiscardConfirm,
       setQuickAskOpen,
-      setStored,
       startBehavior,
       syncDesktopHitRegionsRef,
       triggerPokeGlitch,
@@ -1523,7 +1707,6 @@ export function useOrdisPointerPhysics(params: UseOrdisPointerPhysicsParams) {
       flashHappy,
       flashSmug,
       lastInteractionAtRef,
-      lastPointerUpDetailRef,
       ordisAppearanceRef,
       quickAskTextRef,
       reducedRef,

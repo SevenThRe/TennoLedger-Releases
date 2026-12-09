@@ -325,11 +325,11 @@ export default function OrdisCompanion({
   });
   const edgeRoamRafRef = useRef(0);
   const flingRafRef = useRef(0);
+  const onCancelFlingCommitRef = useRef<(() => void) | null>(null);
   const autonomousMovingRef = useRef(false);
   const lastInteractionAtRef = useRef<number>(Date.now());
   const lastRoamOrShowAtRef = useRef<number>(Date.now());
   const behaviorSeedRef = useRef(0);
-  const lastPointerUpDetailRef = useRef(0);
   const liveUiSelectionRef = useRef<LiveUiSelectionContext | null>(getLiveUiSelection());
   const lastAfkReturnedRef = useRef<{ minutes: number; atMs: number } | null>(null);
   const animateDesktopPetGlideRef = useRef<
@@ -523,6 +523,7 @@ export default function OrdisCompanion({
     dragSessionRef,
     edgeRoamRafRef,
     flingRafRef,
+    onCancelFlingCommitRef,
     autonomousMovingRef,
     lastInteractionAtRef,
     lastRoamOrShowAtRef,
@@ -714,6 +715,7 @@ export default function OrdisCompanion({
     dragSessionRef,
     edgeRoamRafRef,
     flingRafRef,
+    onCancelFlingCommitRef,
     autonomousMovingRef,
     lastInteractionAtRef,
     behaviorSeedRef,
@@ -721,7 +723,6 @@ export default function OrdisCompanion({
     hoverLeaveTimerRef,
     lastHitRegionSigRef,
     syncDesktopHitRegionsRef,
-    lastPointerUpDetailRef,
     cancelAutonomousMove: director.cancelAutonomousMove,
     wakeIfDozing: director.wakeIfDozing,
     stopBehavior: director.stopBehavior,
@@ -1176,9 +1177,6 @@ export default function OrdisCompanion({
                 )}
                 onPointerDown={pointerPhysics.handlePointerDown}
                 onPointerMove={pointerPhysics.handlePointerMove}
-                onPointerUpCapture={e => {
-                  lastPointerUpDetailRef.current = e.detail;
-                }}
                 onPointerUp={e => pointerPhysics.finishDrag(e, false)}
                 onPointerCancel={e => pointerPhysics.finishDrag(e, true)}
                 onLostPointerCapture={e => pointerPhysics.finishDrag(e, true)}

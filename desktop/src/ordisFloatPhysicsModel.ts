@@ -4,7 +4,11 @@
  *   - Drag-release throw/fling inertia with exponential damping and screen-edge bounce
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
-import { pickMonitorForPoint, type ScreenMonitorWorkArea } from './ordisFloatModel.ts';
+import {
+  pickMonitorForPetRect,
+  pickMonitorForWindowRect,
+  type ScreenMonitorWorkArea,
+} from './ordisFloatModel.ts';
 import type { OrdisEyeLook, OrdisFacing } from './ordisModel.ts';
 
 export type OrdisFlingBounds = {
@@ -48,6 +52,9 @@ export const DEFAULT_FLING_MAX_SPEED = 42;
 export const DEFAULT_FLING_STOP_SPEED = 0.35;
 export const DEFAULT_FLING_FRICTION_PER_FRAME = 0.915;
 export const DEFAULT_FLING_RESTITUTION = 0.56;
+export const DEFAULT_FLING_RELEASE_STALE_MS = 90;
+export const PERCH_ATTACH_HEADROOM_RATIO = 0.65;
+export const PERCH_DETACH_HEADROOM_RATIO = 0.5;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -121,6 +128,26 @@ export function computeDesktopCursorGaze(params: {
     facing,
     engaged: true,
   };
+}
+
+/** Decays or zeros drag release velocity when the pointer paused before release. */
+export function resolveFlingReleaseVelocity(
+  vx: number,
+  vy: number,
+  idleMs: number,
+  staleMs = DEFAULT_FLING_RELEASE_STALE_MS,
+): { vx: number; vy: number } {
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    return { vx: 0, vy: 0 };
+  }
+  const safeStale =
+    Number.isFinite(staleMs) && staleMs > 0 ? staleMs : DEFAULT_FLING_RELEASE_STALE_MS;
+  const safeIdle = Number.isFinite(idleMs) ? Math.max(0, idleMs) : safeStale + 1;
+  if (safeIdle > safeStale) {
+    return { vx: 0, vy: 0 };
+  }
+  const decay = Math.exp(-safeIdle / (safeStale * 0.65));
+  return { vx: vx * decay, vy: vy * decay };
 }
 
 /** Returns true when drag release velocity is brisk enough to launch throw/fling inertia. */
@@ -271,12 +298,7 @@ export function computeDesktopFlingBounds(
   marginLogical = 8,
 ): { bounds: OrdisFlingBounds; scaleFactor: number } | null {
   if (!monitors.length) return null;
-  const probeScale =
-    Number.isFinite(monitors[0].scaleFactor) && monitors[0].scaleFactor > 0
-      ? monitors[0].scaleFactor
-      : 1;
-  const halfPet = (petSizeLogical * probeScale) / 2;
-  const match = pickMonitorForPoint(petX + halfPet, petY + halfPet, monitors);
+  const match = pickMonitorForPetRect(petX, petY, petSizeLogical, monitors);
   const scale = Number.isFinite(match.scaleFactor) && match.scaleFactor > 0 ? match.scaleFactor : 1;
   const petPhys = Math.round(petSizeLogical * scale);
   const padPhys = Math.round(marginLogical * scale);
@@ -348,7 +370,7 @@ export function findWindowPerchTarget(
   const petCenterX = petX + petSizePhys / 2;
   const petBottomY = petY + petSizePhys;
   let best: WindowPerchTarget | null = null;
-  const minHeadroom = Math.round(petSizePhys * 0.5);
+  const minHeadroom = Math.round(petSizePhys * PERCH_ATTACH_HEADROOM_RATIO);
 
   for (const win of windows) {
     if (
@@ -362,11 +384,7 @@ export function findWindowPerchTarget(
       continue;
     }
     if (monitors && monitors.length > 0) {
-      const mon = pickMonitorForPoint(
-        win.x + win.width / 2,
-        win.y + Math.min(win.height / 2, 40),
-        monitors,
-      );
+      const mon = pickMonitorForWindowRect(win, monitors);
       if (win.y - mon.y < minHeadroom) continue;
     } else if (win.y >= 0 && win.y < minHeadroom) {
       continue;

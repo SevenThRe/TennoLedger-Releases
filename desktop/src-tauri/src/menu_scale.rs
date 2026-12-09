@@ -20,10 +20,12 @@ fn save_to_path(path:&Path,preferences:&MenuScale)->Result<(),String>{
  std::fs::rename(&temp,path).map_err(|e|e.to_string())?;Ok(())
 }
 #[tauri::command]
-pub fn warframe_menu_scale(app:tauri::AppHandle)->Result<MenuScale,String>{load(&app)}
+pub async fn warframe_menu_scale(app:tauri::AppHandle)->Result<MenuScale,String>{
+ tauri::async_runtime::spawn_blocking(move||load(&app)).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
-pub fn warframe_set_menu_scale(app:tauri::AppHandle,preferences:MenuScale)->Result<MenuScale,String>{
- let path=path(&app)?;save_to_path(&path,&preferences)?;Ok(preferences)
+pub async fn warframe_set_menu_scale(app:tauri::AppHandle,preferences:MenuScale)->Result<MenuScale,String>{
+ tauri::async_runtime::spawn_blocking(move||{let path=path(&app)?;save_to_path(&path,&preferences)?;Ok(preferences)}).await.map_err(|e|e.to_string())?
 }
 fn parse_config(text:&str)->Result<MenuScale,String>{
  let field=|key:&str|text.lines().filter_map(|line|line.trim().split_once('=')).filter(|(k,_)|k.trim()==key).map(|(_,v)|v.trim()).last();
@@ -47,9 +49,14 @@ pub fn ensure_initialized(app:&tauri::AppHandle){
  ensure_initialized_at(&target_path,&PathBuf::from(local).join("Warframe/EE.cfg"));
 }
 #[tauri::command]
-pub fn warframe_detect_menu_scale(app:tauri::AppHandle)->Result<MenuScale,String>{
- let file=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA unavailable")?).join("Warframe/EE.cfg");
- let value=detect_from_cfg(&file)?;warframe_set_menu_scale(app,value)
+pub async fn warframe_detect_menu_scale(app:tauri::AppHandle)->Result<MenuScale,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let file=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA unavailable")?).join("Warframe/EE.cfg");
+  let value=detect_from_cfg(&file)?;
+  let target=path(&app)?;
+  save_to_path(&target,&value)?;
+  Ok(value)
+ }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn game_settings_keep_modes_and_fractional_custom_scale(){assert_eq!(parse_config("Flash.FlashDrawScaleMode=MSM_CUSTOM\nFlash.FlashDrawScale=0.85").unwrap(),MenuScale{mode:"custom".into(),percent:85});assert_eq!(parse_config("Flash.FlashDrawScaleMode=MSM_MATCH_SCREEN").unwrap().mode,"legacy");assert_eq!(parse_config("unrelated=value").unwrap(),MenuScale::default());}

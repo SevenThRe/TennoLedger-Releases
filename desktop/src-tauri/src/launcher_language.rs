@@ -46,9 +46,13 @@ fn launcher_log_language() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn warframe_launcher_language() -> &'static str {
-    let language = registry_language().or_else(launcher_log_language);
-    ui_language(language.as_deref())
+pub async fn warframe_launcher_language() -> &'static str {
+    tauri::async_runtime::spawn_blocking(|| {
+        let language = registry_language().or_else(launcher_log_language);
+        ui_language(language.as_deref())
+    })
+    .await
+    .unwrap_or("en")
 }
 
 fn ui_language(language: Option<&str>) -> &'static str {

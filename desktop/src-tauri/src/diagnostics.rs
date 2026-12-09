@@ -324,10 +324,11 @@ impl RequestTrace {
     pub fn network(&mut self,error:&reqwest::Error){let mut event=self.event.clone();event.phase="uncertain".into();event.elapsed_ms=Some(self.start.elapsed().as_millis() as u64);event.fault=Some(if error.is_timeout(){"timeout"}else if error.is_connect(){"connection"}else{"transport"}.into());record(event);self.finished=true;}
 }
 impl Drop for RequestTrace{fn drop(&mut self){if !self.finished{let mut event=self.event.clone();event.phase="interrupted".into();event.elapsed_ms=Some(self.start.elapsed().as_millis() as u64);record(event);}}}
+fn log_status_snapshot()->Value{json!({"enabled":STORE.get().is_some(),"writeFailures":FAILURES.load(Ordering::Relaxed),"maxBytes":LIMIT*3,"automaticUpload":false})}
 #[tauri::command]
-pub fn diagnostics_client_event(kind:String,code:String,line:Option<u32>,column:Option<u32>){let mut event=Event::new("frontend",&kind);event.phase="error".into();event.fault=Some(code);event.line=line;event.column=column;event.source=Some("app_bundle".into());record(event);}
+pub async fn diagnostics_client_event(kind:String,code:String,line:Option<u32>,column:Option<u32>){let _=tauri::async_runtime::spawn_blocking(move||{let mut event=Event::new("frontend",&kind);event.phase="error".into();event.fault=Some(code);event.line=line;event.column=column;event.source=Some("app_bundle".into());record(event);}).await;}
 #[tauri::command]
-pub fn diagnostics_log_status()->Value{json!({"enabled":STORE.get().is_some(),"writeFailures":FAILURES.load(Ordering::Relaxed),"maxBytes":LIMIT*3,"automaticUpload":false})}
+pub async fn diagnostics_log_status()->Value{tauri::async_runtime::spawn_blocking(log_status_snapshot).await.unwrap_or_else(|_|log_status_snapshot())}
 #[tauri::command]
 pub fn diagnostics_open_logs()->Result<(),String>{
     let directory=STORE.get().ok_or_else(|| crate::i18n_error::code("DIAGNOSTICS_NOT_INITIALIZED"))?.lock().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_LOCK_BUSY"))?.directory.clone();
@@ -358,7 +359,7 @@ fn safe_status(value:&Value,keys:&[&str],platform:bool)->Value{
 fn build_report(mut events:Vec<Event>,version:&str,hash:&str,readiness:&Value,market:&Value)->Value{
     if events.len()>2000{events.drain(..events.len()-2000);}
     let events:Vec<_>=events.into_iter().map(Event::clean).collect();
-    json!({"schemaVersion":1,"generatedAt":chrono::Utc::now().to_rfc3339(),"appVersion":version,"portable":crate::portable::is_portable(),"executableSha256":hash,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,"logging":diagnostics_log_status(),"readiness":safe_status(readiness,&["collectorEnabled","helperAvailable","ocrAvailable","inventoryComplete"],false),"market":safe_status(market,&["connected","verified","remembered","hasSessionError","unavailable"],true),"events":events,"privacy":{"credentialsIncluded":false,"requestBodiesIncluded":false,"inventoryIncluded":false,"accountNamesIncluded":false,"automaticUpload":false}})
+    json!({"schemaVersion":1,"generatedAt":chrono::Utc::now().to_rfc3339(),"appVersion":version,"portable":crate::portable::is_portable(),"executableSha256":hash,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,"logging":log_status_snapshot(),"readiness":safe_status(readiness,&["collectorEnabled","helperAvailable","ocrAvailable","inventoryComplete"],false),"market":safe_status(market,&["connected","verified","remembered","hasSessionError","unavailable"],true),"events":events,"privacy":{"credentialsIncluded":false,"requestBodiesIncluded":false,"inventoryIncluded":false,"accountNamesIncluded":false,"automaticUpload":false}})
 }
 #[cfg(test)]mod tests{
     use super::*;

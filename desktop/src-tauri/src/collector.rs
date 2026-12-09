@@ -481,8 +481,10 @@ impl Collector {
                     helper.reset();
                     signals=Default::default();
                     due=std::time::Instant::now();
-                    if previous_pid.is_some() {
-                        this.0.lock().unwrap_or_else(|e|e.into_inner()).invalidate_account();
+                    if should_invalidate_on_pid_change(previous_pid, pid) {
+                        let mut r = this.0.lock().unwrap_or_else(|e|e.into_inner());
+                        r.invalidate_account();
+                        let _ = app.emit("collector-updated", &r.status);
                     }
                     previous_pid=pid;
                 }
@@ -813,25 +815,14 @@ impl Collector {
                     let mut reader = BufReader::new(stderr);
                     let mut logged_stderr_error = false;
                     loop {
-                        let mut raw_line = Vec::new();
-                        match reader.read_until(b'\n', &mut raw_line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let line_full = String::from_utf8_lossy(&raw_line);
-                                let line = if line_full.len() > STDERR_LINE_MAX_BYTES {
-                                    let mut end = STDERR_LINE_MAX_BYTES;
-                                    while end > 0 && !line_full.is_char_boundary(end) {
-                                        end -= 1;
-                                    }
-                                    &line_full[..end]
-                                } else {
-                                    line_full.as_ref()
-                                };
+                        match read_bounded_stderr_line(&mut reader, STDERR_LINE_MAX_BYTES) {
+                            Ok(None) | Err(_) => break,
+                            Ok(Some(line)) => {
                                 let mut r = stderr_collector.0.lock().unwrap_or_else(|e| e.into_inner());
                                 if r.generation != generation {
                                     break;
                                 }
-                                push_stderr_line(&mut r.stderr_ring, line);
+                                push_stderr_line(&mut r.stderr_ring, &line);
                                 if !logged_stderr_error && !line.trim().is_empty() {
                                     logged_stderr_error = true;
                                     crate::diagnostics::collector_worker_event("worker-stderr", None);
@@ -1061,12 +1052,68 @@ fn resolve_dev_rust_sidecar(manifest: &Path) -> Option<PathBuf> {
     .into_iter()
     .find(|p| p.is_file())
 }
+static COLLECTOR_TOGGLE_LOCK: Mutex<()> = Mutex::new(());
+
+fn should_invalidate_on_pid_change(previous_pid: Option<u32>, pid: Option<u32>) -> bool {
+    previous_pid.is_some() && pid.is_some() && previous_pid != pid
+}
+
+fn read_bounded_stderr_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut kept = Vec::new();
+    let mut saw_any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        saw_any = true;
+        let (consume, found_nl) = match buf.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (buf.len(), false),
+        };
+        if kept.len() < max_bytes {
+            let take = consume.min(max_bytes - kept.len());
+            kept.extend_from_slice(&buf[..take]);
+        }
+        reader.consume(consume);
+        if found_nl {
+            break;
+        }
+    }
+    if !saw_any {
+        return Ok(None);
+    }
+    trim_incomplete_utf8_tail(&mut kept);
+    Ok(Some(String::from_utf8_lossy(&kept).into_owned()))
+}
+
+fn trim_incomplete_utf8_tail(bytes: &mut Vec<u8>) {
+    let len = bytes.len();
+    if len == 0 {
+        return;
+    }
+    let min_start = len.saturating_sub(4);
+    let mut lead = len - 1;
+    while lead > min_start && (bytes[lead] & 0xC0) == 0x80 {
+        lead -= 1;
+    }
+    if let Err(err) = std::str::from_utf8(&bytes[lead..]) {
+        if err.error_len().is_none() {
+            bytes.truncate(lead);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn collector_status(state:tauri::State<Collector>)->Status {state.status()}
 #[tauri::command]
 pub async fn collector_set_enabled(enabled:bool,app:tauri::AppHandle)->Result<Status,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=crate::diagnostics::perf_scope("collector_set_enabled");
+        let _toggle_guard = COLLECTOR_TOGGLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state=app.state::<Collector>();
         let active = {
             let app_state = app.state::<AppState>();
@@ -1691,5 +1738,45 @@ pub fn collector_stderr_tail(state: tauri::State<Collector>) -> Vec<String> {
             r.status.safe_mode = true;
         }
         assert!(!collector.request_refresh());
+    }
+
+    #[test]
+    fn normal_game_exit_enters_grace_window_while_pid_switch_invalidates_immediately() {
+        assert!(!should_invalidate_on_pid_change(Some(100), None));
+        assert!(!should_invalidate_on_pid_change(None, Some(100)));
+        assert!(should_invalidate_on_pid_change(Some(100), Some(200)));
+
+        let collector = Collector::default();
+        let mut r = collector.0.lock().unwrap();
+        r.live_scope = Some("acct-1".into());
+        r.status.account_code = "saved".into();
+        r.status.observed_items = 42;
+        if should_invalidate_on_pid_change(Some(100), None) {
+            r.invalidate_account();
+        }
+        assert!(r.begin_game_exit());
+        assert!(r.game_exiting);
+        assert_eq!(r.live_scope.as_deref(), Some("acct-1"));
+        assert_eq!(r.status.observed_items, 42);
+    }
+
+    #[test]
+    fn bounded_stderr_reader_caps_memory_drains_line_and_trims_partial_utf8() {
+        let prefix = "a".repeat(510);
+        let huge = format!("{prefix}中文内容{}\nsecond\n", "x".repeat(20_000));
+        let mut reader = BufReader::new(huge.as_bytes());
+        let first = read_bounded_stderr_line(&mut reader, STDERR_LINE_MAX_BYTES)
+            .unwrap()
+            .unwrap();
+        assert!(first.len() <= STDERR_LINE_MAX_BYTES);
+        assert!(!first.contains('\u{FFFD}'));
+        assert_eq!(first, prefix);
+        let second = read_bounded_stderr_line(&mut reader, STDERR_LINE_MAX_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second, "second\n");
+        assert!(read_bounded_stderr_line(&mut reader, STDERR_LINE_MAX_BYTES)
+            .unwrap()
+            .is_none());
     }
 }

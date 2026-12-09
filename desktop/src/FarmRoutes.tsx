@@ -1682,7 +1682,7 @@ export default function FarmRoutes({
                 </div>
               </div>
 
-              {goalIds.length > 0 ? (
+              {goalIds.length > 0 && (
                 <div className="scWfPopupDrops">
                   <div className="scTipGoals">
                     {goalIds.slice(0, 4).map(gid => (
@@ -1692,10 +1692,6 @@ export default function FarmRoutes({
                       </span>
                     ))}
                   </div>
-                </div>
-              ) : (
-                <div className="scWfPopupHint">
-                  {L('滚轮放大或点击进入星球节点', 'Scroll up or click to zoom in')}
                 </div>
               )}
             </div>
@@ -1847,7 +1843,7 @@ export default function FarmRoutes({
                   })}
                   {node.itemIds.length > 4 && (
                     <div className="scTipMuted">
-                      +{node.itemIds.length - 4} {L('项 · 点击固定面板', 'more · click to pin')}
+                      +{node.itemIds.length - 4}
                     </div>
                   )}
                 </div>

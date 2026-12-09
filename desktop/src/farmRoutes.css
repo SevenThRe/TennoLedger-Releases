@@ -1008,15 +1008,6 @@
   color: rgba(206, 196, 166, 0.78);
 }
 
-.scWfPopupHint {
-  margin-top: 5px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(208, 184, 114, 0.16);
-  font-size: 11px;
-  color: rgba(212, 196, 150, 0.78);
-  letter-spacing: 0.04em;
-}
-
 /* ============================================================
    AUTHENTIC WARFRAME JUNCTION HOVER BAR & MISSION POPUP CARD
    ============================================================ */

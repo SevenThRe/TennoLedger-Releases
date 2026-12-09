@@ -56,6 +56,16 @@
 .rivenCapacity img{width:15px;height:15px;object-fit:contain}
 .windowContent .tradingPage .rivenInventoryCard .rivenTitle{font-size:21px;line-height:27px;margin:0;padding:0;min-height:0;display:block;width:auto;text-align:left}
 .windowContent .tradingPage .rivenInventoryCard .rivenTitle>small{font-size:11px;line-height:17px}
+.rivenGrade{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.rivenGrade img{width:20px;height:20px;flex:none;object-fit:contain}
+.rivenDialog .rivenDetailName{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:10px;padding-right:0}
+.rivenDialog .rivenDetailName>span,.rivenDialog .rivenDetailName>small{grid-column:1;min-width:0}
+.rivenDialog .rivenDetailName>.rivenQuality{position:static;grid-column:2;grid-row:1/span 2;align-self:start;justify-content:flex-end;margin:0;padding:0}
+.rivenDialog .rivenGrade{min-height:28px;padding:4px 8px;border-radius:7px;font-size:13px;line-height:18px}
+.rivenDialog .rivenGrade.Perfect{color:#e0c2ff;background:#ad80dd1f;border:1px solid #cfa4f75c}
+.rivenDialog .rivenGrade.Good{color:#a6dfc3;background:#7dc49f1a;border:1px solid #a6dfc355}
+.rivenDialog .rivenGrade.HasPotential{color:#e1cd8e;background:#ceb55e1a;border:1px solid #e1cd8e55}
+.rivenDialog .rivenGrade.Bad{color:#f0a4a9;background:#d77d851a;border:1px solid #f0a4a955}
 .windowContent .tradingPage .rivenQuality{justify-content:flex-start;gap:8px;margin:10px 0 0}
 .windowContent .tradingPage .rivenGrade{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:5px 9px;border-radius:7px;font-size:16px;line-height:22px}
 .windowContent .tradingPage .rivenGrade img{width:24px;height:24px;object-fit:contain}

@@ -56,6 +56,11 @@ const conditions:Record<string,string> = {
 };
 
 export function rivenChallengeText(c:RivenChallenge,language='zh-CN') {
+ if(c.id==='PREVEILED_ID'){
+  return language.startsWith('zh')
+   ?{group:'尚未生成挑战',description:'装备紫卡以揭示挑战'}
+   :{group:'Challenge not generated',description:'Equip this Riven to reveal its challenge'};
+ }
  const original={group:c.group,description:c.description};
  if(!language.startsWith('zh'))return original;
  const pair=challenges[c.id.replace(/^\/Lotus\/Types\/Challenges\//,'')];

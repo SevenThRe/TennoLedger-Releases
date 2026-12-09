@@ -14,7 +14,7 @@ export function marketDisplayName(item:Row,local:Row|undefined,language='zh-CN')
  const category=String(item.slug??'').replace(/_riven_mod_veiled$/,'');
  return category!==item.slug&&veiled[category]?veiled[category]+'紫卡（未揭示）':english;
 }
-export const marketSlug=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+export const marketSlug=(s:string)=>s.replace(/&/g,' and ').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
 export function marketCatalogResolver(catalog:Row[],marketSlugs:Record<string,string>={}){
  const byId=new Map<string,Row>(),byName=new Map<string,Row>();
  for(const item of catalog){

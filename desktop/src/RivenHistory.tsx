@@ -4,6 +4,7 @@ import * as echarts from './echartsLite';
 import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import {native} from './api';
+import {localizeBackendError} from './backendErrorModel';
 import {normalizeRivenHistory,rivenHistoryWindow,rivenHistoryAttributes,type RivenHistoryPoint} from './rivenHistoryModel';
 import {alecaRivenTag} from './rivenMergedModel';
 import {chartAnimationConfig} from './motionModel';
@@ -15,7 +16,7 @@ export default function RivenHistory({weaponSlug,name,en=false,names={}}:{weapon
  const motion=useMotion();
  const [rawResult,setResult]=useState<(Response&{points:RivenHistoryPoint[];attributes:ReturnType<typeof rivenHistoryAttributes>})|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[revision,setRevision]=useState(0),[period,setPeriod]=useState(90),[average,setAverage]=useState(true),[baseline,setBaseline]=useState(true),[zero,setZero]=useState(true),[expanded,setExpanded]=useState(false);
  const ref=useRef<HTMLDivElement>(null),chart=useRef<echarts.ECharts|null>(null);
- useEffect(()=>{setResult(null);setError('');if(!weaponSlug)return;if(!native){setError(en?'Open the desktop app for public history':'请在桌面程序读取公开历史');return;}let live=true;setLoading(true);void load(weaponSlug).then(value=>{if(value.weaponSlug!==weaponSlug)throw Error('历史来源武器不一致');const points=normalizeRivenHistory(value.data);if(live)setResult({...value,points,attributes:rivenHistoryAttributes(value.data)});}).catch(e=>{if(live)setError(String(e));}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[weaponSlug,revision,en]);
+ useEffect(()=>{setResult(null);setError('');if(!weaponSlug)return;if(!native){setError(en?'Open the desktop app for public history':'请在桌面程序读取公开历史');return;}let live=true;setLoading(true);void load(weaponSlug).then(value=>{if(value.weaponSlug!==weaponSlug)throw Error(en?'History source weapon mismatch':'历史来源武器不一致');const points=normalizeRivenHistory(value.data);if(live)setResult({...value,points,attributes:rivenHistoryAttributes(value.data)});}).catch(e=>{if(live)setError(localizeBackendError(e,en?'en':'zh'));}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[weaponSlug,revision,en]);
  const result=rawResult?.weaponSlug===weaponSlug?rawResult:null;
  const points=result?.points??[],range=useMemo(()=>rivenHistoryWindow(points,period),[result,period]);
  useEffect(()=>{if(!ref.current)return;const instance=echarts.init(ref.current);chart.current=instance;const resize=new ResizeObserver(()=>instance.resize());resize.observe(ref.current);return()=>{resize.disconnect();instance.dispose();chart.current=null;};},[]);

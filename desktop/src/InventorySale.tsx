@@ -16,6 +16,7 @@ import InventorySaleTooltip,{SALE_TOOLTIP_CLOSE_GRACE_MS,type SaleSafetyData} fr
 import {isInventoryAvailable,type DemandSnapshot} from './resourceDemand';
 import type {SaleRecipe} from './saleCrafting';
 import type {SaleMarketItem,SaleMarketOrder} from './saleOrderParts';
+import type {InventorySet} from './inventorySetsModel';
 import {subscribeMarketOrdersChanged} from './marketEvents';
 import {fetchJsonCached} from './staticDataCache';
 import {TabPill} from './MotionProvider';
@@ -36,7 +37,7 @@ type Sources=Parameters<typeof saleAvailability>[3];
 export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;items:Item[];snapshot:DemandSnapshot|null;en:boolean}){
  const session=useMarketSession();
  const {preferences:marketPrefs,update:updateMarketPrefs}=useMarketPreferences();
- const [data,setData]=useState<{recipes:SaleRecipe[];sources:Sources;ducats:Record<string,number>}|null>(null);
+ const [data,setData]=useState<{recipes:SaleRecipe[];sources:Sources;ducats:Record<string,number>;sets:InventorySet[]}|null>(null);
  const [account,setAccount]=useState<{key:string;revision:number;market:SaleMarketItem[];orders:SaleMarketOrder[]}|null>(null);
  const [saleMode,setSaleMode]=useState<SaleFilterMode>('all');
  const safeOnly=saleMode==='safe';
@@ -61,7 +62,8 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
   void Promise.all([
    fetchJsonCached<{recipes:SaleRecipe[];ducats?:Record<string,number>}>('/sale-crafting-index.json',unavailable),
    fetchJsonCached<Sources>('/mastery-sources.json',unavailable),
-  ]).then(([index,sources])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{}});}).catch(e=>{if(live)setError(String(e));});
+   fetchJsonCached<{sets?:InventorySet[]}>('/inventory-sets.json',unavailable).catch(()=>({sets:[]})),
+  ]).then(([index,sources,setsPayload])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{},sets:Array.isArray(setsPayload?.sets)?setsPayload.sets:[]});}).catch(e=>{if(live)setError(String(e));});
   return()=>{live=false;};
  },[enabled,en]);
  useEffect(()=>{
@@ -122,7 +124,7 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  const safety=useMemo(()=>{
   if(!enabled)return EMPTY_SAFETY;
   const rows=items.filter(i=>i.category==='component'&&!!data?.sources?.marketSlugs[i.id]).map(i=>({id:i.id,owned:snapshot?.counts[i.id]??0}));
-  return new Map(saleAvailability(rows,items,data?.recipes??null,data?.sources??null,snapshot,currentAccount?.market??null,currentAccount?.orders??null,onlyFavorites).map(r=>[r.id,{...r,onlyFavorites}]));
+  return new Map(saleAvailability(rows,items,data?.recipes??null,data?.sources??null,snapshot,currentAccount?.market??null,currentAccount?.orders??null,onlyFavorites,data?.sets??null).map(r=>[r.id,{...r,onlyFavorites}]));
  },[enabled,items,snapshot,data,currentAccount,onlyFavorites]);
  const listedBySlug=useMemo(()=>enabled&&currentAccount?buildListedBySlug(currentAccount.market,currentAccount.orders):null,[enabled,currentAccount]);
  const listedForItem=useMemo(()=>(id:string,explicitSlug?:string):number|null=>resolveListedForItem(id,safety,listedBySlug,tradeSlugs,explicitSlug),[safety,listedBySlug,tradeSlugs]);

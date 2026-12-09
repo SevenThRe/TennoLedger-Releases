@@ -1,5 +1,5 @@
 import {loadMarketPrices,useMarketPrices} from './useMarketPrices';
-import {saleValuation} from './saleValuation';
+import {inventoryEstimate} from './saleValuation';
 import {useAppPreferences} from './useAppPreferences';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
@@ -84,7 +84,7 @@ export default function InventorySets({items,snapshot,en,search,preferences,onFa
   celebrateTimersRef.current.clear();
  },[]);
  const rows=useMemo(()=>setStates.map(({set,state})=>{const parent=set.parentId?items.get(set.parentId):undefined;const name=parent?itemName(parent,en)+' '+L('套装','Set'):set.name;return {set,name,price:quotes[set.slug]??null,...state};}).filter(r=>searchText(search,r.name,r.set.name,r.set.slug,...(r.set.parts??[]).map(p=>{const i=items.get(p.itemId);return i?itemName(i,en):p.name??p.slug;}))&&(!rowFilter||rowFilter(r))&&(!favoritesOnly||!!r.set.parentId&&!!snapshot?.favorites.includes(r.set.parentId))&&(filter==='all'||filter==='ready'&&r.ready!==null&&r.ready>0||filter==='partial'&&r.completion!==null&&r.completion>0&&r.completion<1||filter==='unknown'&&r.ready===null)).sort((a,b)=>compareInventorySets(a,b,preferences)),[setStates,items,snapshot,en,search,quotes,preferences,filter,favoritesOnly,rowFilter]);
- const totals=saleValuation(rows.map(row=>({quantity:row.ready,price:row.price})));
+ const totals=inventoryEstimate(rows.map(row=>({quantity:row.ready,price:row.price})));
  useEffect(()=>onTotals?.(totals.total),[totals.total,onTotals]);
  const {items:visibleRows,limited:resultsLimited}=inventorySetResultWindow(rows,appPreferences.fullInventoryExperienceEnabled,showAllMatches),displayCount=visibleRows.length;
  useEffect(()=>{setLimit(60);setShowAllMatches(false);},[search,preferences.order,preferences.descending,filter,favoritesOnly]);

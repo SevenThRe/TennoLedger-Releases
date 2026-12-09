@@ -273,6 +273,9 @@ function trimLowerBuyOutliers(offers:Offer[]):{kept:Offer[];trimmed:number}{
    return {kept:out.slice(0,i),trimmed:out.length-i};
   }
  }
+ if(out.length===2&&out[1].price<=out[0].price*0.5&&out[0].price-out[1].price>=8){
+  return {kept:out.slice(0,1),trimmed:1};
+ }
  return {kept:out,trimmed:0};
 }
 
@@ -324,13 +327,17 @@ function cleanSellOffers(raw:Offer[],antiSpoof:boolean):{credible:Offer[];filter
   return {credible:trimUpperSellOutliers(pool).kept.slice(0,5),filtered:0};
  }
 
- // 1. Coordinated multi-account lowball cliff detection FIRST (before upper-outlier trimming so real sellers behind bait aren't mistaken for upper outliers).
+ // Only strip a leading lowball prefix when the surviving non-outlier cluster strictly outnumbers it.
  if(pool.length>=3){
   const maxCheck=Math.min(3,pool.length-2);
   let cutIndex=-1;
   for(let i=0;i<maxCheck;i++){
    if(isLowballCliff(pool[i].price,pool[i+1].price)){
-    cutIndex=i+1;
+    const cut=i+1;
+    const tail=trimUpperSellOutliers(pool.slice(cut)).kept;
+    if(tail.length>=2&&tail.length>cut){
+     cutIndex=cut;
+    }
    }
   }
   if(cutIndex>0){
@@ -374,13 +381,17 @@ function cleanBuyOffers(raw:Offer[],antiSpoof:boolean):{credible:Offer[];filtere
   return {credible:trimLowerBuyOutliers(pool).kept.slice(0,5),filtered:0};
  }
 
- // 1. Coordinated highball buy bait detection FIRST.
+ // Only strip a leading highball prefix when the surviving non-outlier cluster strictly outnumbers it.
  if(pool.length>=3){
   const maxCheck=Math.min(3,pool.length-2);
   let cutIndex=-1;
   for(let i=0;i<maxCheck;i++){
    if(isHighballCliff(pool[i].price,pool[i+1].price)){
-    cutIndex=i+1;
+    const cut=i+1;
+    const tail=trimLowerBuyOutliers(pool.slice(cut)).kept;
+    if(tail.length>=2&&tail.length>cut){
+     cutIndex=cut;
+    }
    }
   }
   if(cutIndex>0){
@@ -552,15 +563,29 @@ export function evaluateBulkReprice(
 
  const stats=pickReferencePrice(cleaned.credible,order.type,strategy.reference);
  const offset=effectiveOffsetForOrder(order,strategy);
- const floor=clampRepriceMinFloor(strategy.minPlatinumFloor,1);
+ const floor=order.type==='sell'?clampRepriceMinFloor(strategy.minPlatinumFloor,1):1;
  let rawTarget=Math.max(floor,Math.min(MAX_PLATINUM,Math.round(stats.referencePrice+offset)));
 
- // Cross-side clamp after offset so offset (-1P / +1P) never crosses the opposite credible book.
  if(strategy.antiSpoofProtection&&oppositeAnchor!==null){
   if(order.type==='sell'&&rawTarget<=oppositeAnchor){
    rawTarget=Math.max(floor,oppositeAnchor+1);
   }else if(order.type==='buy'&&rawTarget>=oppositeAnchor){
-   rawTarget=Math.max(floor,oppositeAnchor-1);
+   if(oppositeAnchor<=1){
+    return {
+     targetPrice:null,
+     rawTargetPrice:rawTarget,
+     ...stats,
+     credibleCount:cleaned.credible.length,
+     filteredOutliers,
+     oppositeAnchor,
+     guardrail:'cross-side-inversion',
+     reasonZh:`盘口异常：即时卖价仅 ${oppositeAnchor}P，无法设置更低买价，已跳过`,
+     reasonEn:`Inverted book: credible sell is ${oppositeAnchor}p; cannot bid lower, skipped`,
+     detailZh:`对向锚点 ${oppositeAnchor}P`,
+     detailEn:`Opposite anchor ${oppositeAnchor}p`,
+    };
+   }
+   rawTarget=Math.max(1,oppositeAnchor-1);
   }
  }
 
@@ -681,7 +706,7 @@ export function evaluateScalarReprice(
   return emptyEvaluation('no-quotes','没有可用的相同规格报价','No matching quote available');
  }
  const offset=effectiveOffsetForOrder(order,strategy);
- const floor=clampRepriceMinFloor(strategy.minPlatinumFloor,1);
+ const floor=order.type==='sell'?clampRepriceMinFloor(strategy.minPlatinumFloor,1):1;
  const rawTarget=Math.max(floor,Math.min(MAX_PLATINUM,Math.round(basePrice+offset)));
  const detailZh=`缓存基准 ${basePrice}P`;
  const detailEn=`Cached ref ${basePrice}p`;

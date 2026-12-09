@@ -20,7 +20,26 @@ export function marketExtras(item:Item,input:MarketExtras,quantity:number):Marke
  if(item.bulkTradable){const count=input.perTrade;if(!Number.isInteger(count)||count!<1||count!>6||count!>quantity)throw Error('每组数量须为 1–6，且不能超过订单数量');result.perTrade=count;}
  return result;
 }
-export function marketSubtypeLabel(value:string){return ({intact:'完整',exceptional:'优良',flawless:'无暇',radiant:'光辉',unrevealed:'未揭示',revealed:'已揭示'} as Record<string,string>)[value]??value;}
+export function marketSubtypeLabel(value:string){
+ return ({
+  intact:'完整',
+  exceptional:'优良',
+  flawless:'无暇',
+  radiant:'光辉',
+  unrevealed:'未揭示',
+  revealed:'已揭示',
+  blueprint:'蓝图',
+  crafted:'成品',
+  small:'小型',
+  medium:'中型',
+  large:'大型',
+  regular:'普通',
+  atragraph:'特绘',
+  basic:'基础',
+  adorned:'装饰',
+  magnificent:'华丽',
+ } as Record<string,string>)[value]??value;
+}
 export function marketTradeDefaults(item:Item,order?:MarketExtras&{rank?:number;platinum?:number}){
  const extras=defaultMarketExtras(item);
  if(order)for(const key of Object.keys(extras) as (keyof MarketExtras)[])if(order[key]!=null)Object.assign(extras,{[key]:order[key]});

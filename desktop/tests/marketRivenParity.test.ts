@@ -315,6 +315,7 @@ test('RivenMonitor renders ThemeSelect, wires useEscapeHandler, and exposes inli
     './appToast': {showSuccessToast: () => {}, showErrorToast: () => {}},
     './api': {native: true},
     './MarketAccount': {useMarketSession: () => ({connected: true, ingameName: 'Tenno', platform: 'pc'})},
+    './backendErrorModel': {localizeBackendError: (e: unknown) => String(e)},
     './AccountProvider': {useAccounts: () => ({scope: 'acc-1', ready: true, switching: false})},
     './rivenMonitorModel': {
       RivenMonitorEngine: class {

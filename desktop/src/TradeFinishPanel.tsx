@@ -37,7 +37,7 @@ function pruneReceipts(map:Record<string,Receipt>,now=Date.now()):Record<string,
 }
 function receipts(key:string):Record<string,Receipt>{try{const v=JSON.parse(localStorage.getItem(key)??'{}');return v&&typeof v==='object'&&!Array.isArray(v)?pruneReceipts(v as Record<string,Receipt>):{};}catch{return {};}}
 export default function TradeFinishPanel({session,platform,market,onRefresh,onRunning,disabled,initialEvent,focusEvent=null,autoTrusted=false,compact=false,readOnly=false}:{autoTrusted?:boolean;initialEvent?:unknown;focusEvent?:TradeFinishFocus|null;compact?:boolean;readOnly?:boolean;session:MarketSession;platform:string;market:FinishMarketItem[];onRefresh:()=>Promise<void>;onRunning:(v:boolean)=>void;disabled:boolean}){
- const {i18n}=useTranslation(),L=(zh:string,en:string)=>i18n.language.startsWith('en')?en:zh;
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
  const {reduced}=useMotion();
 
  const {preferences:marketPrefs}=useMarketPreferences();
@@ -104,7 +104,7 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
   const run=++generation.current,context={...ctx},scope=accounts.scope,expectedGeneration=session.sessionGeneration??null;
   try{const profile=accounts.profiles.find(p=>p.accountScope===scope)?.name;if(profile&&session.ingameName&&profile.toLowerCase()!==session.ingameName.toLowerCase())throw Error(L("游戏资料与市场账号不同，请先切换为同一账号","The game profile and market account differ. Switch to the same account first."));const live=decode((await request(context,'mine','',{},expectedGeneration)).data);if(!alive.current||run!==generation.current||!sameBulkContext(context,current.current.ctx)||scope!==current.current.scope)return;
    const next:FinishCandidate='capturedAt' in trade?gameTradeCandidate(trade):{id:trade.id,accountScope:scope,occurredAt:trade.ts,confirmed:true,side:trade.side,partner:trade.partner,platinum:trade.platinum,items:[{itemId:trade.itemId,quantity:trade.quantity}]};
-   const found=matchTradeFinish(next,live,market,sets,Date.now(),scope);setOrders(live);setCandidate(next);setMatch(found);if(found.status==='matched'){const nextPlan=buildTradeFinishPlan(next,found,context,crypto.randomUUID());const excluded=new Set(found.matches.map(m=>m.order.id)),alternative=automatic?matchTradeFinish(next,live.filter(o=>!excluded.has(o.id)),market,sets,Date.now(),scope):null;autoPlanId.current=automatic&&autoTradeExact(next,found)&&alternative?.status!=='matched'&&alternative?.status!=='ambiguous'?nextPlan.id:null;setPlan(nextPlan);}
+   const found=matchTradeFinish(next,live,market,sets,Date.now(),scope,en);setOrders(live);setCandidate(next);setMatch(found);if(found.status==='matched'){const nextPlan=buildTradeFinishPlan(next,found,context,crypto.randomUUID(),en);const excluded=new Set(found.matches.map(m=>m.order.id)),alternative=automatic?matchTradeFinish(next,live.filter(o=>!excluded.has(o.id)),market,sets,Date.now(),scope,en):null;autoPlanId.current=automatic&&autoTradeExact(next,found)&&alternative?.status!=='matched'&&alternative?.status!=='ambiguous'?nextPlan.id:null;setPlan(nextPlan);}
   }catch(e){if(run===generation.current)setError(String(e));}finally{lock.current=false;if(alive.current)setPanelBusy(false);}
  }
  const previewRef=useRef(preview);previewRef.current=preview;
@@ -149,11 +149,11 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
   handledPreviewSeq.current=focusEvent.seq;
   void previewRef.current(resolved.event,false);
  },[compact,focusEvent?.seq,focusEvent?.eventId,gameEvents,done,disabled,busy,ctx.accountId,market.length,setsReady]);
- function rematch(){if(!candidate)return;const next={...candidate,items:candidate.items.map(i=>({...i,...(rank!==''?{rank:Number(rank)}:{})}))};const found=matchTradeFinish(next,orders,market,sets,Date.now(),accounts.scope);setCandidate(next);setMatch(found);setPlan(found.status==='matched'?buildTradeFinishPlan(next,found,ctx,crypto.randomUUID()):null);}
+ function rematch(){if(!candidate)return;const next={...candidate,items:candidate.items.map(i=>({...i,...(rank!==''?{rank:Number(rank)}:{})}))};const found=matchTradeFinish(next,orders,market,sets,Date.now(),accounts.scope,en);setCandidate(next);setMatch(found);setPlan(found.status==='matched'?buildTradeFinishPlan(next,found,ctx,crypto.randomUUID(),en):null);}
  function manual(){
   if(!candidate||candidate.side==='exchange'||!manualConfirmed)return;const order=orders.find(o=>o.id===manualId),item=market.find(m=>m.id===order?.itemId);
   if(!order||!item||!Number.isSafeInteger(manualQuantity)||manualQuantity<1||manualQuantity>order.quantity)return;
-  const found:FinishMatch={status:'matched',reason:L("用户核对后指定的确切订单","Exact order selected after user review"),matches:[{order,market:item,quantity:manualQuantity}]};setMatch(found);setPlan({...buildTradeFinishPlan(candidate,found,ctx,crypto.randomUUID()),completeEvent:candidate.items.length===1&&candidate.items[0].quantity===manualQuantity});
+  const found:FinishMatch={status:'matched',reason:L("用户核对后指定的确切订单","Exact order selected after user review"),matches:[{order,market:item,quantity:manualQuantity}]};setMatch(found);setPlan({...buildTradeFinishPlan(candidate,found,ctx,crypto.randomUUID(),en),completeEvent:candidate.items.length===1&&candidate.items[0].quantity===manualQuantity});
  }
  async function execute(auto?:{current:()=>boolean;guard:(pending:readonly BulkOrder[])=>Promise<boolean>}){
   if(!auto){autoTimer.current?.cancel();autoPlanId.current=null;}

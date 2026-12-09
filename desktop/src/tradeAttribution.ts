@@ -65,7 +65,10 @@ function enrichCatalogComponents(items:readonly AnalyticsCatalogItem[]):Map<stri
 export function attributeTrades(trades:readonly Trade[],exchanges:readonly Exchange[],items:readonly AnalyticsCatalogItem[],market:readonly MarketRankingRow[]|null){
  const catalog=enrichCatalogComponents(items);
  const bySlug=new Map((market??[]).map(item=>[item.slug,item]));
- const sets=(market??[]).filter(item=>item.i18n.en?.name?.endsWith(' Set'));
+ const sets=(market??[])
+  .filter(item=>item.i18n.en?.name?.endsWith(' Set'))
+  .map(item=>({item,base:item.i18n.en!.name!.slice(0,-4)}))
+  .sort((a,b)=>b.base.length-a.base.length);
  const resolve=marketCatalogResolver([...catalog.values()]);
  const projected:Trade[]=[];const unresolved:Exchange[]=[];
  const rivenItem=(id:string):AnalyticsCatalogItem|undefined=>{
@@ -80,7 +83,13 @@ export function attributeTrades(trades:readonly Trade[],exchanges:readonly Excha
   const riven=rivenItem(trade.itemId);
   if(riven){catalog.set(riven.id,riven);return {...trade,name:riven.name,category:'riven'};}
   const local=catalog.get(trade.itemId),name=local?.name??trade.name;
-  const set=multiple?sets.find(item=>name.includes(item.i18n.en!.name!.replace(' Set',''))):undefined;
+  const set=multiple?sets.find(({base})=>{
+   const idx=name.indexOf(base);
+   if(idx<0)return false;
+   const before=idx===0||!/[a-z0-9]/i.test(name[idx-1]);
+   const after=idx+base.length===name.length||!/[a-z0-9]/i.test(name[idx+base.length]);
+   return before&&after;
+  })?.item:undefined;
   const match=set??bySlug.get(marketSlug(name));
   if(!match)return {...trade,name};
   const id='market:'+match.slug,base=resolve(match);

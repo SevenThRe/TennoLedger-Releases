@@ -414,7 +414,7 @@
 }
 
 /* ============================================================
-   FULL-BLEED FLOATING WARFRAME NAVIGATION HUD OVERLAYS
+   FULL-BLEED FLOATING WARFRAME OROKIN-GOLD NAVIGATION HUD
    ============================================================ */
 .scHudTopLeft {
   position: absolute;
@@ -423,7 +423,7 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -433,8 +433,9 @@
   right: 12px;
   z-index: 6;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
 }
 
 .scHudBottomLeft {
@@ -445,18 +446,18 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 10px;
-  border-radius: 2px;
-  border: 1px solid rgba(186, 224, 240, 0.18);
-  background: rgba(5, 13, 20, 0.72);
+  padding: 5px 11px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.42);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 11px;
-  letter-spacing: 0.06em;
-  color: rgba(196, 222, 236, 0.82);
+  letter-spacing: 0.08em;
+  color: #cbb87c;
 }
 
 .scHudBottomLeft b {
-  color: #ffffff;
+  color: #f6f0dc;
   font-weight: 600;
 }
 
@@ -495,47 +496,43 @@
   right: 320px;
 }
 
-/* Authentic Warframe Rectangular Dark-Glass Navigation Buttons */
+/* Authentic Warframe Orokin-Gold Framed Navigation Buttons */
 .scWfBtn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.32);
-  background: rgba(7, 17, 25, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: #e6f3f9;
+  color: #e6d7a6;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .scWfBtn:hover:not(:disabled),
 .scWfBtn.is-active {
-  background: rgba(24, 52, 70, 0.9);
-  border-color: rgba(139, 224, 255, 0.82);
-  color: #ffffff;
-}
-
-.scWfBtn.is-accent {
-  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 76%, rgba(8, 18, 28, 0.9));
-  border-color: var(--color-tab-lighter, #a68df2);
-  color: #ffffff;
+  background: rgba(44, 38, 22, 0.92);
+  border-color: #ecd68a;
+  color: #fff8df;
+  box-shadow: inset 0 -2px 0 #dec678;
 }
 
 .scWfBtn.is-emphasis {
-  background: rgba(232, 242, 248, 0.94);
-  border-color: #ffffff;
-  color: #09131c;
+  background: rgba(24, 22, 16, 0.94);
+  border-color: rgba(234, 212, 138, 0.85);
+  color: #f4e2a0;
 }
 
 .scWfBtn.is-emphasis:hover {
-  background: #ffffff;
-  color: #040a10;
+  background: rgba(226, 202, 126, 0.22);
+  border-color: #fff0b8;
+  color: #ffffff;
 }
 
 .scWfBtn:disabled {
@@ -552,7 +549,7 @@
 .scWfBtn em {
   font-style: normal;
   font-size: 10.5px;
-  color: #8be0ff;
+  color: #f3dc8d;
 }
 
 .scWfIconBtn {
@@ -561,19 +558,19 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.28);
-  background: rgba(7, 17, 25, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.44);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: #d4e8f4;
+  color: #decb8e;
   flex: none;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .scWfIconBtn:hover:not(:disabled) {
-  background: rgba(24, 52, 70, 0.9);
-  border-color: rgba(139, 224, 255, 0.8);
-  color: #ffffff;
+  background: rgba(44, 38, 22, 0.92);
+  border-color: #ecd68a;
+  color: #fff8df;
 }
 
 .scWfIconBtn:disabled {
@@ -589,7 +586,7 @@
   gap: 4px;
 }
 
-/* Squad-style Compact Goal Portrait Tiles (Top-Left, exact Warframe Squad bar aesthetic) */
+/* Squad-style Compact Goal Portrait Tiles (Top-Left, Warframe Gold Frame) */
 .scSquadBar {
   display: inline-flex;
   align-items: center;
@@ -601,24 +598,24 @@
   width: 30px;
   height: 30px;
   padding: 2px;
-  border-radius: 2px;
-  border: 1px solid rgba(198, 228, 242, 0.3);
-  background: rgba(8, 19, 28, 0.82);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.42);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 6px));
   display: grid;
   place-items: center;
   overflow: hidden;
-  transition: border-color 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .scSquadTile:hover {
-  border-color: #ffffff;
+  border-color: #f2de96;
   transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .scSquadTile.is-focused {
-  border-color: #8be0ff;
-  box-shadow: 0 0 10px rgba(139, 224, 255, 0.52);
+  border-color: #f2de96;
+  box-shadow: 0 0 10px rgba(232, 206, 122, 0.5);
 }
 
 .scSquadTile.is-done {
@@ -652,7 +649,7 @@
   width: 100%;
   height: 100%;
   transform-origin: left center;
-  background: #8be0ff;
+  background: #e2cb7e;
 }
 
 .scSquadTile.is-done .scSquadProg i {
@@ -663,7 +660,7 @@
 .scPlanetHudBar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .scPlanetCrumb {
@@ -672,188 +669,312 @@
   gap: 7px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.22);
-  background: rgba(6, 15, 22, 0.78);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.44);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
   font-size: 12px;
   letter-spacing: 0.14em;
+  color: #f2e2a8;
 }
 
 .scProgressTag {
   font-size: 10.5px;
   letter-spacing: 0;
   padding: 1px 6px;
-  border-radius: 2px;
-  background: rgba(139, 224, 255, 0.16);
-  color: #cbeeff;
+  border-radius: 1px;
+  background: rgba(208, 184, 114, 0.16);
+  border: 1px solid rgba(208, 184, 114, 0.34);
+  color: #f3df96;
 }
 
-/* Top-Right Filter & Realm Switcher (Duviri / Railjack / 1999 / Market / Relics) */
+/* Top-Left Orokin-Gold Segmented Switch (Workflow / 3D Star Chart) */
 .scFilterSeg {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(6, 15, 22, 0.8);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.88);
   backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  gap: 2px;
+  overflow: hidden;
 }
 
 .scFilterSeg button {
-  height: 22px;
-  padding: 0 7px;
+  height: 26px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 2px;
+  border-right: 1px solid rgba(208, 184, 114, 0.24);
+  border-radius: 0;
   background: transparent;
-  color: rgba(196, 222, 236, 0.78);
-  font-size: 10.5px;
+  color: rgba(214, 198, 148, 0.78);
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.08em;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.scFilterSeg button:last-child {
+  border-right: 0;
+}
+
+.scFilterSeg button:hover {
+  color: #fff6d6;
+  background: rgba(208, 184, 114, 0.12);
 }
 
 .scFilterSeg button[aria-pressed='true'] {
-  background: rgba(34, 72, 94, 0.88);
-  color: #ffffff;
+  background: rgba(208, 184, 114, 0.2);
+  color: #f6e4a2;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
 }
 
-.scRealmStrip {
+/* Top-Right Row 1: Warframe Continuous Gold World-State Status Bar */
+.scWfWorldBar {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  align-items: stretch;
+  height: 28px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.5);
+  background: rgba(11, 13, 21, 0.9);
+  backdrop-filter: blur(var(--motion-blur-sm, 8px));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
 }
 
-.scRealmBtn {
+.scWfBarGroup {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.scWfBarSegBtn {
+  height: 100%;
+  padding: 0 9px;
+  border: 0;
+  border-right: 1px solid rgba(208, 184, 114, 0.22);
+  border-radius: 0;
+  background: transparent;
+  color: rgba(214, 198, 148, 0.76);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.scWfBarSegBtn:hover {
+  background: rgba(208, 184, 114, 0.12);
+  color: #fff6d6;
+}
+
+.scWfBarSegBtn[aria-pressed='true'] {
+  background: rgba(208, 184, 114, 0.2);
+  color: #f6e4a2;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
+}
+
+.scWfBarCell {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(6, 15, 22, 0.8);
-  backdrop-filter: blur(var(--motion-blur-sm, 8px));
-  color: rgba(210, 232, 244, 0.86);
-  font-size: 11px;
-  font-weight: 500;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-left: 1px solid rgba(208, 184, 114, 0.28);
+  border-radius: 0;
+  background: transparent;
+  color: #e2d19a;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
   white-space: nowrap;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.scRealmBtn:hover,
-.scRealmBtn.is-active {
-  border-color: #8be0ff;
-  background: rgba(20, 48, 66, 0.9);
+.scWfBarGroup + .scWfBarCell {
+  border-left-color: rgba(208, 184, 114, 0.42);
+}
+
+.scWfBarCell:hover:not(:disabled),
+.scWfBarCell.is-active {
+  background: rgba(208, 184, 114, 0.2);
+  color: #fff7dc;
+  box-shadow: inset 0 -2px 0 #e2cb7e;
+}
+
+.scWfBarCell.is-sync {
+  background: rgba(208, 184, 114, 0.14);
+  color: #f5e29e;
+}
+
+.scWfBarCell.is-sync:hover:not(:disabled) {
+  background: rgba(226, 200, 120, 0.28);
   color: #ffffff;
 }
 
-.scRealmBtn.has-drops {
-  border-color: rgba(244, 211, 140, 0.42);
-}
-
-.scRealmBtn img {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  flex: none;
-}
-
-.scRealmBtn b {
-  font-size: 10.5px;
-  color: #f4d38c;
-}
-
-/* ============================================================
-   FLOATING WARFRAME MISSION / PLANET HOVER CARD
-   ============================================================ */
-.scMissionTooltip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 244px;
-  z-index: 9;
-  padding: 9px 11px;
-  border-radius: 2px;
-  border: 1px solid rgba(190, 226, 244, 0.34);
-  border-left: 3px solid #8be0ff;
-  background: rgba(6, 16, 24, 0.92);
-  backdrop-filter: blur(var(--motion-blur-md, 12px));
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.scTipHead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-}
-
-.scTipHead strong {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.scTipHead > span {
-  font-size: 10px;
-  color: #f4d38c;
-  white-space: nowrap;
-}
-
-.scTipHead > span.is-done {
+.scWfBarCell.is-done b {
   color: #93d9b8;
 }
 
-.scTipMissionIcon {
-  width: 16px;
-  height: 16px;
+.scWfBarCell:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.scWfBarCell img {
+  width: 13px;
+  height: 13px;
   object-fit: contain;
   flex: none;
 }
 
+.scWfBarCell b {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f6e4a2;
+}
+
+/* Top-Right Row 2: Warframe Illustrated Realm Cards (Duviri / Railjack / 1999) */
+.scRealmCardStrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.scRealmBannerCard {
+  position: relative;
+  width: 112px;
+  height: 46px;
+  padding: 0;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.56);
+  background: #0d111b;
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.58),
+    inset 0 0 0 1px rgba(255, 240, 190, 0.08);
+  overflow: hidden;
+  transition: border-color 130ms ease, box-shadow 130ms ease, transform 130ms ease;
+}
+
+.scRealmBannerCard:hover {
+  border-color: #f4df96;
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.72),
+    0 0 12px rgba(232, 206, 122, 0.32);
+  transform: translateY(var(--motion-t2-lift, -1px));
+}
+
+.scRealmBannerCard.is-active {
+  border-color: #fff0b8;
+  box-shadow:
+    0 0 14px rgba(232, 206, 122, 0.45),
+    inset 0 -2px 0 #f4df96;
+}
+
+.scRealmBannerCard.has-drops {
+  border-color: rgba(234, 210, 134, 0.78);
+}
+
+.scRealmCardArt {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  opacity: 0.88;
+  transition: transform 220ms ease, opacity 140ms ease;
+}
+
+.scRealmBannerCard.is-crest {
+  background: radial-gradient(circle at 50% 42%, rgba(44, 62, 68, 0.78), rgba(11, 14, 22, 0.96) 74%);
+}
+
+.scRealmBannerCard.is-crest .scRealmCardArt {
+  object-fit: contain;
+  padding: 5px 18px 12px;
+  opacity: 0.92;
+}
+
+.scRealmBannerCard:hover .scRealmCardArt {
+  opacity: 1;
+}
+
+.scRealmCardScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to top,
+    rgba(9, 11, 18, 0.92) 0%,
+    rgba(9, 11, 18, 0.34) 48%,
+    rgba(9, 11, 18, 0.08) 100%
+  );
+  pointer-events: none;
+}
+
+.scRealmCardLabel {
+  position: absolute;
+  left: 7px;
+  bottom: 4px;
+  z-index: 1;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #f2e2a8;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+}
+
+.scRealmCardCount {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  z-index: 1;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 1px;
+  border: 1px solid rgba(236, 214, 138, 0.72);
+  background: rgba(14, 16, 24, 0.88);
+  font-size: 10px;
+  font-weight: 700;
+  color: #f8e6a8;
+}
+
+/* ============================================================
+   SHARED POPUP DROP / GOAL CHIPS
+   ============================================================ */
 .scTipGoals {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 
 .scTipGoalChip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 3px;
-  border-radius: 2px;
-  background: rgba(20, 42, 58, 0.8);
-  font-size: 10.5px;
-  color: #e2f2fa;
+  gap: 5px;
+  padding: 2px 7px 2px 3px;
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.28);
+  background: rgba(208, 184, 114, 0.09);
+  font-size: 11px;
+  color: #f2ead2;
 }
 
 .scTipThumb {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .scTipThumb img {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   object-fit: contain;
-}
-
-.scTipDrops {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .scTipDropRow {
@@ -884,7 +1005,16 @@
 
 .scTipMuted {
   font-size: 10.5px;
-  color: rgba(186, 214, 230, 0.78);
+  color: rgba(206, 196, 166, 0.78);
+}
+
+.scWfPopupHint {
+  margin-top: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(208, 184, 114, 0.16);
+  font-size: 11px;
+  color: rgba(212, 196, 150, 0.78);
+  letter-spacing: 0.04em;
 }
 
 /* ============================================================
@@ -1023,10 +1153,10 @@
   font-weight: 600;
   letter-spacing: 0.05em;
   padding: 2px 6px;
-  border-radius: 2px;
-  background: rgba(74, 224, 255, 0.14);
-  border: 1px solid rgba(94, 232, 255, 0.45);
-  color: #82f0ff;
+  border-radius: 1px;
+  background: rgba(208, 184, 114, 0.14);
+  border: 1px solid rgba(208, 184, 114, 0.52);
+  color: #f4df96;
   white-space: nowrap;
 }
 
@@ -1093,29 +1223,33 @@
   z-index: 8;
   display: flex;
   flex-direction: column;
-  border-radius: 3px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(7, 17, 25, 0.93);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.94);
   backdrop-filter: blur(var(--motion-blur-lg, 14px));
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.72);
   overflow: hidden;
 }
 
 .scBriefingDrawer {
   position: absolute;
-  top: 46px;
+  top: 96px;
   right: 12px;
   bottom: 12px;
   width: 298px;
   z-index: 8;
   display: flex;
   flex-direction: column;
-  border-radius: 3px;
-  border: 1px solid rgba(190, 224, 240, 0.24);
-  background: rgba(7, 17, 25, 0.92);
+  border-radius: 1px;
+  border: 1px solid rgba(208, 184, 114, 0.46);
+  background: rgba(11, 13, 21, 0.94);
   backdrop-filter: blur(var(--motion-blur-lg, 14px));
-  box-shadow: -10px 12px 34px rgba(0, 0, 0, 0.58);
+  box-shadow: -10px 12px 34px rgba(0, 0, 0, 0.68);
   overflow: hidden;
+}
+
+.scBriefingDrawer.is-planet {
+  top: 46px;
 }
 
 .scDrawerHead {
@@ -1124,8 +1258,9 @@
   justify-content: space-between;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(190, 224, 240, 0.14);
-  background: rgba(12, 26, 36, 0.9);
+  border-bottom: 1px solid rgba(208, 184, 114, 0.24);
+  background: rgba(18, 20, 31, 0.94);
+  color: #f2e2a8;
   flex: none;
 }
 
@@ -1522,8 +1657,9 @@
 }
 
 @media (max-width: 960px) {
-  .scRealmBtn span {
-    display: none;
+  .scRealmBannerCard {
+    width: 88px;
+    height: 40px;
   }
   .scBriefingDrawer {
     width: 260px;

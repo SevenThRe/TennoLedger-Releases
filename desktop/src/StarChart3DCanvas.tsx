@@ -1,9 +1,12 @@
 import {useEffect,useRef,useState,type PointerEvent as ReactPointerEvent} from 'react';
 import * as THREE from 'three';
 import {
+  computeCursorZoomPan,
   computePlanetFocusPose3D,
   STAR_CHART_3D_OVERVIEW,
   STAR_CHART_ORBIT_RADII_3D,
+  STAR_CHART_PAN_LIMIT_X,
+  STAR_CHART_PAN_LIMIT_Z,
   STAR_CHART_PLANET_BY_KEY,
   STAR_CHART_PLANETS,
   STAR_CHART_RADIAL_ANGLES,
@@ -192,12 +195,14 @@ export default function StarChart3DCanvas({
   formatNodeLabel,
   zoomCommandRef,
 }: Props) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const planetLabelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const nodeLabelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const headingRef = useRef<HTMLDivElement | null>(null);
   const hoverRingRef = useRef<HTMLDivElement | null>(null);
+  const hoveredPlanetTagRef = useRef<string | null>(null);
 
   const [hoveredPlanetLocal, setHoveredPlanetLocal] = useState<string | null>(null);
 
@@ -223,7 +228,6 @@ export default function StarChart3DCanvas({
 
   // Interactive camera state (managed smoothly inside Three.js rAF loop)
   const camStateRef = useRef({
-    // Current interpolated camera vectors
     pos: new THREE.Vector3(
       STAR_CHART_3D_OVERVIEW.camX,
       STAR_CHART_3D_OVERVIEW.camY,
@@ -234,7 +238,16 @@ export default function StarChart3DCanvas({
       STAR_CHART_3D_OVERVIEW.lookY,
       STAR_CHART_3D_OVERVIEW.lookZ,
     ),
-    // Fly-to transition animation state
+    renderedPos: new THREE.Vector3(
+      STAR_CHART_3D_OVERVIEW.camX,
+      STAR_CHART_3D_OVERVIEW.camY,
+      STAR_CHART_3D_OVERVIEW.camZ,
+    ),
+    renderedLook: new THREE.Vector3(
+      STAR_CHART_3D_OVERVIEW.lookX,
+      STAR_CHART_3D_OVERVIEW.lookY,
+      STAR_CHART_3D_OVERVIEW.lookZ,
+    ),
     fromPos: new THREE.Vector3(
       STAR_CHART_3D_OVERVIEW.camX,
       STAR_CHART_3D_OVERVIEW.camY,
@@ -256,10 +269,12 @@ export default function StarChart3DCanvas({
       STAR_CHART_3D_OVERVIEW.lookZ,
     ),
     animProgress: 1,
-    // Interactive user zoom multiplier & orbit/pan offsets
     zoomMult: 1,
+    targetZoomMult: 1,
     panX: 0,
+    targetPanX: 0,
     panZ: 0,
+    targetPanZ: 0,
     orbitYaw: 0,
     orbitPitch: 0,
   });
@@ -279,11 +294,25 @@ export default function StarChart3DCanvas({
   // Trigger smooth 3D camera flight whenever activePlanetKey or inspectorPinned changes
   useEffect(() => {
     const cs = camStateRef.current;
-    cs.fromPos.copy(cs.pos);
-    cs.fromLook.copy(cs.look);
+    cs.fromPos.copy(cs.renderedPos);
+    cs.fromLook.copy(cs.renderedLook);
+    cs.pos.copy(cs.renderedPos);
+    cs.look.copy(cs.renderedLook);
     cs.zoomMult = 1;
+    cs.targetZoomMult = 1;
+    cs.panX = 0;
+    cs.targetPanX = 0;
+    cs.panZ = 0;
+    cs.targetPanZ = 0;
     cs.orbitYaw = 0;
     cs.orbitPitch = 0;
+    if (activePlanetKey) {
+      hoveredPlanetTagRef.current = null;
+    }
+    if (viewportRef.current) {
+      viewportRef.current.dataset.camZoom = '1.000';
+      viewportRef.current.dataset.camPan = '0.00,0.00';
+    }
 
     let pose: Camera3DPose;
     if (activePlanetKey) {
@@ -299,8 +328,6 @@ export default function StarChart3DCanvas({
             lookZ: STAR_CHART_3D_OVERVIEW.lookZ,
           };
     } else {
-      cs.panX = 0;
-      cs.panZ = 0;
       pose = {
         camX: STAR_CHART_3D_OVERVIEW.camX,
         camY: STAR_CHART_3D_OVERVIEW.camY,
@@ -741,10 +768,44 @@ export default function StarChart3DCanvas({
     // Immediately populate lines if mounted already focused on a planet (e.g. Workflow -> 3D Planet jump)
     rebuildNodeLines(nodeLinesGroup, propsRef.current.activePlanetKey, propsRef.current.planetNodeMap);
 
-    // 5. Raycaster for 3D planet hover & click
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2(-9, -9);
+    const eclipticPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const probeCam = new THREE.PerspectiveCamera(STAR_CHART_3D_OVERVIEW.fov, camera.aspect, 0.1, 420);
+    const probeLook = new THREE.Vector3();
+    const probeOffset = new THREE.Vector3();
+    const worldBefore = new THREE.Vector3();
+    const worldAfter = new THREE.Vector3();
     let lastHoveredKey: string | null = null;
+    const viewportEl = viewportRef.current;
+
+    const syncCamDataset = () => {
+      if (!viewportEl) return;
+      const cs = camStateRef.current;
+      viewportEl.dataset.camZoom = cs.targetZoomMult.toFixed(3);
+      viewportEl.dataset.camPan = `${cs.targetPanX.toFixed(2)},${cs.targetPanZ.toFixed(2)}`;
+    };
+
+    const raycastEcliptic = (
+      ndcX: number,
+      ndcY: number,
+      zoomMult: number,
+      panX: number,
+      panZ: number,
+      out: THREE.Vector3,
+    ): boolean => {
+      const cs = camStateRef.current;
+      probeCam.aspect = camera.aspect;
+      probeCam.updateProjectionMatrix();
+      probeLook.set(cs.targetLook.x + panX, cs.targetLook.y, cs.targetLook.z + panZ);
+      probeOffset.copy(cs.targetPos).sub(cs.targetLook).multiplyScalar(zoomMult);
+      probeCam.position.copy(probeLook).add(probeOffset);
+      probeCam.lookAt(probeLook);
+      probeCam.updateMatrixWorld();
+      pointerNdc.set(ndcX, ndcY);
+      raycaster.setFromCamera(pointerNdc, probeCam);
+      return raycaster.ray.intersectPlane(eclipticPlane, out) !== null;
+    };
 
     const pickPlanetAt = (clientX: number, clientY: number): string | null => {
       if (propsRef.current.activePlanetKey) return null;
@@ -783,44 +844,103 @@ export default function StarChart3DCanvas({
       }
     };
 
-    const onWheelCanvas = (e: WheelEvent) => {
+    const onWheelViewport = (e: WheelEvent) => {
       e.preventDefault();
       const cs = camStateRef.current;
-      const factor = e.deltaY < 0 ? 0.86 : 1.16;
-      const nextZoom = Math.max(0.55, Math.min(1.65, cs.zoomMult * factor));
-      if (propsRef.current.activePlanetKey && nextZoom > 1.36 && e.deltaY > 0) {
+      const zoomingIn = e.deltaY < 0;
+
+      if (!propsRef.current.activePlanetKey) {
+        const hitPlanet = pickPlanetAt(e.clientX, e.clientY) ?? hoveredPlanetTagRef.current;
+        if (hitPlanet && zoomingIn) {
+          propsRef.current.onHoverPlanet(null, e.clientX, e.clientY);
+          propsRef.current.onSelectPlanet(hitPlanet);
+          return;
+        }
+
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        const factor = zoomingIn ? 0.85 : 1.17;
+        const nextZoom = Math.max(0.36, Math.min(1.5, cs.targetZoomMult * factor));
+
+        if (Math.abs(nextZoom - cs.targetZoomMult) > 1e-4) {
+          const hitBefore = raycastEcliptic(ndcX, ndcY, cs.targetZoomMult, cs.targetPanX, cs.targetPanZ, worldBefore);
+          const hitAfter = raycastEcliptic(ndcX, ndcY, nextZoom, cs.targetPanX, cs.targetPanZ, worldAfter);
+          if (hitBefore && hitAfter) {
+            const shifted = computeCursorZoomPan({
+              currentPanX: cs.targetPanX,
+              currentPanZ: cs.targetPanZ,
+              worldBeforeX: worldBefore.x,
+              worldBeforeZ: worldBefore.z,
+              worldAfterX: worldAfter.x,
+              worldAfterZ: worldAfter.z,
+              nextZoom,
+              zoomingOut: !zoomingIn,
+            });
+            cs.targetPanX = shifted.panX;
+            cs.targetPanZ = shifted.panZ;
+          }
+          cs.targetZoomMult = nextZoom;
+          syncCamDataset();
+        }
+        return;
+      }
+
+      const factor = zoomingIn ? 0.88 : 1.15;
+      const nextZoom = Math.max(0.62, Math.min(1.42, cs.targetZoomMult * factor));
+      if (!zoomingIn && nextZoom > 1.24) {
         propsRef.current.onExitPlanet();
         return;
       }
-      cs.zoomMult = nextZoom;
+      cs.targetZoomMult = nextZoom;
+      syncCamDataset();
     };
 
+    const wheelTarget: HTMLElement = viewportEl ?? renderer.domElement;
     renderer.domElement.addEventListener('pointermove', onPointerMoveCanvas);
     renderer.domElement.addEventListener('click', onClickCanvas);
-    renderer.domElement.addEventListener('wheel', onWheelCanvas, { passive: false });
+    wheelTarget.addEventListener('wheel', onWheelViewport, { passive: false });
 
-    // Expose programmatic zoom controls (+ / - / reset) to HUD buttons
     if (zoomCommandRef) {
       zoomCommandRef.current = (action: 'in' | 'out' | 'reset') => {
         const cs = camStateRef.current;
         if (action === 'reset') {
-          cs.zoomMult = 1;
-          cs.panX = 0;
-          cs.panZ = 0;
+          cs.targetZoomMult = 1;
+          cs.targetPanX = 0;
+          cs.targetPanZ = 0;
           cs.orbitYaw = 0;
           cs.orbitPitch = 0;
+          syncCamDataset();
           if (propsRef.current.activePlanetKey) {
             propsRef.current.onExitPlanet();
           }
           return;
         }
         const factor = action === 'in' ? 0.8 : 1.24;
-        const nextZoom = Math.max(0.55, Math.min(1.65, cs.zoomMult * factor));
-        if (propsRef.current.activePlanetKey && nextZoom > 1.36 && action === 'out') {
+        const minZoom = propsRef.current.activePlanetKey ? 0.62 : 0.36;
+        const maxZoom = propsRef.current.activePlanetKey ? 1.42 : 1.5;
+        const nextZoom = Math.max(minZoom, Math.min(maxZoom, cs.targetZoomMult * factor));
+        if (propsRef.current.activePlanetKey && nextZoom > 1.24 && action === 'out') {
           propsRef.current.onExitPlanet();
           return;
         }
-        cs.zoomMult = nextZoom;
+        if (!propsRef.current.activePlanetKey && action === 'out' && nextZoom >= 1.02) {
+          const shifted = computeCursorZoomPan({
+            currentPanX: cs.targetPanX,
+            currentPanZ: cs.targetPanZ,
+            worldBeforeX: 0,
+            worldBeforeZ: 0,
+            worldAfterX: 0,
+            worldAfterZ: 0,
+            nextZoom,
+            zoomingOut: true,
+          });
+          cs.targetPanX = shifted.panX;
+          cs.targetPanZ = shifted.panZ;
+        }
+        cs.targetZoomMult = nextZoom;
+        syncCamDataset();
       };
     }
 
@@ -858,6 +978,12 @@ export default function StarChart3DCanvas({
         cs.look.lerpVectors(cs.fromLook, cs.targetLook, eased);
       }
 
+      // Smoothly damp interactive wheel zoom & cursor-anchored pan
+      const damp = isReduced ? 1 : 1 - Math.exp(-dt * 12);
+      cs.zoomMult += (cs.targetZoomMult - cs.zoomMult) * damp;
+      cs.panX += (cs.targetPanX - cs.panX) * damp;
+      cs.panZ += (cs.targetPanZ - cs.panZ) * damp;
+
       // Apply interactive zoom multiplier + pan/orbit gently on top of camera pose
       desiredLook.copy(cs.look);
       if (!curPlanetKey) {
@@ -873,6 +999,8 @@ export default function StarChart3DCanvas({
         desiredCam.copy(desiredLook).add(offsetVec);
       }
 
+      cs.renderedPos.copy(desiredCam);
+      cs.renderedLook.copy(desiredLook);
       camera.position.copy(desiredCam);
       camera.lookAt(desiredLook);
 
@@ -909,8 +1037,8 @@ export default function StarChart3DCanvas({
           }
         }
 
-        // Smooth hover slight scale pop in System View
-        const targetScale = !curPlanetKey && lastHoveredKey === b.def.key ? 1.12 : 1.0;
+        const activeHoverKey = lastHoveredKey ?? hoveredPlanetTagRef.current;
+        const targetScale = !curPlanetKey && activeHoverKey === b.def.key ? 1.12 : 1.0;
         b.group.scale.x += (targetScale - b.group.scale.x) * Math.min(1, dt * 10);
         b.group.scale.y = b.group.scale.x;
         b.group.scale.z = b.group.scale.x;
@@ -956,9 +1084,9 @@ export default function StarChart3DCanvas({
           el.style.opacity = '1';
           el.style.pointerEvents = 'auto';
         }
-        // Project Warframe double-ring crisp white hover reticle around hovered planet (exact frame_000 / frame_018!)
+        const activeHoverKey = lastHoveredKey ?? hoveredPlanetTagRef.current;
         if (hoverRingRef.current) {
-          const hoveredBundle = lastHoveredKey ? bundles.find(x => x.def.key === lastHoveredKey) : null;
+          const hoveredBundle = activeHoverKey ? bundles.find(x => x.def.key === activeHoverKey) : null;
           if (hoveredBundle) {
             tmpVec.set(hoveredBundle.def.x, hoveredBundle.def.y, hoveredBundle.def.z);
             tmpVec.project(camera);
@@ -1010,7 +1138,7 @@ export default function StarChart3DCanvas({
       ro.disconnect();
       renderer.domElement.removeEventListener('pointermove', onPointerMoveCanvas);
       renderer.domElement.removeEventListener('click', onClickCanvas);
-      renderer.domElement.removeEventListener('wheel', onWheelCanvas);
+      wheelTarget.removeEventListener('wheel', onWheelViewport);
       if (zoomCommandRef) zoomCommandRef.current = null;
       nodeLinesGroupRef.current = null;
       for (const d of disposables) d.dispose();
@@ -1057,8 +1185,15 @@ export default function StarChart3DCanvas({
     }
     const cs = camStateRef.current;
     if (!activePlanetKey) {
-      cs.panX = Math.max(-22, Math.min(22, d.startPanX - dx * 0.075 * cs.zoomMult));
-      cs.panZ = Math.max(-16, Math.min(16, d.startPanZ - dy * 0.075 * cs.zoomMult));
+      const nextPanX = Math.max(-STAR_CHART_PAN_LIMIT_X, Math.min(STAR_CHART_PAN_LIMIT_X, d.startPanX - dx * 0.075 * cs.zoomMult));
+      const nextPanZ = Math.max(-STAR_CHART_PAN_LIMIT_Z, Math.min(STAR_CHART_PAN_LIMIT_Z, d.startPanZ - dy * 0.075 * cs.zoomMult));
+      cs.panX = nextPanX;
+      cs.targetPanX = nextPanX;
+      cs.panZ = nextPanZ;
+      cs.targetPanZ = nextPanZ;
+      if (viewportRef.current) {
+        viewportRef.current.dataset.camPan = `${nextPanX.toFixed(2)},${nextPanZ.toFixed(2)}`;
+      }
     } else {
       cs.orbitYaw = Math.max(-0.46, Math.min(0.46, d.startYaw - dx * 0.0045));
       cs.orbitPitch = Math.max(-0.32, Math.min(0.32, d.startPitch - dy * 0.0038));
@@ -1087,6 +1222,7 @@ export default function StarChart3DCanvas({
 
   return (
     <div
+      ref={viewportRef}
       className={'sc3dViewport' + (activePlanetKey ? ' is-zoomed' : '')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -1143,10 +1279,14 @@ export default function StarChart3DCanvas({
                   onSelectPlanet(planet.key);
                 }}
                 onMouseEnter={e => {
+                  hoveredPlanetTagRef.current = planet.key;
                   setHoveredPlanetLocal(planet.key);
                   onHoverPlanet(planet.key, e.clientX, e.clientY);
                 }}
                 onMouseLeave={e => {
+                  if (hoveredPlanetTagRef.current === planet.key) {
+                    hoveredPlanetTagRef.current = null;
+                  }
                   setHoveredPlanetLocal(curr => (curr === planet.key ? null : curr));
                   onHoverPlanet(null, e.clientX, e.clientY);
                 }}

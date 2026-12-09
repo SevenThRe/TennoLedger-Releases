@@ -14,10 +14,12 @@ import {
 import type { DemandCatalog } from '../src/resourceDemand.ts';
 import {
   buildPlanetNodeMap3D,
+  computeCursorZoomPan,
   computePlanetFocusPose3D,
   factionVisualProfile,
   missionIconPath,
   normalizeStarChartPlanetKey,
+  planetLevelRange,
   STAR_CHART_EXTERNAL_REALMS,
   STAR_CHART_JUNCTIONS,
   STAR_CHART_PLANET_BY_KEY,
@@ -355,4 +357,60 @@ test('buildWorkflowSourceIndex skips relic strings in raw itemDetails drops so P
   });
   assert.equal(wf.stops.some(s => /\brelic\b/i.test(s.nameEn) && s.kind === 'activity'), false);
   assert.equal(wf.stops.some(s => s.planetKey === 'Lua'), true);
+});
+
+test('computeCursorZoomPan shifts pan to anchor cursor world point and recenters on zoom-out', () => {
+  const zoomedIn = computeCursorZoomPan({
+    currentPanX: 0,
+    currentPanZ: 0,
+    worldBeforeX: 14,
+    worldBeforeZ: -8,
+    worldAfterX: 11.5,
+    worldAfterZ: -6.5,
+    nextZoom: 0.85,
+    zoomingOut: false,
+  });
+  assert.equal(zoomedIn.panX, 2.5);
+  assert.equal(zoomedIn.panZ, -1.5);
+
+  const clamped = computeCursorZoomPan({
+    currentPanX: 35,
+    currentPanZ: -25,
+    worldBeforeX: 20,
+    worldBeforeZ: -10,
+    worldAfterX: 0,
+    worldAfterZ: 0,
+    nextZoom: 0.5,
+    zoomingOut: false,
+  });
+  assert.equal(clamped.panX, 38);
+  assert.equal(clamped.panZ, -28);
+
+  const recentered = computeCursorZoomPan({
+    currentPanX: 12,
+    currentPanZ: -8,
+    worldBeforeX: 0,
+    worldBeforeZ: 0,
+    worldAfterX: 0,
+    worldAfterZ: 0,
+    nextZoom: 1.36,
+    zoomingOut: true,
+  });
+  assert.ok(recentered.panX < 12 && recentered.panX > 0);
+  assert.ok(recentered.panZ > -8 && recentered.panZ < 0);
+});
+
+test('planetLevelRange computes real Warframe enemy level bounds while skipping junctions and relays', () => {
+  const data = {
+    nodes: {
+      SolNode1: { name: 'Cassini', zh: 'Cassini', planet: 'Saturn', planetZh: '土星', missionType: 'Capture', minLevel: 21, maxLevel: 23 },
+      SolNode2: { name: 'Helene', zh: 'Helene', planet: 'Saturn', planetZh: '土星', missionType: 'Defense', minLevel: 21, maxLevel: 26 },
+      SolNode3: { name: 'Kronia Relay', zh: 'Kronia 中继站', planet: 'Saturn', planetZh: '土星', missionType: 'Relay', minLevel: 0, maxLevel: 0 },
+      SolNode4: { name: 'Uranus Junction', zh: '天王星接合点', planet: 'Saturn', planetZh: '土星', missionType: 'MT_JUNCTION', minLevel: 1, maxLevel: 1 },
+      CrewBattleNode535: { name: 'Vand Cluster', zh: 'Vand Cluster', planet: 'Saturn', planetZh: '土星', missionType: 'Skirmish', minLevel: 65, maxLevel: 70 },
+      SolNode5: { name: 'Saturn Proxima', zh: '土星比邻星域', planet: 'Saturn Proxima', planetZh: '土星比邻星域', missionType: 'Skirmish', minLevel: 35, maxLevel: 42 },
+    },
+  };
+  assert.deepEqual(planetLevelRange('Saturn', data), { minLevel: 21, maxLevel: 26 });
+  assert.equal(planetLevelRange('Mercury', data), null);
 });

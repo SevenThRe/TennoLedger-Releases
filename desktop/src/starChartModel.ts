@@ -32,6 +32,7 @@ export type StarChartExternalRealmDef = {
   shortEn: string;
   shortZh: string;
   iconUrl: string;
+  cardArtUrl: string;
 };
 
 // 3D Origin System geometry constants (Sol at world origin 0, 0, 0)
@@ -373,8 +374,9 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     en: 'Duviri',
     zh: '双衍王境',
     shortEn: 'Duviri',
-    shortZh: '双衍',
+    shortZh: '双衍王境',
     iconUrl: '/starchart/planets/duviri.webp',
+    cardArtUrl: '/starchart/planets/duviri.webp',
   },
   {
     key: 'Veil',
@@ -382,7 +384,8 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     zh: '九重天 · 比邻星',
     shortEn: 'Railjack',
     shortZh: '九重天',
-    iconUrl: '/reference/ui/fissure.webp',
+    iconUrl: '/starchart/planets/veil.webp',
+    cardArtUrl: '/starchart/planets/veil.webp',
   },
   {
     key: 'Hollvania',
@@ -391,6 +394,7 @@ export const STAR_CHART_EXTERNAL_REALMS: readonly StarChartExternalRealmDef[] = 
     shortEn: '1999',
     shortZh: '1999',
     iconUrl: '/syndicates/HexSyndicate.png',
+    cardArtUrl: '/syndicates/HexSyndicate.png',
   },
 ];
 
@@ -460,6 +464,98 @@ export function computePlanetFocusPose3D(
     lookY: planet.y,
     lookZ: planet.z,
   };
+}
+
+export const STAR_CHART_PAN_LIMIT_X = 38;
+export const STAR_CHART_PAN_LIMIT_Z = 28;
+
+export function computeCursorZoomPan(input: {
+  currentPanX: number;
+  currentPanZ: number;
+  worldBeforeX: number;
+  worldBeforeZ: number;
+  worldAfterX: number;
+  worldAfterZ: number;
+  nextZoom: number;
+  zoomingOut: boolean;
+}): { panX: number; panZ: number } {
+  let panX = input.currentPanX + (input.worldBeforeX - input.worldAfterX);
+  let panZ = input.currentPanZ + (input.worldBeforeZ - input.worldAfterZ);
+
+  if (input.zoomingOut && input.nextZoom >= 1.02) {
+    const recenter = Math.min(1, (input.nextZoom - 1.02) / 0.34);
+    const keep = 1 - recenter * 0.55;
+    panX *= keep;
+    panZ *= keep;
+  }
+
+  return {
+    panX: Math.max(-STAR_CHART_PAN_LIMIT_X, Math.min(STAR_CHART_PAN_LIMIT_X, panX)),
+    panZ: Math.max(-STAR_CHART_PAN_LIMIT_Z, Math.min(STAR_CHART_PAN_LIMIT_Z, panZ)),
+  };
+}
+
+export function planetLevelRange(
+  planetKey: string,
+  worldNodes: LocationData | null,
+): { minLevel: number; maxLevel: number } | null {
+  if (!worldNodes?.nodes) return null;
+  const regularMins: number[] = [];
+  const regularMaxes: number[] = [];
+  const allMins: number[] = [];
+  const allMaxes: number[] = [];
+
+  for (const [nodeId, entry] of Object.entries(worldNodes.nodes)) {
+    if (
+      nodeId.startsWith('CrewBattleNode') ||
+      nodeId.startsWith('PvpNode') ||
+      nodeId.startsWith('ClanNode')
+    ) {
+      continue;
+    }
+    const p = entry.planet || '';
+    const matches =
+      p === planetKey ||
+      (planetKey === 'Zariman' && p === 'Zariman Ten Zero') ||
+      (planetKey === 'Deimos' && p === 'Entrati Labs');
+    if (!matches) continue;
+    const mType = entry.missionType ?? '';
+    if (
+      mType === 'MT_JUNCTION' ||
+      mType === 'MT_PVP' ||
+      mType === 'MT_HUB' ||
+      mType === 'Junction' ||
+      mType === 'Relay' ||
+      mType === 'Free Roam' ||
+      mType === 'Skirmish' ||
+      mType === 'Ancient Retribution'
+    ) {
+      continue;
+    }
+    const lo = entry.minLevel;
+    const hi = entry.maxLevel;
+    if (typeof lo !== 'number' || typeof hi !== 'number' || lo <= 0 || hi < lo) continue;
+    allMins.push(lo);
+    allMaxes.push(hi);
+    if (lo <= 65 && hi <= 80) {
+      regularMins.push(lo);
+      regularMaxes.push(hi);
+    }
+  }
+
+  if (regularMins.length > 0) {
+    return {
+      minLevel: Math.min(...regularMins),
+      maxLevel: Math.max(...regularMaxes),
+    };
+  }
+  if (allMins.length > 0) {
+    return {
+      minLevel: Math.min(...allMins),
+      maxLevel: Math.max(...allMaxes),
+    };
+  }
+  return null;
 }
 
 export type PlanetNodeKind =

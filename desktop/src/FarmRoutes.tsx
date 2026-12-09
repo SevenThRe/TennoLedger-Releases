@@ -38,6 +38,7 @@ import {
   factionVisualProfile,
   missionIconPath,
   normalizeStarChartPlanetKey,
+  planetLevelRange,
   STAR_CHART_EXTERNAL_REALMS,
   STAR_CHART_PLANET_BY_KEY,
   type PlanetMapNode3D,
@@ -992,7 +993,7 @@ export default function FarmRoutes({
         setHoverPlanet(null);
         return;
       }
-      const pos = clampHoverPos(clientX, clientY, 246, 148);
+      const pos = clampHoverPos(clientX, clientY, 332, 276);
       setHoverPlanet({ key, x: pos.x, y: pos.y });
     },
     [clampHoverPos],
@@ -1473,29 +1474,72 @@ export default function FarmRoutes({
         )}
       </div>
 
-      {/* TOP-RIGHT WARFRAME WORLD-STATE & REALM SWITCHER STRIP */}
+      {/* TOP-RIGHT WARFRAME WORLD-STATE GOLD BAR + ILLUSTRATED REALM BANNER CARDS */}
       <div className="scHudTopRight">
-        <div className="scFilterSeg" role="group" aria-label={L('缺口筛选', 'Need filter')}>
-          {(
-            [
-              ['hide-common', L('关键', 'KEY')],
-              ['blueprints', L('蓝图', 'BP')],
-              ['all', L('全部', 'ALL')],
-            ] as const
-          ).map(([mode, label]) => (
+        <div className="scWfWorldBar">
+          <div className="scWfBarGroup" role="group" aria-label={L('缺口筛选', 'Need filter')}>
+            {(
+              [
+                ['hide-common', L('关键', 'KEY')],
+                ['blueprints', L('蓝图', 'BP')],
+                ['all', L('全部', 'ALL')],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className="scWfBarSegBtn"
+                aria-pressed={state.needFilter === mode}
+                onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {!activePlanetDef && prepStops.length > 0 && (
             <button
-              key={mode}
               type="button"
-              aria-pressed={state.needFilter === mode}
-              onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+              className={
+                'scWfBarCell' +
+                (rightDrawer === 'prep' ? ' is-active' : '') +
+                (prepRemainingCount === 0 ? ' is-done' : '')
+              }
+              title={L('非掉落获取（商城总图 / 道场 / 集团 / 任务）', 'Non-Drop Sources (Market BP / Dojo / Vendors / Quests)')}
+              onClick={() => setRightDrawer(curr => (curr === 'prep' ? null : 'prep'))}
             >
-              {label}
+              <img src="/reference/ui/market.png" alt="" />
+              <span>{L('非掉落', 'SOURCES')}</span>
+              <b>{prepRemainingCount}</b>
             </button>
-          ))}
+          )}
+
+          {!activePlanetDef && specialCount > 0 && (
+            <button
+              type="button"
+              className={'scWfBarCell' + (rightDrawer === 'special' ? ' is-active' : '')}
+              title={L('遗物 / 特殊来源', 'Relics / Special')}
+              onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
+            >
+              <img src="/reference/ui/prime.png" alt="" />
+              <span>{L('遗物', 'RELICS')}</span>
+              <b>{specialCount}</b>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="scWfBarCell is-sync"
+            disabled={pushingTodo || allActiveStops.every(s => s.allChecked)}
+            onClick={() => void pushStopsToTodoHud(allActiveStops)}
+          >
+            <img src="/reference/ui/notification.png" alt="" />
+            <span>{L('同步 HUD', 'SYNC HUD')}</span>
+          </button>
         </div>
 
         {!activePlanetDef && (
-          <div className="scRealmStrip">
+          <div className="scRealmCardStrip" role="group" aria-label={L('外部星域切换', 'External realms')}>
             {STAR_CHART_EXTERNAL_REALMS.map(realm => {
               const stops = externalRealmStops[realm.key];
               const count = stops.reduce((sum, s) => sum + (s.itemIds.length - s.checkedCount), 0);
@@ -1504,58 +1548,24 @@ export default function FarmRoutes({
                 <button
                   key={realm.key}
                   type="button"
-                  className={'scRealmBtn' + (active ? ' is-active' : '') + (count > 0 ? ' has-drops' : '')}
+                  className={
+                    'scRealmBannerCard' +
+                    (realm.key === 'Hollvania' ? ' is-crest' : '') +
+                    (active ? ' is-active' : '') +
+                    (count > 0 ? ' has-drops' : '')
+                  }
                   title={en ? realm.en : realm.zh}
                   onClick={() => setRightDrawer(curr => (curr === realm.key ? null : realm.key))}
                 >
-                  <img src={realm.iconUrl} alt="" />
-                  <span>{en ? realm.shortEn : realm.shortZh}</span>
-                  {count > 0 && <b>{count}</b>}
+                  <img src={realm.cardArtUrl} alt="" className="scRealmCardArt" />
+                  <span className="scRealmCardScrim" aria-hidden="true" />
+                  <span className="scRealmCardLabel">{en ? realm.shortEn.toUpperCase() : realm.shortZh}</span>
+                  {count > 0 && <b className="scRealmCardCount">{count}</b>}
                 </button>
               );
             })}
-
-            {prepStops.length > 0 && (
-              <button
-                type="button"
-                className={
-                  'scRealmBtn' +
-                  (rightDrawer === 'prep' ? ' is-active' : '') +
-                  (prepRemainingCount === 0 ? ' is-done' : ' has-drops')
-                }
-                title={L('非掉落获取（商城总图 / 道场 / 集团 / 任务）', 'Non-Drop Sources (Market BP / Dojo / Vendors / Quests)')}
-                onClick={() => setRightDrawer(curr => (curr === 'prep' ? null : 'prep'))}
-              >
-                <img src="/reference/ui/market.png" alt="" />
-                <span>{L('非掉落', 'Sources')}</span>
-                <b>{prepRemainingCount}</b>
-              </button>
-            )}
-
-            {specialCount > 0 && (
-              <button
-                type="button"
-                className={'scRealmBtn has-drops' + (rightDrawer === 'special' ? ' is-active' : '')}
-                title={L('遗物 / 特殊来源', 'Relics / Special')}
-                onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
-              >
-                <img src="/reference/ui/prime.png" alt="" />
-                <span>{L('遗物', 'Relics')}</span>
-                <b>{specialCount}</b>
-              </button>
-            )}
           </div>
         )}
-
-        <button
-          type="button"
-          className="scWfBtn is-accent"
-          disabled={pushingTodo || allActiveStops.every(s => s.allChecked)}
-          onClick={() => void pushStopsToTodoHud(allActiveStops)}
-        >
-          <img src="/reference/ui/notification.png" alt="" />
-          <span>{L('同步 HUD', 'TO HUD')}</span>
-        </button>
       </div>
 
       {/* FLOATING ON-DEMAND LEFT TARGET PICKER DRAWER (3D Star Chart mode) */}
@@ -1609,40 +1619,86 @@ export default function FarmRoutes({
         )}
       </AnimatePresence>
 
-      {/* FLOATING MISSION / PLANET HOVER CARD */}
+      {/* FLOATING WARFRAME PLANET OVERVIEW POPUP CARD */}
       {!activePlanetDef && hoverPlanet && (() => {
         const def = STAR_CHART_PLANET_BY_KEY.get(hoverPlanet.key);
         if (!def) return null;
         const stops = stopsByOriginPlanet.get(def.key) ?? [];
         const badge = planetBadges.get(def.key);
         const goalIds = [...new Set(stops.flatMap(s => s.goalIds))];
+        const profile = factionVisualProfile(undefined, def.key);
+        const lvlRange = planetLevelRange(def.key, extra.worldNodes);
+        const levelText = lvlRange
+          ? lvlRange.minLevel === lvlRange.maxLevel
+            ? `${lvlRange.minLevel}`
+            : `${lvlRange.minLevel}-${lvlRange.maxLevel}`
+          : '';
         return (
           <div
-            className="scMissionTooltip"
+            className="scWfMissionPopup is-planet"
             style={{ transform: `translate3d(${hoverPlanet.x}px, ${hoverPlanet.y}px, 0)` }}
           >
-            <div className="scTipHead">
-              <strong>{en ? def.en.toUpperCase() : def.zh}</strong>
-              {badge && (
-                <span className={badge.allChecked ? 'is-done' : ''}>
-                  {badge.allChecked
-                    ? L('已完成', 'CLEARED')
-                    : `${badge.remaining} ${L('项待刷', 'DROPS')}`}
-                </span>
+            <div className="scWfPopupBanner">
+              <img src={profile.bannerUrl} alt="" className="scWfPopupBannerImg" />
+              <div className="scWfPopupBannerScrim" />
+              <div className="scWfPopupBannerBar">
+                <strong className="scWfPopupTitle">{en ? def.en.toUpperCase() : def.zh}</strong>
+                <img
+                  src={profile.emblemUrl}
+                  alt={profile.factionLabel}
+                  className="scWfPopupFactionEmblem"
+                />
+              </div>
+            </div>
+
+            <div className="scWfPopupBody">
+              <div className="scWfPopupMissionLine">
+                <strong>{L('始源星系 · 星球节点', 'Origin System · Planet')}</strong>
+                {badge && (
+                  <span className={'scWfPopupTargetBadge' + (badge.allChecked ? ' is-done' : '')}>
+                    {badge.allChecked
+                      ? L('已完成', 'CLEARED')
+                      : `${badge.remaining} ${L('项待刷', 'TARGETS')}`}
+                  </span>
+                )}
+              </div>
+
+              <div className="scWfPopupFactionLine">
+                <span>{profile.factionLabel}</span>
+                {levelText && <b>{levelText}</b>}
+              </div>
+
+              <div className="scWfPopupDamageLine">
+                <span>{L('推荐使用的伤害', 'Recommended Damage')}</span>
+                <div className="scWfPopupDamageIcons">
+                  {profile.recommendedDamage.map(dmg => (
+                    <img
+                      key={dmg.key}
+                      src={dmg.iconUrl}
+                      alt={en ? dmg.en : dmg.zh}
+                      title={en ? dmg.en : dmg.zh}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {goalIds.length > 0 ? (
+                <div className="scWfPopupDrops">
+                  <div className="scTipGoals">
+                    {goalIds.slice(0, 4).map(gid => (
+                      <span key={gid} className="scTipGoalChip">
+                        <span className="scTipThumb">{artFor(gid)}</span>
+                        <span>{displayName(gid)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="scWfPopupHint">
+                  {L('滚轮放大或点击进入星球节点', 'Scroll up or click to zoom in')}
+                </div>
               )}
             </div>
-            {goalIds.length > 0 ? (
-              <div className="scTipGoals">
-                {goalIds.slice(0, 4).map(gid => (
-                  <span key={gid} className="scTipGoalChip">
-                    <span className="scTipThumb">{artFor(gid)}</span>
-                    <span>{displayName(gid)}</span>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="scTipMuted">{L('点击进入星球 3D 节点星图', 'Click to zoom into planet')}</div>
-            )}
           </div>
         );
       })()}
@@ -1805,7 +1861,7 @@ export default function FarmRoutes({
       <AnimatePresence>
         {(inspectorPinned || (rightDrawer !== null && rightDrawer !== 'planet-resources')) && (
           <m.div
-            className="scBriefingDrawer"
+            className={'scBriefingDrawer' + (activePlanetDef ? ' is-planet' : '')}
             initial={motion.reduced ? { opacity: 0 } : { opacity: 0, x: 26 }}
             animate={{ opacity: 1, x: 0 }}
             exit={motion.reduced ? { opacity: 0 } : { opacity: 0, x: 26 }}

@@ -1094,13 +1094,6 @@ async function upsertOrdisMemoryUnlocked(
     getLocalVectorMap(options.accountScope).delete(entry.id);
   }
 
-  if (
-    options.embeddingConfig?.config.embeddingMode === 'api_hybrid' &&
-    !isMemoryWriteStale(options.accountScope, options)
-  ) {
-    await syncRemoteVectorIfEnabled(options.accountScope, entry, options.embeddingConfig);
-  }
-
   broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, {
     accountScope: normalizeMemoryScope(options.accountScope),
   });
@@ -1113,7 +1106,20 @@ export async function upsertOrdisMemory(
   if (isMemoryWriteStale(options.accountScope, options)) {
     throw createMemoryWriteAbortError();
   }
-  return enqueueMemoryWrite(options.accountScope, () => upsertOrdisMemoryUnlocked(options));
+  const entry = await enqueueMemoryWrite(options.accountScope, () => upsertOrdisMemoryUnlocked(options));
+  if (
+    options.embeddingConfig?.config.embeddingMode === 'api_hybrid' &&
+    !isMemoryWriteStale(options.accountScope, options)
+  ) {
+    await syncRemoteVectorIfEnabled(
+      options.accountScope,
+      entry,
+      options.embeddingConfig,
+      options.adapter,
+      options,
+    );
+  }
+  return entry;
 }
 
 async function supersedeOrdisMemoryUnlocked(
@@ -1668,6 +1674,8 @@ async function syncRemoteVectorIfEnabled(
   accountScope: string | null | undefined,
   entry: OrdisMemoryEntry,
   embeddingConfig?: OrdisEmbeddingRuntimeConfig,
+  adapter?: MemoryRuntimeAdapter,
+  guard?: MemoryWriteGuardOptions,
 ): Promise<void> {
   if (!embeddingConfig || embeddingConfig.config.embeddingMode !== 'api_hybrid') return;
   const remote = await fetchRemoteEmbedding({
@@ -1675,12 +1683,30 @@ async function syncRemoteVectorIfEnabled(
     input: `${entry.category} ${entry.topicKey ?? ''} ${entry.content}`,
   }).catch(() => null);
   if (!remote) return;
-  await storeOrdisMemoryVector({
-    accountScope,
-    memoryId: entry.id,
-    modelId: remote.modelId,
-    vector: remote.vector,
-  }).catch(() => false);
+  await enqueueMemoryWrite(accountScope, async () => {
+    if (guard && isMemoryWriteStale(accountScope, guard)) return;
+    const latestList = await listOrdisMemories({
+      accountScope,
+      limit: MAX_LOCAL_MEMORIES,
+      adapter,
+    }).catch(() => null);
+    if (!latestList) return;
+    const current = latestList.find(item => item.id === entry.id);
+    if (
+      !current ||
+      current.supersededBy ||
+      current.updatedAtMs !== entry.updatedAtMs ||
+      current.content !== entry.content
+    ) {
+      return;
+    }
+    await storeOrdisMemoryVector({
+      accountScope,
+      memoryId: entry.id,
+      modelId: remote.modelId,
+      vector: remote.vector,
+    }).catch(() => false);
+  }).catch(() => {});
 }
 
 async function applyRuntimeMemoryOpsUnlocked(
@@ -1767,7 +1793,7 @@ async function applyRuntimeMemoryOpsUnlocked(
         }).catch(() => null);
         if (saved) {
           if (saved.id !== prev.id) {
-            await supersedeOrdisMemoryUnlocked({
+            const supersededOk = await supersedeOrdisMemoryUnlocked({
               ...guard,
               accountScope,
               oldId: prev.id,
@@ -1776,7 +1802,9 @@ async function applyRuntimeMemoryOpsUnlocked(
               adapter,
             }).catch(() => false);
             existingById.delete(prev.id);
-            supersededCount += 1;
+            if (supersededOk) {
+              supersededCount += 1;
+            }
           } else {
             updatedCount += 1;
           }
@@ -1784,7 +1812,7 @@ async function applyRuntimeMemoryOpsUnlocked(
           applied.push(op);
           touchedIds.push(saved.id);
           if (!isMemoryWriteStale(accountScope, guard)) {
-            void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+            void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig, adapter, guard);
           }
         }
         continue;
@@ -1813,7 +1841,7 @@ async function applyRuntimeMemoryOpsUnlocked(
         touchedIds.push(saved.id);
         updatedCount += 1;
         if (!isMemoryWriteStale(accountScope, guard)) {
-          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig, adapter, guard);
         }
       }
       continue;
@@ -1842,7 +1870,7 @@ async function applyRuntimeMemoryOpsUnlocked(
         touchedIds.push(saved.id);
         addedCount += 1;
         if (!isMemoryWriteStale(accountScope, guard)) {
-          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig, adapter, guard);
         }
       }
     }

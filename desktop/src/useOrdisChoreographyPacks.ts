@@ -50,8 +50,8 @@ export function writeStoredOrdisChoreographyClips(clips: readonly OrdisChoreogra
   }
 }
 
-export function playOrdisChoreographyClip(clip: OrdisChoreographyClip): void {
-  const cue = compileChoreographyClipToCue(clip);
+export function playOrdisChoreographyClip(clip: OrdisChoreographyClip, en = false): void {
+  const cue = compileChoreographyClipToCue(clip, Boolean(en));
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     try {
       window.dispatchEvent(new CustomEvent(ORDIS_DIRECTOR_EVENT, { detail: cue }));

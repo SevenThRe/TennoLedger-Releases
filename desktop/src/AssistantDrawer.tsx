@@ -1219,10 +1219,7 @@ const ComposerBar = memo(
             rows={1}
             placeholder={
               keysLoaded && !aiReady
-                ? L(
-                    '查价、库存、世界周期、待办…',
-                    'Prices, inventory, world cycles, todos…',
-                  )
+                ? aiDisabledCopy.placeholder
                 : L(
                     '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
                     'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
@@ -2573,6 +2570,8 @@ export default function AssistantDrawer({
       setRollingSummary(null);
       setSummaryUptoSeq(0);
       setMessages([]);
+      setSessionBranches({});
+      pendingForkSeqRef.current = null;
       messageFeedbackRef.current = {};
       setMessageFeedback({});
       queuedFollowUpRef.current = '';
@@ -2610,8 +2609,8 @@ export default function AssistantDrawer({
     [accountScope],
   );
 
-  function handleStop() {
-    steerPromptRef.current = null;
+  const abortActiveGenerationOrHandoff = useCallback((): boolean => {
+    let abortedHandoff = false;
     if (activeHandoffIdRef.current) {
       const hid = activeHandoffIdRef.current;
       clearActiveHandoffSubscription();
@@ -2619,8 +2618,15 @@ export default function AssistantDrawer({
       sendingRef.current = false;
       setGenerating(false);
       setStreamingDraft(null);
+      abortedHandoff = true;
     }
     abortRef.current?.abort();
+    return abortedHandoff;
+  }, [clearActiveHandoffSubscription]);
+
+  function handleStop() {
+    steerPromptRef.current = null;
+    abortActiveGenerationOrHandoff();
   }
 
   const handleOpenWiki = useCallback(
@@ -3386,13 +3392,17 @@ export default function AssistantDrawer({
     const next = queuedFollowUpRef.current.trim();
     if (!next) return;
     updateQueuedFollowUp('');
-    if (generating || sendingRef.current) {
+    if (activeHandoffIdRef.current) {
+      steerPromptRef.current = null;
+      abortActiveGenerationOrHandoff();
+      void sendPromptRef.current(next);
+    } else if (generating || sendingRef.current) {
       steerPromptRef.current = next;
       abortRef.current?.abort();
     } else {
       void sendPromptRef.current(next);
     }
-  }, [generating, updateQueuedFollowUp]);
+  }, [abortActiveGenerationOrHandoff, generating, updateQueuedFollowUp]);
 
   const handleSubmitOrQueuePrompt = useCallback(
     (promptText: string) => {
@@ -3433,6 +3443,13 @@ export default function AssistantDrawer({
     sendingRef.current = isLiveHandoff;
     setGenerating(isLiveHandoff);
     const epoch = (sessionEpochRef.current += 1);
+    if (targetId !== sessionId) {
+      setMessages([]);
+      setRollingSummary(null);
+      setSummaryUptoSeq(0);
+      setSessionBranches({});
+      pendingForkSeqRef.current = null;
+    }
 
     if (isLiveHandoff && handoff) {
       activeHandoffIdRef.current = handoff.handoffId;
@@ -3498,6 +3515,11 @@ export default function AssistantDrawer({
             })
             .catch(() => {});
         }, 120);
+        const queuedAfterHandoff = queuedFollowUpRef.current.trim();
+        if (queuedAfterHandoff && snap.status !== 'aborted') {
+          updateQueuedFollowUp('');
+          void sendPromptRef.current(queuedAfterHandoff);
+        }
       });
     }
 
@@ -3538,15 +3560,20 @@ export default function AssistantDrawer({
           setSessionId(handoff.sessionId);
           setSessionTitle(deriveSessionTitle(handoff.userPrompt, L('桌面对话', 'Desktop Chat')));
           setSessionCreatedAtMs(handoff.startedAtMs);
-          setMessages([
-            {
-              id: `handoff-u-${handoff.handoffId}`,
-              seq: 1,
-              role: 'user',
-              content: handoff.userPrompt,
-              createdAtMs: handoff.startedAtMs,
-            },
-          ]);
+          setRollingSummary(null);
+          setSummaryUptoSeq(0);
+          setSessionBranches({});
+          const userMsg: StoredUiMessage = {
+            id: `handoff-u-${handoff.handoffId}`,
+            seq: 1,
+            role: 'user',
+            content: handoff.userPrompt,
+            createdAtMs: handoff.startedAtMs,
+          };
+          setMessages(prev => {
+            const doneEntry = prev.find(m => m.id === `handoff-done-${handoff.handoffId}`);
+            return doneEntry ? [userMsg, doneEntry] : [userMsg];
+          });
         }
         messageFeedbackRef.current = {};
         setMessageFeedback({});
@@ -3939,11 +3966,11 @@ export default function AssistantDrawer({
       stopOrdisSpeech();
       setSpeakingMsgId(null);
     }
-    if (generatingRef.current || abortRef.current) {
+    if (generatingRef.current || abortRef.current || activeHandoffIdRef.current) {
       steerPromptRef.current = null;
-      abortRef.current?.abort();
+      abortActiveGenerationOrHandoff();
     }
-  }, []);
+  }, [abortActiveGenerationOrHandoff]);
 
   const copilotPane = open ? (
     <div className="cmdCopilotPane">

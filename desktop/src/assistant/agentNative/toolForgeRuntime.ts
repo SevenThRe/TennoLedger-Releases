@@ -1674,7 +1674,12 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
   }
   function toVm(val, depth) {
     if (val === null || val === undefined || typeof val !== "object" || depth > 24) return val;
-    if (Array.isArray(val)) return val.map(item => toVm(item, depth + 1));
+    if (Array.isArray(val)) {
+      const len = val.length;
+      const arr = new Array(len);
+      for (let i = 0; i < len; i += 1) arr[i] = toVm(val[i], depth + 1);
+      return arr;
+    }
     if (Object.prototype.toString.call(val) === "[object Date]") return new Date(val.getTime());
     const out = {};
     for (const k of Object.keys(val)) {
@@ -1687,6 +1692,79 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
       });
     }
     return out;
+  }
+  function toPlainJsonValue(val, depth, seen) {
+    if (val === null || val === undefined) return val;
+    const t = typeof val;
+    if (t === "string" || t === "boolean") return val;
+    if (t === "number") return Number.isFinite(val) ? val : null;
+    if (t === "bigint") {
+      const asNum = Number(val);
+      return Number.isSafeInteger(asNum) ? asNum : val.toString();
+    }
+    if (t === "function" || t === "symbol") return undefined;
+    if (depth > 24) return "[MaxDepth]";
+    if (seen.has(val)) return "[Circular]";
+    seen.add(val);
+    if (Array.isArray(val)) {
+      const len = val.length;
+      const arr = new Array(len);
+      for (let i = 0; i < len; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(val, i);
+        arr[i] = desc && "value" in desc ? toPlainJsonValue(desc.value, depth + 1, seen) : null;
+      }
+      return arr;
+    }
+    const tag = Object.prototype.toString.call(val);
+    if (tag === "[object Date]") {
+      const ms = Date.prototype.getTime.call(val);
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    }
+    if (tag === "[object Set]") {
+      const arr = [];
+      for (const item of val) arr.push(toPlainJsonValue(item, depth + 1, seen));
+      return arr;
+    }
+    if (tag === "[object Map]") {
+      const obj = {};
+      for (const entry of val.entries()) {
+        const key = String(entry[0]);
+        if (FORBIDDEN[key] === 1) continue;
+        obj[key] = toPlainJsonValue(entry[1], depth + 1, seen);
+      }
+      return obj;
+    }
+    const out = {};
+    const keys = Object.keys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (FORBIDDEN[k] === 1) continue;
+      const desc = Object.getOwnPropertyDescriptor(val, k);
+      if (!desc || !("value" in desc)) continue;
+      const converted = toPlainJsonValue(desc.value, depth + 1, seen);
+      if (converted !== undefined) {
+        Object.defineProperty(out, k, {
+          value: converted,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    return out;
+  }
+  function encodeCallArgs(callArgs) {
+    const encoded = new Array(callArgs.length);
+    for (let i = 0; i < callArgs.length; i += 1) {
+      const arg = callArgs[i];
+      if (arg === undefined) {
+        encoded[i] = { u: 1 };
+      } else {
+        const plain = toPlainJsonValue(arg, 0, new WeakSet());
+        encoded[i] = plain === undefined ? { u: 1 } : { v: plain };
+      }
+    }
+    return JSON.stringify(encoded);
   }
   function createDatasetHost(readDataset) {
     const out = {};
@@ -1701,10 +1779,11 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
       },
     });
   }
-  function wrapHostFn(fn) {
+  function wrapHostFn(fn, callHost) {
     return function(...callArgs) {
       try {
-        const res = fn(...callArgs);
+        const argsJson = encodeCallArgs(callArgs);
+        const res = callHost(fn, argsJson);
         if (res && typeof res === "object" && typeof res.then === "function") {
           return Promise.resolve(res).then(
             resolved => toVm(resolved, 0),
@@ -1717,17 +1796,17 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
       }
     };
   }
-  function createHelpersHost(getHelper) {
+  function createHelpersHost(getHelper, callHost) {
     const out = {};
     return new Proxy(out, {
       get(_target, prop) {
         if (typeof prop !== "string" || FORBIDDEN[prop] === 1) return undefined;
         const fn = getHelper(prop);
-        return typeof fn === "function" ? wrapHostFn(fn) : undefined;
+        return typeof fn === "function" ? wrapHostFn(fn, callHost) : undefined;
       },
     });
   }
-  function wrapObject(obj) {
+  function wrapObject(obj, callHost) {
     if (obj === null || obj === undefined || typeof obj !== "object") return obj;
     const out = {};
     for (const k of Object.keys(obj)) {
@@ -1735,14 +1814,14 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
       const v = obj[k];
       if (typeof v === "function") {
         Object.defineProperty(out, k, {
-          value: wrapHostFn(v),
+          value: wrapHostFn(v, callHost),
           enumerable: true,
           writable: false,
           configurable: false,
         });
       } else if (v && typeof v === "object") {
         Object.defineProperty(out, k, {
-          value: wrapObject(v),
+          value: wrapObject(v, callHost),
           enumerable: true,
           writable: false,
           configurable: false,
@@ -1760,6 +1839,18 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
   }
   return { toVm, createDatasetHost, createHelpersHost, wrapHostFn, wrapObject };
 })()`;
+
+function deserializeLightweightHostArgs(argsJson: string): unknown[] {
+  if (typeof argsJson !== 'string') return [];
+  const parsed = JSON.parse(argsJson) as Array<{ u?: 1; v?: unknown }>;
+  if (!Array.isArray(parsed)) return [];
+  const out = new Array<unknown>(parsed.length);
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    out[i] = item && item.u === 1 ? undefined : item?.v;
+  }
+  return out;
+}
 
 const LIGHTWEIGHT_SHADOWED_GLOBALS = [
   'fetch',
@@ -1794,6 +1885,15 @@ const LIGHTWEIGHT_SHADOWED_GLOBALS = [
   'location',
   'origin',
   'postMessage',
+  'addEventListener',
+  'removeEventListener',
+  'dispatchEvent',
+  'queueMicrotask',
+  'reportError',
+  'onmessage',
+  'onmessageerror',
+  'onerror',
+  'crypto',
   'close',
   'Function',
   'WebAssembly',
@@ -2019,21 +2119,38 @@ export function createLightweightSandboxExecutor(
         createDatasetHost: (reader: (prop: string) => unknown) => unknown;
         createHelpersHost: (
           getter: (prop: string) => ((...fnArgs: unknown[]) => unknown) | undefined,
+          callHost: (fn: (...fnArgs: unknown[]) => unknown, argsJson: string) => unknown,
         ) => unknown;
-        wrapHostFn: (fn: (...fnArgs: unknown[]) => unknown) => unknown;
-        wrapObject: (obj: unknown) => unknown;
+        wrapHostFn: (
+          fn: (...fnArgs: unknown[]) => unknown,
+          callHost: (fn: (...fnArgs: unknown[]) => unknown, argsJson: string) => unknown,
+        ) => unknown;
+        wrapObject: (
+          obj: unknown,
+          callHost: (fn: (...fnArgs: unknown[]) => unknown, argsJson: string) => unknown,
+        ) => unknown;
+      };
+      const callHost = (fn: (...fnArgs: unknown[]) => unknown, argsJson: string): unknown => {
+        const hostArgs = deserializeLightweightHostArgs(argsJson);
+        return fn(...hostArgs);
       };
       const vmConsole = Object.freeze({
-        log: bootstrap.wrapHostFn(sandboxConsoleLog),
-        warn: bootstrap.wrapHostFn(sandboxConsoleWarn),
-        error: bootstrap.wrapHostFn(sandboxConsoleError),
+        log: bootstrap.wrapHostFn(sandboxConsoleLog, callHost),
+        warn: bootstrap.wrapHostFn(sandboxConsoleWarn, callHost),
+        error: bootstrap.wrapHostFn(sandboxConsoleError, callHost),
       });
-      const vmTenno = bootstrap.wrapObject(tennoSdk);
+      const vmTenno = bootstrap.wrapObject(tennoSdk, callHost);
       const vmArgs = Object.freeze(bootstrap.toVm(params.args, 0));
       const vmDatasets = bootstrap.createDatasetHost(readDataset);
-      const vmHelpers = bootstrap.createHelpersHost(getHelper);
-      const vmEmitWidget = bootstrap.wrapHostFn(emitWidget as (...fnArgs: unknown[]) => unknown);
-      const vmStageAction = bootstrap.wrapHostFn(stageAction as (...fnArgs: unknown[]) => unknown);
+      const vmHelpers = bootstrap.createHelpersHost(getHelper, callHost);
+      const vmEmitWidget = bootstrap.wrapHostFn(
+        emitWidget as (...fnArgs: unknown[]) => unknown,
+        callHost,
+      );
+      const vmStageAction = bootstrap.wrapHostFn(
+        stageAction as (...fnArgs: unknown[]) => unknown,
+        callHost,
+      );
       const shadowedUndefined = new Array<undefined>(LIGHTWEIGHT_SHADOWED_GLOBALS.length).fill(
         undefined,
       );

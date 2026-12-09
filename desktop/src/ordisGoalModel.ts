@@ -370,10 +370,10 @@ function extractPriceBoundsFromText(text: string): { maxPlat?: number; minPlat?:
   const clean = text.replace(/,/g, '');
   const dropMatch =
     clean.match(
-      /(?:<=|≤|低于|不高于|跌到|降到|跌破|under|below|at\s+or\s+below|drops?\s+to|max)\s*(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)?\b/i,
+      /(?:<=|≤|低于|不高于|跌到|降到|跌破|under|below|at\s+or\s+below|drops?\s+to|max)\s*(\d+(?:\.\d+)?)\s*(?:(?:p|plat|platinum)\b|白金)?/i,
     ) ??
     clean.match(
-      /(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\s*(?:以下|以内|及以下|or\s+less|or\s+under|max\b)/i,
+      /(\d+(?:\.\d+)?)\s*(?:(?:p|plat|platinum)\b|白金)\s*(?:以下|以内|及以下|or\s+less\b|or\s+under\b|max\b)/i,
     );
   if (dropMatch) {
     const val = Number(dropMatch[1]);
@@ -382,21 +382,23 @@ function extractPriceBoundsFromText(text: string): { maxPlat?: number; minPlat?:
 
   const riseMatch =
     clean.match(
-      /(?:>=|≥|涨到|升到|高于|above|over)\s*(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\b/i,
+      /(?:>=|≥|涨到|升到|高于|above|over)\s*(\d+(?:\.\d+)?)\s*(?:(?:p|plat|platinum)\b|白金)/i,
     ) ??
     clean.match(
-      /(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\s*(?:以上|及以上|or\s+more)\b/i,
+      /(\d+(?:\.\d+)?)\s*(?:(?:p|plat|platinum)\b|白金)\s*(?:以上|及以上|or\s+more\b)/i,
     );
   if (riseMatch) {
     const val = Number(riseMatch[1]);
     if (Number.isFinite(val) && val > 0) return { minPlat: val };
   }
 
-  const barePlat = clean.match(/(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)(?![a-z])/i);
+  const barePlat = clean.match(/(\d+(?:\.\d+)?)\s*(?:(?:p|plat|platinum)(?![a-z])|白金)/i);
   if (barePlat) {
     const val = Number(barePlat[1]);
     if (Number.isFinite(val) && val > 0) {
-      if (/(?:卖|出货|出售|sell)/i.test(clean)) return { minPlat: val };
+      if (/(?:卖|出货|出售|涨到|升到|高于|以上|及以上|\bsell\b|\babove\b|\bover\b)/i.test(clean)) {
+        return { minPlat: val };
+      }
       return { maxPlat: val };
     }
   }
@@ -454,7 +456,7 @@ function parseCustomCurrencyOrRankTarget(
       const mrMatch =
         text.match(
           /(?:\bmastery\s*rank\b|\bmr\b|精通段位|段位)\s*(?:>=|<=|≥|≤|到|达到|升到|=|:)?\s*(\d{1,2})\b/i,
-        ) ?? text.match(/(\d{1,2})\s*(?:段位|段)\b/);
+        ) ?? text.match(/(\d{1,2})\s*(?:段位|段)(?!\d)/);
       if (mrMatch) {
         const val = Number(mrMatch[1]);
         if (Number.isFinite(val) && val >= 1 && val <= 40) {
@@ -464,13 +466,17 @@ function parseCustomCurrencyOrRankTarget(
       continue;
     }
 
-    const numBeforeUnit = new RegExp(
-      `(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?\\s*${spec.numBeforeUnitRe}`,
-      'i',
-    );
+    const numBeforeUnit =
+      spec.metric === 'platinum'
+        ? /(\d[\d,]*(?:\.\d+)?)\s*(?:(k|w|m|千|万|百万)\s*(?:\b(?:platinum|plat)\b|白金)|(?:(千|万|百万)\s*)?(?:\b(?:platinum|plat)\b|白金|p(?![a-z])))/i
+        : new RegExp(
+            `(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?\\s*${spec.numBeforeUnitRe}`,
+            'i',
+          );
     const m1 = text.match(numBeforeUnit);
     if (m1) {
-      const val = parseScaledNumber(m1[1], m1[2]);
+      const scale = spec.metric === 'platinum' ? (m1[2] || m1[3]) : m1[2];
+      const val = parseScaledNumber(m1[1], scale);
       if (val !== null) {
         return { metric: spec.metric, comparator, threshold: Math.round(val) };
       }
@@ -1268,7 +1274,14 @@ export function evaluateGoalAgainstLiveData(
     };
   }
 
-  if (target.itemSlug || target.itemName) {
+  const looksLikeItemPriceWatch =
+    (customMaxPlat !== undefined || customMinPlat !== undefined) &&
+    /(?:\b(?:prime|set|blueprint|chassis|neuroptics|systems|barrel|receiver|stock|blade|handle|link|riven|arcane|mod|relic)\b|套装|蓝图|部件|机体|头部神经光元|系统|枪管|枪机|枪托|紫卡|赋能|遗物|核桃|跌到|涨到|跌破)/i.test(
+      combinedText,
+    ) &&
+    !/(?:攒|存|余额|钱包|手头|持有|\b(?:save|bank|wallet|balance)\b)/i.test(combinedText);
+
+  if (target.itemSlug || target.itemName || looksLikeItemPriceWatch) {
     const worldEvalForNamedItem = evaluateCustomWorldGoal(
       goal,
       combinedText,

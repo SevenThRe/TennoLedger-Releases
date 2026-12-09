@@ -188,6 +188,8 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   { pattern: /\bFunction\b/, label: 'Forbidden dynamic constructor: Function(' },
   { pattern: /['"]Function['"]/, label: 'Forbidden dynamic constructor: Function(', scanRawStrings: true },
   { pattern: /\bimport\s*\(/, label: 'Forbidden dynamic import: import(' },
+  { pattern: /\bimport\s*\.\s*meta\b/, label: 'Forbidden module metadata access: import.meta' },
+  { pattern: /\bwith\s*\(/, label: 'Forbidden scope statement: with(' },
   { pattern: /\bfetch\b/, label: 'Forbidden network API: fetch(' },
   { pattern: /\bXMLHttpRequest\b/, label: 'Forbidden network API: XMLHttpRequest' },
   { pattern: /\bWebSocket\b/, label: 'Forbidden network API: WebSocket' },
@@ -197,17 +199,21 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   { pattern: /\bsessionStorage\b/, label: 'Forbidden web storage symbol: sessionStorage' },
   { pattern: /\bindexedDB\b/, label: 'Forbidden web storage symbol: indexedDB' },
   {
-    pattern: new RegExp('\\bdocument\\s*(?:\\.|\\[)'),
+    pattern: /\bdocument\s*(?:\?\.|\.|\[)/,
     label: 'Forbidden DOM global access: document',
   },
   {
-    pattern: new RegExp('\\bwindow\\s*(?:\\.|\\[)'),
+    pattern: /\bwindow\s*(?:\?\.|\.|\[)/,
     label: 'Forbidden browser global access: window',
   },
   { pattern: /\bglobalThis\b/, label: 'Forbidden global scope access: globalThis' },
   { pattern: /\bself\b/, label: 'Forbidden worker scope access: self' },
-  { pattern: /\bprocess\s*(?:\.|\[)/, label: 'Forbidden host process access: process' },
-  { pattern: /\.\s*constructor\b/, label: 'Forbidden prototype escape: .constructor' },
+  { pattern: /\bprocess\s*(?:\?\.|\.|\[)/, label: 'Forbidden host process access: process' },
+  { pattern: /(?:\?\.|\.)\s*constructor\b/, label: 'Forbidden prototype escape: .constructor' },
+  {
+    pattern: /\{\s*[^}]*\bconstructor\b/,
+    label: 'Forbidden prototype escape: { constructor }',
+  },
   {
     pattern: /\[\s*['"`]constructor['"`]\s*\]/,
     label: 'Forbidden prototype escape: ["constructor"]',
@@ -230,13 +236,18 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   { pattern: /\bWebAssembly\b/, label: 'Forbidden binary runtime: WebAssembly' },
   { pattern: /\bAtomics\b/, label: 'Forbidden shared memory API: Atomics' },
   { pattern: /\bSharedArrayBuffer\b/, label: 'Forbidden shared memory API: SharedArrayBuffer' },
-  { pattern: /\bnavigator\s*(?:\.|\[)/, label: 'Forbidden browser API: navigator' },
-  { pattern: /\bcaches\s*(?:\.|\[)/, label: 'Forbidden cache API: caches' },
-  { pattern: /\bpostMessage\s*\(/, label: 'Forbidden messaging API: postMessage(' },
+  { pattern: /\bnavigator\s*(?:\?\.|\.|\[)/, label: 'Forbidden browser API: navigator' },
+  { pattern: /\bcaches\s*(?:\?\.|\.|\[)/, label: 'Forbidden cache API: caches' },
+  { pattern: /\bpostMessage\b/, label: 'Forbidden messaging API: postMessage' },
+  { pattern: /\baddEventListener\b/, label: 'Forbidden worker event API: addEventListener' },
+  { pattern: /\bremoveEventListener\b/, label: 'Forbidden worker event API: removeEventListener' },
+  { pattern: /\bdispatchEvent\b/, label: 'Forbidden worker event API: dispatchEvent' },
+  { pattern: /\bonmessage\b/, label: 'Forbidden worker event handler: onmessage' },
+  { pattern: /\bonerror\b/, label: 'Forbidden worker event handler: onerror' },
 ];
 
 const STAGED_ACTION_HINT_RE =
-  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b|\bactions\s*(?:\?\.)?\s*(?:\.\s*stage\b|\[)|\btenno\s*(?:\?\.)?\s*\.\s*actions\b|\{\s*[^}]*\bactions\b[^}]*\}\s*=\s*tenno\b/;
+  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b|\bactions\s*(?:(?:\?\.|\.)\s*stage\b|(?:\?\.)?\s*\[)|\btenno\s*(?:\?\.|\.)\s*actions\b|\{\s*[^}]*\bactions\b[^}]*\}\s*=\s*tenno\b/;
 const STAGED_ACTION_RAW_HINT_RE = /\[\s*['"`](?:actions|stage)['"`]\s*\]/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -703,14 +714,14 @@ function validateRecordAgainstObjectSchema(
     : [];
 
   for (const reqKey of required) {
-    if (record[reqKey] === undefined) {
+    if (!Object.prototype.hasOwnProperty.call(record, reqKey) || record[reqKey] === undefined) {
       errors.push(`${path}.${reqKey}: missing required property.`);
     }
   }
 
   if (schemaNode.additionalProperties === false) {
     for (const key of Object.keys(record)) {
-      if (!(key in props)) {
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
         errors.push(`${path}.${key}: unexpected property not allowed by schema.`);
       }
     }
@@ -718,6 +729,7 @@ function validateRecordAgainstObjectSchema(
 
   for (const [key, val] of Object.entries(record)) {
     if (val === undefined) continue;
+    if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
     const propSchema = props[key];
     if (!propSchema) continue;
     validateValueAgainstPropertySchema(propSchema, val, `${path}.${key}`, errors);
@@ -747,8 +759,11 @@ export function validateArgsAgainstJsonSchema(
 }
 
 export function scanForbiddenSandboxConstructs(code: string): string[] {
-  const { rawStrings, maskedStrings } = stripJsCommentsForSecurityScan(code);
+  const { rawStrings, maskedStrings, hasUnicodeIdentEscape } = stripJsCommentsForSecurityScan(code);
   const violations: string[] = [];
+  if (hasUnicodeIdentEscape) {
+    violations.push('Forbidden unicode identifier escape');
+  }
   for (const rule of FORBIDDEN_CODE_RULES) {
     const target = rule.scanRawStrings ? rawStrings : maskedStrings;
     if (rule.pattern.test(target) && !violations.includes(rule.label)) {
@@ -1284,12 +1299,20 @@ export function evaluateSafePredicateExpr(
     ): unknown => {
       let left = parseRelational(scope, depth, dryRun);
       while (true) {
-        if (matchOp('===') || matchOp('==')) {
+        if (matchOp('===')) {
           const right = parseRelational(scope, depth, dryRun);
           left = dryRun ? false : left === right;
-        } else if (matchOp('!==') || matchOp('!=')) {
+        } else if (matchOp('==')) {
+          const right = parseRelational(scope, depth, dryRun);
+          // eslint-disable-next-line eqeqeq
+          left = dryRun ? false : left == right;
+        } else if (matchOp('!==')) {
           const right = parseRelational(scope, depth, dryRun);
           left = dryRun ? false : left !== right;
+        } else if (matchOp('!=')) {
+          const right = parseRelational(scope, depth, dryRun);
+          // eslint-disable-next-line eqeqeq
+          left = dryRun ? false : left != right;
         } else {
           break;
         }
@@ -1423,7 +1446,9 @@ function checkCaseAssertions(
     if (!isPlainRecord(value)) {
       return `Assertion failed: requiredKeys [${assertions.requiredKeys.join(', ')}] requires a plain object return value, got "${describeValueType(value)}".`;
     }
-    const missing = assertions.requiredKeys.filter(k => !(k in value) || value[k] === undefined);
+    const missing = assertions.requiredKeys.filter(
+      k => !Object.prototype.hasOwnProperty.call(value, k) || value[k] === undefined,
+    );
     if (missing.length > 0) {
       return `Assertion failed: missing requiredKeys [${missing.join(', ')}] on returned object.`;
     }

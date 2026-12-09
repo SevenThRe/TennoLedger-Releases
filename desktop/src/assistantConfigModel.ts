@@ -122,7 +122,9 @@ export function getOfficialPresetHostWarning(
 }
 
 export function getProviderEnvVarHints(presetId: string): readonly string[] {
-  return ASSISTANT_PROVIDER_ENV_VARS[presetId] ?? [];
+  return Object.prototype.hasOwnProperty.call(ASSISTANT_PROVIDER_ENV_VARS, presetId)
+    ? ASSISTANT_PROVIDER_ENV_VARS[presetId]
+    : [];
 }
 
 export function buildProfileKeySentinel(profileId: string): string {
@@ -966,17 +968,8 @@ function sanitizeProxyUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().slice(0, 512);
   if (!trimmed) return undefined;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) {
-      return undefined;
-    }
-  } catch {
-    if (/\/\/[^/@\s]+:[^/@\s]*@/.test(trimmed) || /\/\/[^/@\s]+@/.test(trimmed)) {
-      return undefined;
-    }
-  }
-  return trimmed;
+  const check = validateAssistantProxyUrl(trimmed, { allowPrivateNetwork: true });
+  return check.ok ? check.normalizedUrl : undefined;
 }
 
 function sanitizeNetworkPreferenceFields(
@@ -1479,6 +1472,10 @@ function stripIpv6Brackets(hostname: string): string {
   return trimmed;
 }
 
+function normalizeHostDots(host: string): string {
+  return host.replace(/[\u3002\uff0e\uff61]/g, '.');
+}
+
 function parseDottedIpv4Octets(host: string): [number, number, number, number] | null {
   const dotted = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (!dotted) return null;
@@ -1487,6 +1484,52 @@ function parseDottedIpv4Octets(host: string): [number, number, number, number] |
     return octets as [number, number, number, number];
   }
   return null;
+}
+
+function parseWhatwgIpv4Part(part: string): number | null {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) {
+    const val = Number.parseInt(part.slice(2), 16);
+    return Number.isFinite(val) ? val : null;
+  }
+  if (/^0[0-7]+$/.test(part)) {
+    const val = Number.parseInt(part, 8);
+    return Number.isFinite(val) ? val : null;
+  }
+  if (/^\d+$/.test(part)) {
+    const val = Number.parseInt(part, 10);
+    return Number.isFinite(val) ? val : null;
+  }
+  return null;
+}
+
+function parseExoticIpv4Octets(host: string): [number, number, number, number] | null {
+  const normalized = normalizeHostDots(host).replace(/\.+$/, '');
+  if (!normalized || normalized.includes(':')) return null;
+  const parts = normalized.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    const n = parseWhatwgIpv4Part(part);
+    if (n === null || n < 0) return null;
+    nums.push(n);
+  }
+  for (let i = 0; i < nums.length - 1; i += 1) {
+    if (nums[i] > 255) return null;
+  }
+  const last = nums[nums.length - 1];
+  const maxLast = 256 ** (5 - nums.length) - 1;
+  if (last > maxLast) return null;
+  let ipv4 = last;
+  for (let i = 0; i < nums.length - 1; i += 1) {
+    ipv4 += nums[i] * 256 ** (3 - i);
+  }
+  return [
+    (ipv4 >>> 24) & 0xff,
+    (ipv4 >>> 16) & 0xff,
+    (ipv4 >>> 8) & 0xff,
+    ipv4 & 0xff,
+  ];
 }
 
 function parseIpv6Bytes(raw: string): Uint8Array | null {
@@ -1549,8 +1592,20 @@ function isIpv6LoopbackBytes(b: Uint8Array): boolean {
   return b[15] === 1;
 }
 
+function isUnconditionallyBlockedIpv4Octets(v4: [number, number, number, number]): boolean {
+  const [a, b, c] = v4;
+  if (a === 0 || a === 127 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 88 && c === 99) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
 function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
-  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
+  const clean = normalizeHostDots(stripIpv6Brackets(hostname).split('%')[0]).replace(/\.+$/, '');
   const dotted = parseDottedIpv4Octets(clean);
   if (dotted) return dotted;
   if (clean.includes(':')) {
@@ -1558,18 +1613,17 @@ function parseIpv4Octets(hostname: string): [number, number, number, number] | n
     if (b && isIpv4MappedIpv6Bytes(b)) {
       return [b[12], b[13], b[14], b[15]];
     }
+    return null;
   }
-  return null;
+  return parseExoticIpv4Octets(clean);
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
-  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
-  if (!clean) return false;
-  if (clean === 'localhost') return true;
-  const v4 = parseIpv4Octets(clean);
-  if (v4) return v4[0] === 127;
-  if (clean.includes(':')) {
-    const b = parseIpv6Bytes(clean);
+  const raw = stripIpv6Brackets(hostname);
+  if (!raw || raw.includes('%') || raw.endsWith('.')) return false;
+  if (raw === 'localhost' || raw === '127.0.0.1' || raw === '::1') return true;
+  if (raw.includes(':')) {
+    const b = parseIpv6Bytes(raw);
     if (!b) return false;
     return isIpv6LoopbackBytes(b);
   }
@@ -1577,18 +1631,28 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
-  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
-  if (!clean || isLoopbackHostname(clean)) return false;
-  if (clean === 'metadata.google.internal' || clean === 'metadata.goog') {
+  const rawLower = normalizeHostDots(stripIpv6Brackets(hostname));
+  if (!rawLower) return false;
+  if (isLoopbackHostname(rawLower)) return false;
+  const clean = rawLower.split('%')[0].replace(/\.+$/, '');
+  if (!clean) return true;
+  if (
+    clean === 'localhost' ||
+    clean.endsWith('.localhost') ||
+    clean === 'localdomain' ||
+    clean.endsWith('.localdomain') ||
+    clean === 'metadata.google.internal' ||
+    clean.endsWith('.metadata.google.internal') ||
+    clean === 'metadata.goog' ||
+    clean.endsWith('.metadata.goog') ||
+    clean === 'instance-data' ||
+    clean.endsWith('.instance-data')
+  ) {
     return true;
   }
   const v4 = parseIpv4Octets(clean);
   if (v4) {
-    const [a, b] = v4;
-    if (a === 169 && b === 254) return true;
-    if (a === 0) return true;
-    if (a >= 224) return true;
-    return false;
+    return isUnconditionallyBlockedIpv4Octets(v4);
   }
   if (clean.includes(':')) {
     const b = parseIpv6Bytes(clean);
@@ -1615,7 +1679,7 @@ export function isPrivateLanHostname(hostname: string): boolean {
   if (isLoopbackHostname(hostname) || isMetadataOrLinkLocalHostname(hostname)) {
     return false;
   }
-  const clean = stripIpv6Brackets(hostname).split('%')[0].replace(/\.+$/, '');
+  const clean = normalizeHostDots(stripIpv6Brackets(hostname).split('%')[0]).replace(/\.+$/, '');
   if (!clean) return false;
   const v4 = parseIpv4Octets(clean);
   if (v4) {
@@ -1685,11 +1749,19 @@ export function buildCustomRelaySwitchPatch(
   };
 }
 
-export function validateAssistantProxyUrl(raw: string):
+export function validateAssistantProxyUrl(
+  raw: string,
+  options: { allowPrivateNetwork?: boolean } = {},
+):
   | { ok: true; normalizedUrl: string }
   | {
       ok: false;
-      code: 'empty' | 'invalid_url' | 'unsupported_scheme' | 'embedded_credentials';
+      code:
+        | 'empty'
+        | 'invalid_url'
+        | 'unsupported_scheme'
+        | 'embedded_credentials'
+        | 'private_network_blocked';
       messageZh: string;
       messageEn: string;
     } {
@@ -1702,11 +1774,11 @@ export function validateAssistantProxyUrl(raw: string):
       messageEn: 'Enter a proxy URL when using Custom Proxy mode (e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:7897)',
     };
   }
-  if (/[\r\n\t\s]/.test(trimmed)) {
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) {
     return {
       ok: false,
       code: 'invalid_url',
-      messageZh: '代理地址不能包含空格或换行符',
+      messageZh: '代理地址不能包含空格或控制字符',
       messageEn: 'Proxy URL must not contain whitespace or control characters',
     };
   }
@@ -1744,6 +1816,22 @@ export function validateAssistantProxyUrl(raw: string):
       code: 'invalid_url',
       messageZh: '自定义代理地址缺少主机名',
       messageEn: 'Custom proxy URL is missing a hostname',
+    };
+  }
+  if (isMetadataOrLinkLocalHostname(parsed.hostname)) {
+    return {
+      ok: false,
+      code: 'private_network_blocked',
+      messageZh: '安全限制：禁止使用链路本地、云元数据或保留网段作为代理地址',
+      messageEn: 'Security restriction: link-local, metadata, or reserved addresses are blocked as proxy targets',
+    };
+  }
+  if (!options.allowPrivateNetwork && isPrivateLanHostname(parsed.hostname)) {
+    return {
+      ok: false,
+      code: 'private_network_blocked',
+      messageZh: '默认拦截局域网代理地址，请在 AI 设置中开启「允许局域网/内网端点」后重试',
+      messageEn: 'Private/LAN proxy targets are blocked by default; enable "Allow Private / LAN Endpoints" in AI Settings',
     };
   }
   return { ok: true, normalizedUrl: parsed.toString().replace(/\/+$/, '') };
@@ -1865,7 +1953,9 @@ export function validateAssistantConfig(
   }
 
   if (config.proxyMode === 'custom') {
-    const proxyCheck = validateAssistantProxyUrl(config.proxyUrl ?? '');
+    const proxyCheck = validateAssistantProxyUrl(config.proxyUrl ?? '', {
+      allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+    });
     if (!proxyCheck.ok) {
       errors.push({
         field: 'proxyUrl',
@@ -2282,7 +2372,9 @@ export function humanizeModelTitle(id: string, rawLabel?: string): string {
   return parts
     .map(tok => {
       const lower = tok.toLowerCase();
-      if (KNOWN_ACRONYM_TOKENS[lower]) return KNOWN_ACRONYM_TOKENS[lower];
+      if (Object.prototype.hasOwnProperty.call(KNOWN_ACRONYM_TOKENS, lower)) {
+        return KNOWN_ACRONYM_TOKENS[lower];
+      }
       if (/^\d+(?:\.\d+)?[bmk]?$/i.test(tok)) return tok.toUpperCase();
       return tok.charAt(0).toUpperCase() + tok.slice(1);
     })

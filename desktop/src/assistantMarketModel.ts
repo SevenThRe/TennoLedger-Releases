@@ -374,8 +374,12 @@ export function resolveWfmItem(
   const exactRef = byGameRef.get(lower);
   if (exactRef) return wrap(exactRef);
 
-  const mappedSlug = tradableSlugs[raw] ?? tradableSlugs[lower];
-  if (mappedSlug) {
+  const mappedSlug = Object.prototype.hasOwnProperty.call(tradableSlugs, raw)
+    ? tradableSlugs[raw]
+    : Object.prototype.hasOwnProperty.call(tradableSlugs, lower)
+      ? tradableSlugs[lower]
+      : undefined;
+  if (typeof mappedSlug === 'string' && mappedSlug) {
     const mapped = bySlug.get(mappedSlug.toLowerCase());
     if (mapped) return wrap(mapped);
   }
@@ -446,7 +450,8 @@ export function resolveWfmItem(
   if (bestCatalog) {
     const cat = bestCatalog.item;
     const catSlug = marketSlug(cat.name);
-    const slugFromMap = tradableSlugs[cat.id]?.toLowerCase();
+    const rawSlugFromMap = Object.hasOwn(tradableSlugs, cat.id) ? tradableSlugs[cat.id] : undefined;
+    const slugFromMap = typeof rawSlugFromMap === 'string' ? rawSlugFromMap.toLowerCase() : undefined;
     const candidates: (WfmItemRecord | undefined)[] = wantsSet
       ? [
           bySlug.get(`${catSlug}_set`),

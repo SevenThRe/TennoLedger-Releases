@@ -1,4 +1,7 @@
-import type { AppCapabilitiesHooks } from './assistant/appCapabilitiesModel.ts';
+import {
+  resolveExtendedRivenWeaponSlug,
+  type AppCapabilitiesHooks,
+} from './assistant/appCapabilitiesModel.ts';
 import {
   queryAssistantData,
   runAssistantPlanner,
@@ -3307,7 +3310,9 @@ export function analyzeMastery(
       companions: ['pet', 'sentinel', 'sentinelweapon'],
       companion: ['pet', 'sentinel', 'sentinelweapon'],
     };
-    const allowed = groupCategories[rawCategory] ?? [rawCategory];
+    const allowed = Object.prototype.hasOwnProperty.call(groupCategories, rawCategory)
+      ? groupCategories[rawCategory]
+      : [rawCategory];
     allCandidates = allCandidates.filter(c => allowed.includes(c.item.category.toLowerCase()));
   }
 
@@ -4622,29 +4627,7 @@ function resolveRivenWeaponSlug(
 ): { slug: string; name?: string } | null {
   const input = (rawWeapon ?? rawQuery ?? '').trim();
   if (!input) return null;
-  const lower = input.toLowerCase();
-  const weapons = ctx.rivenCatalog?.weapons ?? [];
-  const exactSlug = weapons.find(w => w.slug && w.slug.toLowerCase() === lower);
-  if (exactSlug?.slug) return { slug: exactSlug.slug, name: exactSlug.name };
-
-  const catMatch = ctx.catalog.find(
-    c => c.name.toLowerCase() === lower || (c.zh && c.zh.toLowerCase() === lower),
-  );
-  if (catMatch) {
-    const byId = weapons.find(w => w.id && w.id === catMatch.id && w.slug);
-    if (byId?.slug) return { slug: byId.slug, name: itemName(catMatch, false) };
-    const byName = weapons.find(w => w.name.toLowerCase() === catMatch.name.toLowerCase() && w.slug);
-    if (byName?.slug) return { slug: byName.slug, name: itemName(catMatch, false) };
-  }
-
-  const fuzzyWeapon = weapons.find(w => w.slug && searchText(input, w.name, w.slug));
-  if (fuzzyWeapon?.slug) return { slug: fuzzyWeapon.slug, name: fuzzyWeapon.name };
-
-  const slugCandidate = lower.replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
-  if (slugCandidate && /^[a-z0-9_]+$/.test(slugCandidate)) {
-    return { slug: slugCandidate };
-  }
-  return null;
+  return resolveExtendedRivenWeaponSlug(input, ctx);
 }
 
 function resolveRivenAttributeSlugs(

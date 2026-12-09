@@ -270,9 +270,10 @@ export function resolveActivePresentationSurface(
   if (input.surface === 'ingame_voice_hud') {
     return 'ingame_voice_hud';
   }
+  const isDrawerSurface = input.surface === 'desktop_drawer' || input.surface === 'drawer';
   if (
     input.interruptibility?.exclusiveFullscreen ||
-    (warframeActive && (input.pttTriggered || input.surface !== 'desktop_drawer'))
+    (warframeActive && (input.pttTriggered || !isDrawerSurface))
   ) {
     return 'ingame_voice_hud';
   }

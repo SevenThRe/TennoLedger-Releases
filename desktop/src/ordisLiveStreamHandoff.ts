@@ -31,18 +31,20 @@ type HandoffRecord = {
   consumed: boolean;
   recordedAtMs: number;
   seq: number;
+  rev: number;
 };
 
 type HandoffWireMessage =
-  | { kind: 'begin'; originId: string; snapshot: LiveStreamHandoffSnapshot }
+  | { kind: 'begin'; originId: string; rev?: number; snapshot: LiveStreamHandoffSnapshot }
   | {
       kind: 'patch';
       originId: string;
       handoffId: string;
+      rev?: number;
       snapshot: LiveStreamHandoffSnapshot;
     }
   | { kind: 'consumed'; originId: string; handoffId: string }
-  | { kind: 'abort'; originId: string; handoffId: string };
+  | { kind: 'abort'; originId: string; handoffId: string; rev?: number };
 
 const INSTANCE_ORIGIN_ID = `ordis-handoff-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
 
@@ -138,6 +140,7 @@ function hydrateFromStorageIfNeeded(): void {
         consumed: Boolean(parsed.consumed),
         recordedAtMs,
         seq: sequenceCounter,
+        rev: 1,
       });
     }
   } catch {
@@ -194,13 +197,20 @@ function applyIncomingWireMessage(msg: unknown): void {
 
   if (envelope.kind === 'begin' && isValidSnapshotShape(envelope.snapshot)) {
     pruneExpiredHandoffs();
+    const existing = handoffRecords.get(envelope.snapshot.handoffId);
+    const incomingRev = typeof envelope.rev === 'number' && Number.isFinite(envelope.rev) ? envelope.rev : 1;
+    if (existing) {
+      if (existing.snapshot.status !== 'streaming') return;
+      if (incomingRev <= existing.rev) return;
+    }
     sequenceCounter += 1;
     const snap = cloneSnapshot(envelope.snapshot);
     handoffRecords.set(snap.handoffId, {
       snapshot: snap,
-      consumed: false,
+      consumed: existing?.consumed ?? false,
       recordedAtMs: Date.now(),
-      seq: sequenceCounter,
+      seq: existing?.seq ?? sequenceCounter,
+      rev: incomingRev,
     });
     notifySubscribers(snap.handoffId, snap);
     return;
@@ -212,16 +222,32 @@ function applyIncomingWireMessage(msg: unknown): void {
     isValidSnapshotShape(envelope.snapshot)
   ) {
     const existing = handoffRecords.get(envelope.handoffId);
-    if (existing && existing.snapshot.status === 'aborted') {
-      return;
+    if (existing) {
+      if (existing.snapshot.status === 'aborted') {
+        return;
+      }
+      if (
+        (existing.snapshot.status === 'done' || existing.snapshot.status === 'error') &&
+        envelope.snapshot.status === 'streaming'
+      ) {
+        return;
+      }
+      if (typeof envelope.rev === 'number' && Number.isFinite(envelope.rev) && envelope.rev <= existing.rev) {
+        return;
+      }
     }
     const snap = cloneSnapshot(envelope.snapshot);
     sequenceCounter += 1;
+    const nextRev =
+      typeof envelope.rev === 'number' && Number.isFinite(envelope.rev)
+        ? envelope.rev
+        : (existing?.rev ?? 0) + 1;
     handoffRecords.set(envelope.handoffId, {
       snapshot: snap,
       consumed: existing?.consumed ?? false,
       recordedAtMs: Date.now(),
       seq: existing?.seq ?? sequenceCounter,
+      rev: nextRev,
     });
     notifySubscribers(envelope.handoffId, snap);
     return;
@@ -321,6 +347,7 @@ export function beginLiveStreamHandoff(initial: LiveStreamHandoffSnapshot): void
     consumed: false,
     recordedAtMs: Date.now(),
     seq: sequenceCounter,
+    rev: 1,
   };
   handoffRecords.set(snapshot.handoffId, record);
   persistStorageSnapshot(record);
@@ -328,6 +355,7 @@ export function beginLiveStreamHandoff(initial: LiveStreamHandoffSnapshot): void
   broadcastWireMessage({
     kind: 'begin',
     originId: INSTANCE_ORIGIN_ID,
+    rev: record.rev,
     snapshot: cloneSnapshot(snapshot),
   });
 }
@@ -359,6 +387,7 @@ export function publishLiveStreamHandoffPatch(
 
   record.snapshot = merged;
   record.recordedAtMs = Date.now();
+  record.rev += 1;
   if (!record.consumed && merged.status !== 'aborted') {
     persistStorageSnapshot(record);
   } else if (merged.status === 'aborted') {
@@ -370,6 +399,7 @@ export function publishLiveStreamHandoffPatch(
     kind: 'patch',
     originId: INSTANCE_ORIGIN_ID,
     handoffId,
+    rev: record.rev,
     snapshot: cloneSnapshot(merged),
   });
 

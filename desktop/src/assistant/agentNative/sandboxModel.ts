@@ -303,6 +303,8 @@ const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'eval', pattern: /\beval\b/ },
   { label: 'Function', pattern: /\bFunction\b/ },
   { label: 'import()', pattern: /\bimport\s*\(/ },
+  { label: 'import.meta', pattern: /\bimport\s*\.\s*meta\b/ },
+  { label: 'with', pattern: /\bwith\s*\(/ },
   { label: 'fetch', pattern: /\bfetch\b/ },
   { label: 'XMLHttpRequest', pattern: /\bXMLHttpRequest\b/ },
   { label: 'WebSocket', pattern: /\bWebSocket\b/ },
@@ -312,12 +314,13 @@ const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'localStorage', pattern: /\blocalStorage\b/ },
   { label: 'sessionStorage', pattern: /\bsessionStorage\b/ },
   { label: 'indexedDB', pattern: /\bindexedDB\b/ },
-  { label: 'document', pattern: new RegExp('\\bdocument\\s*(?:\\.|\\[)') },
-  { label: 'window', pattern: new RegExp('\\bwindow\\s*(?:\\.|\\[)') },
+  { label: 'document', pattern: /\bdocument\s*(?:\?\.|\.|\[)/ },
+  { label: 'window', pattern: /\bwindow\s*(?:\?\.|\.|\[)/ },
   { label: 'globalThis', pattern: /\bglobalThis\b/ },
   { label: 'self', pattern: /\bself\b/ },
-  { label: 'process', pattern: /\bprocess\s*(?:\.|\[)/ },
-  { label: 'prototype.constructor', pattern: /\.\s*constructor\b/ },
+  { label: 'process', pattern: /\bprocess\s*(?:\?\.|\.|\[)/ },
+  { label: 'prototype.constructor', pattern: /(?:\?\.|\.)\s*constructor\b/ },
+  { label: 'destructure.constructor', pattern: /\{\s*[^}]*\bconstructor\b/ },
   { label: 'bracket.constructor', pattern: /\[\s*['"`]constructor['"`]\s*\]/, scanRawStrings: true },
   { label: '__proto__', pattern: /\b__proto__\b/ },
   { label: 'bracket.__proto__', pattern: /\[\s*['"`]__proto__['"`]\s*\]/, scanRawStrings: true },
@@ -331,9 +334,14 @@ const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'WebAssembly', pattern: /\bWebAssembly\b/ },
   { label: 'Atomics', pattern: /\bAtomics\b/ },
   { label: 'SharedArrayBuffer', pattern: /\bSharedArrayBuffer\b/ },
-  { label: 'navigator', pattern: /\bnavigator\s*(?:\.|\[)/ },
-  { label: 'caches', pattern: /\bcaches\s*(?:\.|\[)/ },
-  { label: 'postMessage', pattern: /\bpostMessage\s*\(/ },
+  { label: 'navigator', pattern: /\bnavigator\s*(?:\?\.|\.|\[)/ },
+  { label: 'caches', pattern: /\bcaches\s*(?:\?\.|\.|\[)/ },
+  { label: 'postMessage', pattern: /\bpostMessage\b/ },
+  { label: 'addEventListener', pattern: /\baddEventListener\b/ },
+  { label: 'removeEventListener', pattern: /\bremoveEventListener\b/ },
+  { label: 'dispatchEvent', pattern: /\bdispatchEvent\b/ },
+  { label: 'onmessage', pattern: /\bonmessage\b/ },
+  { label: 'onerror', pattern: /\bonerror\b/ },
 ];
 
 const FORBIDDEN_CLONE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -353,8 +361,11 @@ export function inspectSandboxCodeSafety(code: string): SandboxSafetyCheckResult
     return { ok: false, violations: ['code_too_large'] };
   }
 
-  const { rawStrings, maskedStrings } = stripJsCommentsForSecurityScan(code);
+  const { rawStrings, maskedStrings, hasUnicodeIdentEscape } = stripJsCommentsForSecurityScan(code);
   const violations: string[] = [];
+  if (hasUnicodeIdentEscape) {
+    violations.push('unicode_identifier_escape');
+  }
   for (const rule of FORBIDDEN_CODE_PATTERNS) {
     const target = rule.scanRawStrings ? rawStrings : maskedStrings;
     if (rule.pattern.test(target)) {
@@ -487,6 +498,25 @@ function toMasterySnapshotFromInput(
   };
 }
 
+function mapArrayPlain<T, R>(input: readonly T[] | null | undefined, fn: (item: T) => R): R[] {
+  if (!Array.isArray(input)) return [];
+  const out: R[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    out.push(fn(input[i]));
+  }
+  return out;
+}
+
+function copyStringArrayPlain(input: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(input)) return [];
+  const out: string[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const v = input[i];
+    if (typeof v === 'string') out.push(v);
+  }
+  return out;
+}
+
 function toMasteryItemFromInput(item: MasteryItem | AssistantCatalogItem): MasteryItem {
   const cat = (item.category ?? '').toLowerCase();
   const defaultXpPerRank =
@@ -502,15 +532,15 @@ function toMasteryItemFromInput(item: MasteryItem | AssistantCatalogItem): Maste
     ...(item.masteryReq !== undefined ? { masteryReq: item.masteryReq } : {}),
     ...(item.image !== undefined ? { image: item.image } : {}),
     ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
-    ...(item.displayParts !== undefined
+    ...(Array.isArray(item.displayParts)
       ? {
-          displayParts: item.displayParts.map(p => ({ itemId: p.itemId, quantity: p.quantity })),
+          displayParts: mapArrayPlain(item.displayParts, p => ({ itemId: p.itemId, quantity: p.quantity })),
         }
       : {}),
-    ...(item.recipe !== undefined
+    ...(item.recipe !== undefined && Array.isArray(item.recipe.parts)
       ? {
           recipe: {
-            parts: item.recipe.parts.map(p => ({
+            parts: mapArrayPlain(item.recipe.parts, p => ({
               itemId: p.itemId,
               quantity: p.quantity,
               ...(p.reusable !== undefined ? { reusable: p.reusable } : {}),
@@ -552,8 +582,8 @@ function toInventorySetFromInput(rawSet: AssistantInventorySet | InventorySet): 
     slug: rawSet.slug ?? rawSet.id,
     parentId: rawSet.parentId ?? null,
     name: rawSet.name ?? rawSet.id,
-    parts: rawSet.parts
-      ? rawSet.parts.map(p => ({
+    parts: Array.isArray(rawSet.parts)
+      ? mapArrayPlain(rawSet.parts, p => ({
           itemId: p.itemId,
           quantity: p.quantity,
           slug: p.slug ?? '',
@@ -605,7 +635,7 @@ function toModPlannerSnapshotFromInput(
   return {
     upgradeCountsByRank,
     looseUnrankedMods,
-    favorites: inv.favorites ? [...inv.favorites] : undefined,
+    favorites: Array.isArray(inv.favorites) ? copyStringArrayPlain(inv.favorites) : undefined,
     credits: inv.credits ?? null,
     playerProfile: inv.playerProfile ? { endo: inv.playerProfile.endo ?? null } : null,
   };
@@ -617,14 +647,18 @@ function toShardSnapshotFromInput(
   if (!inv) return null;
   return {
     complete: Boolean(inv.complete),
-    missingOwnedGroups: inv.missingOwnedGroups ? [...inv.missingOwnedGroups] : null,
+    missingOwnedGroups: Array.isArray(inv.missingOwnedGroups)
+      ? copyStringArrayPlain(inv.missingOwnedGroups)
+      : null,
     counts: sanitizeCountMap(inv.counts),
-    favorites: inv.favorites ? [...inv.favorites] : undefined,
-    archonShardFrames: inv.archonShardFrames
-      ? inv.archonShardFrames.map(f => ({
+    favorites: Array.isArray(inv.favorites) ? copyStringArrayPlain(inv.favorites) : undefined,
+    archonShardFrames: Array.isArray(inv.archonShardFrames)
+      ? mapArrayPlain(inv.archonShardFrames, f => ({
           itemId: f.itemId,
           instanceId: f.instanceId,
-          slots: f.slots ? f.slots.map(s => (s ? { ...s } : null)) : null,
+          slots: Array.isArray(f.slots)
+            ? mapArrayPlain(f.slots, s => (s ? { ...s } : null))
+            : null,
         }))
       : inv.archonShardFrames === null
         ? null
@@ -1196,8 +1230,8 @@ export function createSameSourceSandboxApi(
         markDomainHelper('mastery.candidates');
         const resolvedItems =
           items !== undefined
-            ? items.map(toMasteryItemFromInput)
-            : (markDataset('catalog'), ctx.catalog.map(toMasteryItemFromInput));
+            ? mapArrayPlain(items, toMasteryItemFromInput)
+            : (markDataset('catalog'), mapArrayPlain(ctx.catalog, toMasteryItemFromInput));
         const resolvedSnapshot =
           arguments.length >= 2
             ? toMasterySnapshotFromInput(snapshot)
@@ -1229,8 +1263,8 @@ export function createSameSourceSandboxApi(
         markDomainHelper('mastery.summary');
         const resolvedItems =
           items !== undefined
-            ? items.map(toMasteryItemFromInput)
-            : (markDataset('catalog'), ctx.catalog.map(toMasteryItemFromInput));
+            ? mapArrayPlain(items, toMasteryItemFromInput)
+            : (markDataset('catalog'), mapArrayPlain(ctx.catalog, toMasteryItemFromInput));
         const resolvedSnapshot =
           arguments.length >= 2
             ? toMasterySnapshotFromInput(snapshot)
@@ -1292,7 +1326,12 @@ export function createSameSourceSandboxApi(
         if (items instanceof Map) {
           resolvedItemsMap = items;
         } else if (Array.isArray(items)) {
-          resolvedItemsMap = new Map(items.map(it => [it.id, it]));
+          const map = new Map<string, MiningPlannerItem>();
+          for (let i = 0; i < items.length; i += 1) {
+            const it = items[i];
+            if (it && typeof it.id === 'string') map.set(it.id, it);
+          }
+          resolvedItemsMap = map;
         } else {
           markDataset('catalog');
           resolvedItemsMap = new Map(

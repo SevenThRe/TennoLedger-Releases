@@ -72,27 +72,34 @@ import { vendorGroup, vendorId, type VendorItem } from './vendorCatalogModel.ts'
 import type { WikiLanguage } from './wiki.ts';
 import { countdown, type VoidTrader } from './worldModel.ts';
 
+function sumUpgradeRankCounts(
+  rankMap: Record<string, number> | null | undefined,
+): number {
+  if (!rankMap || typeof rankMap !== 'object') return 0;
+  let total = 0;
+  for (const value of Object.values(rankMap)) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      total += value;
+    }
+  }
+  return total;
+}
+
 function resolveCatalogOwned(
   item: Pick<AssistantCatalogItem, 'id' | 'category'>,
   inventory: AssistantInventorySnapshot | null | undefined,
   invKnown: boolean,
 ): number | null {
   if (!invKnown || !inventory) return null;
+  const rawCount = inventory.counts?.[item.id];
+  const count = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 0;
   const normalizedCat = normalizeCatalogCategory(item.category);
-  if (normalizedCat === 'mod' || normalizedCat === 'arcane') {
-    const rankMap = inventory.upgradeCountsByRank?.[item.id];
-    if (rankMap && typeof rankMap === 'object') {
-      let total = 0;
-      for (const value of Object.values(rankMap)) {
-        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-          total += value;
-        }
-      }
-      return total;
-    }
+  const rankMap = inventory.upgradeCountsByRank?.[item.id];
+  if (normalizedCat === 'mod' || normalizedCat === 'arcane' || rankMap) {
+    const rankTotal = sumUpgradeRankCounts(rankMap);
+    return Math.max(rankTotal, count);
   }
-  const count = inventory.counts?.[item.id];
-  return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : 0;
+  return count;
 }
 
 function compareNullableNumber(
@@ -1214,7 +1221,11 @@ function buildBaroOffers(
     const group = vendorGroup(vItem, id) as BaroValueOfferEntry['group'];
     const ducats = typeof row.PrimePrice === 'number' && Number.isFinite(row.PrimePrice) ? row.PrimePrice : 0;
     const credits = typeof row.RegularPrice === 'number' && Number.isFinite(row.RegularPrice) ? row.RegularPrice : 0;
-    const owned = invKnown ? (ctx.inventory?.counts?.[id] ?? 0) : null;
+    const owned = resolveCatalogOwned(
+      { id, category: cItem?.category ?? group },
+      ctx.inventory,
+      invKnown,
+    );
     const mastered = isMastered(cItem, ctx.inventory);
     const slug = ctx.tradableSlugs?.[id] ?? null;
     const marketPrice = lookupPrice(ctx, id, slug);
@@ -2274,13 +2285,39 @@ export function queryAssistantData(
             crafting: foundrySummary.craftingCount,
           },
           pendingCrafts: [],
-          totalMatched: Object.values(counts).filter(q => q > 0).length,
+          totalMatched: (() => {
+            const mergedIds = new Set<string>(Object.keys(counts));
+            for (const id of Object.keys(ctx.inventory?.upgradeCountsByRank ?? {})) {
+              mergedIds.add(id);
+            }
+            let matched = 0;
+            for (const id of mergedIds) {
+              const qty = Math.max(
+                typeof counts[id] === 'number' && Number.isFinite(counts[id]) && counts[id] > 0 ? counts[id] : 0,
+                sumUpgradeRankCounts(ctx.inventory?.upgradeCountsByRank?.[id]),
+              );
+              if (qty > 0) matched += 1;
+            }
+            return matched;
+          })(),
           items: [],
         };
       }
 
-      const rows = Object.entries(counts)
-        .filter(([, qty]) => qty > 0)
+      const mergedOwned = new Map<string, number>();
+      for (const [id, qty] of Object.entries(counts)) {
+        if (typeof qty === 'number' && Number.isFinite(qty) && qty > 0) {
+          mergedOwned.set(id, qty);
+        }
+      }
+      for (const [id, rankMap] of Object.entries(ctx.inventory?.upgradeCountsByRank ?? {})) {
+        const rankTotal = sumUpgradeRankCounts(rankMap);
+        if (rankTotal > 0) {
+          mergedOwned.set(id, Math.max(mergedOwned.get(id) ?? 0, rankTotal));
+        }
+      }
+
+      const rows = [...mergedOwned.entries()]
         .map(([id, owned]) => {
           const cat = catalogById.get(id);
           const zh = cleanZh(cat?.zh);

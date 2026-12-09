@@ -166,6 +166,7 @@ export async function upsertOrdisGoal(options: {
 
   const targetId = options.id?.trim() || '';
   let existing = readLocalGoals(options.accountScope);
+  let hydratedFromNative = false;
   let existingItem = targetId ? existing.find(g => g.id === targetId) : undefined;
 
   if (isNative && targetId) {
@@ -176,6 +177,7 @@ export async function upsertOrdisGoal(options: {
     }).catch(() => null);
     if (nativeGoals) {
       existing = nativeGoals;
+      hydratedFromNative = true;
       const nativeMatch = nativeGoals.find(g => g.id === targetId);
       if (nativeMatch) {
         existingItem = nativeMatch;
@@ -217,7 +219,9 @@ export async function upsertOrdisGoal(options: {
     if (normalized) saved = normalized;
   }
 
-  writeLocalGoals(options.accountScope, [saved, ...existing.filter(g => g.id !== saved.id)]);
+  if (!isNative || hydratedFromNative || existing.length > 0) {
+    writeLocalGoals(options.accountScope, [saved, ...existing.filter(g => g.id !== saved.id)]);
+  }
   broadcastGoalsUpdated(options.accountScope);
   return saved;
 }

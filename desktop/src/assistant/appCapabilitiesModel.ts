@@ -725,16 +725,38 @@ function deriveAsciiWeaponSlug(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
-export function resolveExtendedRivenWeaponSlug(
-  rawWeapon: string,
-  lookupCtx?: RivenWeaponLookupContext,
-): { slug: string; name?: string } | null {
-  const input = rawWeapon.trim();
-  if (!input) return null;
-  const lower = input.toLowerCase();
-  const weapons = lookupCtx?.rivenCatalog?.weapons ?? [];
-  const catalog = lookupCtx?.catalog ?? [];
+const RIVEN_VARIANT_SUFFIX_RE =
+  /(?:\s+(?:prime|wraith|vandal|prisma|dex|mara|ceti|carmine|rakta|sancti|secura|synoid|telos|vaykor|umbral?)|\s*(?:圣装|亡魂|破坏者|棱晶|赤毒|信条|终幕))$/i;
+const RIVEN_VARIANT_PREFIX_RE =
+  /^(?:mk1-|prisma\s+|dex\s+|mara\s+|kuva\s+|tenet\s+|coda\s+|wraith\s+|vandal\s+|carmine\s+|ceti\s+|rakta\s+|sancti\s+|secura\s+|synoid\s+|telos\s+|vaykor\s+|赤毒\s*|信条\s*|终幕\s*|棱晶\s*)/i;
 
+function collectRivenBaseCandidates(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const out: string[] = [];
+  const add = (val: string) => {
+    const clean = val.trim();
+    if (clean && clean.toLowerCase() !== trimmed.toLowerCase() && !out.includes(clean)) {
+      out.push(clean);
+    }
+  };
+  const zhShortP = trimmed.replace(/([\u3400-\u9fff])\s*[pP]$/, '$1');
+  add(zhShortP);
+  const strippedSuffix = trimmed.replace(RIVEN_VARIANT_SUFFIX_RE, '');
+  add(strippedSuffix);
+  const strippedPrefix = trimmed.replace(RIVEN_VARIANT_PREFIX_RE, '');
+  add(strippedPrefix);
+  const strippedBoth = strippedSuffix.replace(RIVEN_VARIANT_PREFIX_RE, '');
+  add(strippedBoth);
+  return out;
+}
+
+function matchWeaponInRivenList(
+  query: string,
+  weapons: readonly { id?: string; name: string; zh?: string; slug?: string | null }[],
+  catalog: readonly { id: string; name: string; zh?: string }[],
+): { slug: string; name?: string } | null {
+  const lower = query.toLowerCase();
   const exactSlug = weapons.find(w => w.slug && w.slug.toLowerCase() === lower);
   if (exactSlug?.slug) return { slug: exactSlug.slug, name: exactSlug.name };
 
@@ -752,7 +774,7 @@ export function resolveExtendedRivenWeaponSlug(
         c.name.toLowerCase() === lower ||
         (typeof c.zh === 'string' && c.zh.trim().toLowerCase() === lower),
     ) ??
-    catalog.find(c => searchText(input, c.name, c.zh ?? ''));
+    catalog.find(c => searchText(query, c.name, c.zh ?? ''));
   if (catMatch) {
     const byId = weapons.find(w => w.id && w.id === catMatch.id && w.slug);
     if (byId?.slug) return { slug: byId.slug, name: byId.name };
@@ -760,10 +782,36 @@ export function resolveExtendedRivenWeaponSlug(
       w => w.name.toLowerCase() === catMatch.name.toLowerCase() && w.slug,
     );
     if (byName?.slug) return { slug: byName.slug, name: byName.name };
-    const derivedFromCatalog = deriveAsciiWeaponSlug(catMatch.name);
-    if (derivedFromCatalog && /^[a-z0-9_]+$/.test(derivedFromCatalog)) {
-      return { slug: derivedFromCatalog, name: catMatch.name };
+    for (const baseName of collectRivenBaseCandidates(catMatch.name)) {
+      const byBase = weapons.find(
+        w => w.name.toLowerCase() === baseName.toLowerCase() && w.slug,
+      );
+      if (byBase?.slug) return { slug: byBase.slug, name: byBase.name };
     }
+    const baseAsciiName = collectRivenBaseCandidates(catMatch.name)[0] ?? catMatch.name;
+    const derivedFromCatalog = deriveAsciiWeaponSlug(baseAsciiName);
+    if (derivedFromCatalog && /^[a-z0-9_]+$/.test(derivedFromCatalog)) {
+      return { slug: derivedFromCatalog, name: baseAsciiName };
+    }
+  }
+  return null;
+}
+
+export function resolveExtendedRivenWeaponSlug(
+  rawWeapon: string,
+  lookupCtx?: RivenWeaponLookupContext,
+): { slug: string; name?: string } | null {
+  const input = rawWeapon.trim();
+  if (!input) return null;
+  const weapons = lookupCtx?.rivenCatalog?.weapons ?? [];
+  const catalog = lookupCtx?.catalog ?? [];
+
+  const direct = matchWeaponInRivenList(input, weapons, catalog);
+  if (direct) return direct;
+
+  for (const baseCandidate of collectRivenBaseCandidates(input)) {
+    const strippedMatch = matchWeaponInRivenList(baseCandidate, weapons, catalog);
+    if (strippedMatch) return strippedMatch;
   }
 
   const fuzzyWeapon = weapons.find(
@@ -774,7 +822,8 @@ export function resolveExtendedRivenWeaponSlug(
   if (CJK_CHAR_RE.test(input)) {
     return null;
   }
-  const slugCandidate = deriveAsciiWeaponSlug(lower);
+  const baseForSlug = collectRivenBaseCandidates(input)[0] ?? input;
+  const slugCandidate = deriveAsciiWeaponSlug(baseForSlug.toLowerCase());
   if (slugCandidate && /^[a-z0-9_]+$/.test(slugCandidate)) {
     return { slug: slugCandidate };
   }
@@ -892,12 +941,25 @@ export async function executeExtendedAppControl(
         };
       }
       const res = await capHooks.syncInventory();
+      if (res && res.requested === false) {
+        const resRec = res as Record<string, unknown>;
+        const errMsg =
+          (typeof resRec.error === 'string' && resRec.error.trim()) ||
+          (typeof resRec.message === 'string' && resRec.message.trim()) ||
+          (typeof resRec.reason === 'string' && resRec.reason.trim()) ||
+          (en ? 'Inventory sync requires desktop app' : '库存实时同步仅桌面版可用');
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error: errMsg,
+        };
+      }
       return {
         ok: true,
         tool: 'extended_app_control',
         data: {
           kind: 'sync_inventory',
-          ok: Boolean(res.requested ?? true),
+          ok: true,
           summary: en ? 'Requested live game inventory sync' : '已触发游戏库存实时同步请求',
           data: res,
         },
@@ -929,6 +991,20 @@ export async function executeExtendedAppControl(
         action: windowAction,
         ...(typeof args.overlayKind === 'string' ? { overlayKind: args.overlayKind } : {}),
       });
+      if (res && typeof res === 'object' && (res as { ok?: unknown }).ok === false) {
+        const errText =
+          typeof (res as { error?: unknown }).error === 'string' &&
+          ((res as { error: string }).error).trim()
+            ? (res as { error: string }).error.trim()
+            : en
+              ? `Window ${target} action "${windowAction}" failed`
+              : `窗口 ${target} 执行 ${windowAction} 失败`;
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error: errText,
+        };
+      }
       return {
         ok: true,
         tool: 'extended_app_control',

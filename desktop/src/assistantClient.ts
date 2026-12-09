@@ -552,6 +552,13 @@ function redactErrorDataValue(
   return changed ? next : value;
 }
 
+function collectConfigSecrets(
+  config: Pick<AssistantConfig, 'proxyUrl'>,
+  inlineApiKey?: string,
+): string[] {
+  return [inlineApiKey ?? '', ...extractProxySecrets(config.proxyUrl)].filter(Boolean);
+}
+
 function redactErrorForThrow(
   err: unknown,
   secrets: readonly (string | null | undefined)[],
@@ -570,6 +577,8 @@ function redactErrorForThrow(
       url?: unknown;
       data?: unknown;
       responseBody?: unknown;
+      responseHeaders?: unknown;
+      requestBodyValues?: unknown;
       cause?: unknown;
       lastError?: unknown;
       errors?: unknown;
@@ -584,6 +593,14 @@ function redactErrorForThrow(
       typeof rec.stack === 'string' ? redactSecrets(rec.stack, secrets) : rec.stack;
     const cleanData =
       rec.data !== undefined ? redactErrorDataValue(rec.data, secrets) : undefined;
+    const cleanHeaders =
+      rec.responseHeaders !== undefined
+        ? redactErrorDataValue(rec.responseHeaders, secrets)
+        : undefined;
+    const cleanRequestBody =
+      rec.requestBodyValues !== undefined
+        ? redactErrorDataValue(rec.requestBodyValues, secrets)
+        : undefined;
     const cleanCause =
       rec.cause !== undefined ? redactErrorForThrow(rec.cause, secrets, seen) : undefined;
     const cleanLastError =
@@ -600,6 +617,8 @@ function redactErrorForThrow(
       cleanBody === rec.responseBody &&
       cleanStack === rec.stack &&
       cleanData === rec.data &&
+      cleanHeaders === rec.responseHeaders &&
+      cleanRequestBody === rec.requestBodyValues &&
       cleanCause === rec.cause &&
       cleanLastError === rec.lastError &&
       errorsUnchanged
@@ -612,6 +631,8 @@ function redactErrorForThrow(
       url?: unknown;
       data?: unknown;
       responseBody?: unknown;
+      responseHeaders?: unknown;
+      requestBodyValues?: unknown;
       cause?: unknown;
       lastError?: unknown;
       errors?: unknown;
@@ -622,6 +643,8 @@ function redactErrorForThrow(
     if (cleanUrl !== undefined) sanitized.url = cleanUrl;
     if (cleanBody !== undefined) sanitized.responseBody = cleanBody;
     if (cleanData !== undefined) sanitized.data = cleanData;
+    if (cleanHeaders !== undefined) sanitized.responseHeaders = cleanHeaders;
+    if (cleanRequestBody !== undefined) sanitized.requestBodyValues = cleanRequestBody;
     if (cleanStack !== undefined) sanitized.stack = cleanStack;
     if (cleanCause !== undefined) sanitized.cause = cleanCause;
     if (cleanLastError !== undefined) sanitized.lastError = cleanLastError;
@@ -1933,9 +1956,9 @@ export function buildCohesiveSdkTools(params: {
           ? {
               capabilities: {
                 ...hooks.capabilities,
-                resolveRivenWeaponSlug:
-                  hooks.capabilities.resolveRivenWeaponSlug ??
-                  (weaponQuery => resolveExtendedRivenWeaponSlug(weaponQuery, liveCtx)),
+                resolveRivenWeaponSlug: weaponQuery =>
+                  hooks.capabilities?.resolveRivenWeaponSlug?.(weaponQuery) ??
+                  resolveExtendedRivenWeaponSlug(weaponQuery, liveCtx),
               },
             }
           : {}),
@@ -3140,6 +3163,7 @@ export async function runAssistantTurnStream(
       system: systemMessages,
       messages: synthMessages,
       maxRetries: 2,
+      onError: () => {},
       abortSignal,
     });
     for await (const part of synthStream.fullStream) {
@@ -3262,6 +3286,7 @@ export async function runAssistantTurnStream(
           : {}),
         ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
         ...(streamProviderOptions ? { providerOptions: streamProviderOptions } : {}),
+        onError: () => {},
         abortSignal,
       });
 
@@ -3890,9 +3915,10 @@ async function probeSingleModelAvailability(params: {
     if (abortSignal?.aborted || isAbortError(err)) {
       throw err;
     }
+    const probeSecrets = collectConfigSecrets(config, inlineApiKey);
     const diag = classifyAssistantError(err, {
       isLocalEndpoint,
-      redactTokens: inlineApiKey ? [inlineApiKey] : undefined,
+      redactTokens: probeSecrets.length > 0 ? probeSecrets : undefined,
     });
     if (diag.category === 'auth_invalid') {
       return {
@@ -3900,7 +3926,7 @@ async function probeSingleModelAvailability(params: {
         availability: 'unavailable',
         statusCode: diag.statusCode,
         note: diag.rawMessage,
-        fatalAuthError: redactErrorForThrow(err, [inlineApiKey]),
+        fatalAuthError: redactErrorForThrow(err, probeSecrets),
       };
     }
     if (diag.category === 'model_not_found') {
@@ -4047,7 +4073,10 @@ async function probeCandidateModels(params: {
             outcomes.set(modelId, {
               modelId,
               availability: 'unavailable',
-              note: redactSecrets(err instanceof Error ? err.message : String(err), [inlineApiKey]),
+              note: redactSecrets(
+                err instanceof Error ? err.message : String(err),
+                collectConfigSecrets(config, inlineApiKey),
+              ),
             });
           }
         }
@@ -4160,7 +4189,7 @@ export async function fetchProviderModels(params: {
         throw err;
       }
       const rawMsg = err instanceof Error ? err.message : String(err);
-      const msg = redactSecrets(rawMsg, [inlineApiKey]);
+      const msg = redactSecrets(rawMsg, collectConfigSecrets(config, inlineApiKey));
       lastError = new Error(
         en
           ? `Could not reach model list endpoint: ${msg}`
@@ -4172,7 +4201,10 @@ export async function fetchProviderModels(params: {
 
     const bodyText = await response.text();
     if (!response.ok) {
-      const detail = redactSecrets(extractRemoteErrorMessage(bodyText), [inlineApiKey]);
+      const detail = redactSecrets(
+        extractRemoteErrorMessage(bodyText),
+        collectConfigSecrets(config, inlineApiKey),
+      );
       if (response.status === 401 || response.status === 403) {
         throw new Error(
           en
@@ -4438,13 +4470,14 @@ export async function testAssistantConnection(params: {
       abortSignal,
     });
   } catch (err) {
-    const redactedErr = redactErrorForThrow(err, [inlineApiKey]);
+    const connSecrets = collectConfigSecrets(config, inlineApiKey);
+    const redactedErr = redactErrorForThrow(err, connSecrets);
     if (abortSignal?.aborted || isAbortError(err) || !autoSwitchOnModelError || isLocalEndpoint) {
       throw redactedErr;
     }
     const diag = classifyAssistantError(redactedErr, {
       isLocalEndpoint,
-      redactTokens: inlineApiKey ? [inlineApiKey] : undefined,
+      redactTokens: connSecrets.length > 0 ? connSecrets : undefined,
     });
     if (!isModelLevelFailureCategory(diag.category)) {
       throw redactedErr;
@@ -4469,10 +4502,10 @@ export async function testAssistantConnection(params: {
       }
       const fetchDiag = classifyAssistantError(fetchErr, {
         isLocalEndpoint,
-        redactTokens: inlineApiKey ? [inlineApiKey] : undefined,
+        redactTokens: connSecrets.length > 0 ? connSecrets : undefined,
       });
       if (fetchDiag.category === 'auth_invalid') {
-        throw redactErrorForThrow(fetchErr, [inlineApiKey]);
+        throw redactErrorForThrow(fetchErr, connSecrets);
       }
       if (isTransportOrNetworkFailure(fetchErr, fetchDiag.category)) {
         throw redactedErr;
@@ -4568,16 +4601,17 @@ export async function testAssistantConnection(params: {
       if (abortSignal?.aborted || isAbortError(err)) {
         toolCalling = 'unknown';
       } else {
+        const probeToolSecrets = collectConfigSecrets(config, inlineApiKey);
         const diag = classifyAssistantError(err, {
           isLocalEndpoint,
-          redactTokens: inlineApiKey ? [inlineApiKey] : undefined,
+          redactTokens: probeToolSecrets.length > 0 ? probeToolSecrets : undefined,
         });
         const isTransientOrServerIssue =
           diag.category === 'rate_limited' ||
           diag.category === 'timeout' ||
           diag.category === 'quota_exceeded' ||
           (diag.statusCode !== undefined && diag.statusCode >= 500);
-        const raw = redactSecrets(err instanceof Error ? err.message : String(err), [inlineApiKey]);
+        const raw = redactSecrets(err instanceof Error ? err.message : String(err), probeToolSecrets);
         if (isTransientOrServerIssue) {
           toolCalling = 'unknown';
           toolCallingWarningZh = `连接成功，但工具调用探测因临时限流、超时或服务端异常未能完成（${raw.slice(0, 80)}），可稍后重新测试`;
@@ -4683,10 +4717,10 @@ export async function generateOrdisQuipPack(params: {
           abortSignal,
         });
       } catch (retryErr) {
-        throw redactErrorForThrow(retryErr, [inlineApiKey]);
+        throw redactErrorForThrow(retryErr, collectConfigSecrets(config, inlineApiKey));
       }
     } else {
-      throw redactErrorForThrow(err, [inlineApiKey]);
+      throw redactErrorForThrow(err, collectConfigSecrets(config, inlineApiKey));
     }
   }
 
@@ -4772,10 +4806,10 @@ export async function generateOrdisChoreographyClip(params: {
           abortSignal,
         });
       } catch (retryErr) {
-        throw redactErrorForThrow(retryErr, [inlineApiKey]);
+        throw redactErrorForThrow(retryErr, collectConfigSecrets(config, inlineApiKey));
       }
     } else {
-      throw redactErrorForThrow(err, [inlineApiKey]);
+      throw redactErrorForThrow(err, collectConfigSecrets(config, inlineApiKey));
     }
   }
 

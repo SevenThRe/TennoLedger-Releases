@@ -169,7 +169,9 @@ let activeLevelRafId = 0;
 let activeLevelFallbackTimer: ReturnType<typeof setInterval> | null = null;
 let activeSpeakSeq = 0;
 let activeWasapiDucked = false;
+let duckTransitionEpoch = 0;
 let cachedSidecarToken = '';
+let cachedSidecarOrigin = '';
 let recentTtsUtterances: RecentTtsUtterance[] = [];
 
 let lastEmittedSpeaking = false;
@@ -405,18 +407,31 @@ function stopLocalLevelMeter(): void {
   }
 }
 
-async function applyAudioDucking(enable: boolean, prefs?: OrdisVoicePrefs): Promise<void> {
+async function applyAudioDucking(
+  enable: boolean,
+  prefs?: OrdisVoicePrefs,
+  options?: { force?: boolean },
+): Promise<void> {
   setOrdisSfxDucking(enable);
   setNotificationDucking(enable);
   if (!native) return;
   if (enable) {
-    if (prefs?.duckGameAudio && !activeWasapiDucked) {
-      activeWasapiDucked = true;
-      await invoke('audio_session_duck', { duck: true }).catch(() => {
+    if (!prefs?.duckGameAudio) return;
+    if (activeWasapiDucked && !options?.force) return;
+    const myEpoch = ++duckTransitionEpoch;
+    activeWasapiDucked = true;
+    try {
+      await invoke('audio_session_duck', { duck: true });
+      if (duckTransitionEpoch !== myEpoch && !activeWasapiDucked) {
+        await invoke('audio_session_duck', { duck: false }).catch(() => {});
+      }
+    } catch {
+      if (duckTransitionEpoch === myEpoch) {
         activeWasapiDucked = false;
-      });
+      }
     }
-  } else if (activeWasapiDucked) {
+  } else if (activeWasapiDucked || options?.force) {
+    ++duckTransitionEpoch;
     activeWasapiDucked = false;
     await invoke('audio_session_duck', { duck: false }).catch(() => {});
   }
@@ -500,11 +515,28 @@ export async function enumerateOrdisAudioDevices(): Promise<{
   }
 }
 
+function normalizeManagedSidecarOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+      return null;
+    }
+    const normHost = host === 'localhost' ? '127.0.0.1' : host;
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    return `${parsed.protocol}//${normHost}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeSidecarStatusPayload(raw: unknown, fallbackUrl: string): OrdisVoiceSidecarStatus {
   if (!raw || typeof raw !== 'object') {
     return { running: false, healthy: false, url: fallbackUrl };
   }
   const rec = raw as Record<string, unknown>;
+
   const token =
     typeof rec.token === 'string' && rec.token.trim()
       ? rec.token.trim()
@@ -513,9 +545,6 @@ function normalizeSidecarStatusPayload(raw: unknown, fallbackUrl: string): Ordis
         : typeof rec.bearer === 'string' && rec.bearer.trim()
           ? rec.bearer.trim()
           : '';
-  if (token) {
-    cachedSidecarToken = token;
-  }
   const url =
     typeof rec.url === 'string' && rec.url.trim()
       ? rec.url.trim()
@@ -523,6 +552,15 @@ function normalizeSidecarStatusPayload(raw: unknown, fallbackUrl: string): Ordis
         ? rec.baseUrl.trim()
         : fallbackUrl;
   const running = Boolean(rec.running);
+  if (token) {
+    cachedSidecarToken = token;
+  }
+  if (running || token) {
+    cachedSidecarOrigin = normalizeManagedSidecarOrigin(url) ?? '';
+  } else {
+    cachedSidecarToken = '';
+    cachedSidecarOrigin = '';
+  }
   const healthy = typeof rec.healthy === 'boolean' ? rec.healthy : running;
   return {
     running,
@@ -558,6 +596,7 @@ export async function startOrdisVoiceSidecar(
   fallbackUrl = 'http://127.0.0.1:8789',
 ): Promise<OrdisVoiceSidecarStatus> {
   cachedSidecarToken = '';
+  cachedSidecarOrigin = '';
   if (!native) {
     const status = await getOrdisVoiceSidecarStatus(fallbackUrl);
     if (status.healthy) return status;
@@ -587,6 +626,7 @@ export async function stopOrdisVoiceSidecar(
   fallbackUrl = 'http://127.0.0.1:8789',
 ): Promise<OrdisVoiceSidecarStatus> {
   cachedSidecarToken = '';
+  cachedSidecarOrigin = '';
   if (!native) {
     return { running: false, healthy: false, url: fallbackUrl };
   }
@@ -1417,13 +1457,14 @@ function buildTtsCacheKey(
   prefs: OrdisVoicePrefs,
   textPayload: string,
   presetOverride?: string,
-  styleContext?: { mood?: OrdisMood; glitchVoice?: boolean },
+  styleContext?: { mood?: OrdisMood; glitchVoice?: boolean; lang?: 'zh' | 'en' },
 ): string {
   return [
     prefs.ttsProvider,
     prefs.ttsBaseUrl.trim(),
     presetOverride || prefs.ttsModel.trim(),
     prefs.ttsVoice.trim(),
+    styleContext?.lang ?? '',
     prefs.ttsProvider === 'openai_tts' ||
     prefs.ttsProvider === 'windows_sapi' ||
     prefs.ttsProvider === 'sherpa_onnx_local' ||
@@ -1441,27 +1482,44 @@ async function resolveSidecarBearerTokenIfNeeded(
   prefs: Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl'>,
 ): Promise<string> {
   if (prefs.ttsProvider !== 'ordis_voice_local') return '';
-  if (cachedSidecarToken) return cachedSidecarToken;
   if (!native) return '';
+  const targetOrigin = normalizeManagedSidecarOrigin(prefs.ttsBaseUrl || 'http://127.0.0.1:8789');
+  if (!targetOrigin) return '';
+
+  let managedOrigin = cachedSidecarOrigin;
+  if (!managedOrigin) {
+    try {
+      const raw = await invoke<unknown>('ordis_voice_sidecar_status');
+      const status = normalizeSidecarStatusPayload(raw, 'http://127.0.0.1:8789');
+      managedOrigin = normalizeManagedSidecarOrigin(status.url) ?? '';
+      if (!managedOrigin || managedOrigin !== targetOrigin) {
+        return '';
+      }
+      if (status.token) {
+        return status.token;
+      }
+    } catch {
+      managedOrigin = normalizeManagedSidecarOrigin('http://127.0.0.1:8789') ?? '';
+    }
+  }
+  if (!managedOrigin || managedOrigin !== targetOrigin) {
+    return '';
+  }
+  if (cachedSidecarToken) return cachedSidecarToken;
   try {
     const authHeader = await invoke<string | null>('ordis_voice_sidecar_auth_header');
     if (typeof authHeader === 'string' && authHeader.trim()) {
       const stripped = authHeader.trim().replace(/^Bearer\s+/i, '').trim();
       if (stripped) {
         cachedSidecarToken = stripped;
+        cachedSidecarOrigin = managedOrigin;
         return stripped;
       }
     }
   } catch {
-    // Fall back to checking status payload if dedicated auth command is unavailable.
+    // Ignore when dedicated auth command is unavailable.
   }
-  try {
-    const raw = await invoke<unknown>('ordis_voice_sidecar_status');
-    const status = normalizeSidecarStatusPayload(raw, prefs.ttsBaseUrl || 'http://127.0.0.1:8789');
-    return status.token ?? cachedSidecarToken;
-  } catch {
-    return '';
-  }
+  return '';
 }
 
 type SynthesizedAudioSegment = {
@@ -1509,7 +1567,7 @@ async function synthesizePlainTextAudio(params: {
   } = params;
   if (!textPayload || seq !== activeSpeakSeq) return null;
 
-  const cacheKey = buildTtsCacheKey(prefs, textPayload, undefined, { mood, glitchVoice });
+  const cacheKey = buildTtsCacheKey(prefs, textPayload, undefined, { mood, glitchVoice, lang });
   const cached = ttsAudioCache.get(cacheKey);
   if (cached && cached.kind === 'single') {
     return {
@@ -1616,17 +1674,38 @@ async function synthesizePlainTextAudio(params: {
 
   if (spec.transport === 'tauri_sherpa') {
     const synthFn = sherpaOfflineSynth ?? synthesizeViaSherpaOffline;
-    const bytes = await synthFn(textPayload, prefs.ttsVoice, prefs.ttsRate, lang);
-    if (seq !== activeSpeakSeq) return null;
-    ttsAudioCache.set(cacheKey, { kind: 'single', bytes, glitchVoice });
-    return {
-      bytes,
-      text: textPayload,
-      glitchVoice,
-      mood,
-      prosody,
-      skipLocalCephalonFilter: false,
-    };
+    try {
+      const bytes = await synthFn(textPayload, prefs.ttsVoice, prefs.ttsRate, lang);
+      if (seq !== activeSpeakSeq) return null;
+      ttsAudioCache.set(cacheKey, { kind: 'single', bytes, glitchVoice });
+      return {
+        bytes,
+        text: textPayload,
+        glitchVoice,
+        mood,
+        prosody,
+        skipLocalCephalonFilter: false,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      const isPackMissing =
+        /ORDIS_SHERPA_TTS_NOT_INSTALLED|not installed/i.test(msg);
+      if (!isPackMissing || seq !== activeSpeakSeq) {
+        throw err;
+      }
+      const fallbackFn = localFallbackSynth ?? synthesizeViaWindowsSapi;
+      const fallbackBytes = await fallbackFn(textPayload, prefs.ttsRate, lang);
+      if (seq !== activeSpeakSeq) return null;
+      return {
+        bytes: fallbackBytes,
+        text: textPayload,
+        glitchVoice,
+        mood,
+        prosody,
+        skipLocalCephalonFilter: false,
+        rateAlreadyApplied: true,
+      };
+    }
   }
 
   let res: { status: number; bytes: Uint8Array };
@@ -1817,7 +1896,7 @@ async function synthesizeSentenceChunk(params: {
   }
 
   const presetOverride = prefs.ttsModel.trim() || converted.prosody.preset;
-  const cacheKey = buildTtsCacheKey(prefs, textPayload, presetOverride);
+  const cacheKey = buildTtsCacheKey(prefs, textPayload, presetOverride, { lang });
   const cached = ttsAudioCache.get(cacheKey);
   if (cached) {
     if (cached.kind === 'frames') {
@@ -2156,7 +2235,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
         if (seq === activeSpeakSeq && !cancelled) {
           await applyAudioDucking(true, prefs);
           if ((cancelled || seq !== activeSpeakSeq) && !isSpeechPlaybackBusy()) {
-            await applyAudioDucking(false);
+            await applyAudioDucking(false, undefined, { force: true });
           }
         }
         const keyProfileId =
@@ -2810,8 +2889,17 @@ export function startOrdisWakeWordListener(options: {
     }
   };
 
+  let interimWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearInterimWakeTimer = () => {
+    if (interimWakeTimer !== null) {
+      clearTimeout(interimWakeTimer);
+      interimWakeTimer = null;
+    }
+  };
+
   const cleanupAll = () => {
     stopped = true;
+    clearInterimWakeTimer();
     if (restartTimer !== null) {
       clearTimeout(restartTimer);
       restartTimer = null;
@@ -2863,7 +2951,12 @@ export function startOrdisWakeWordListener(options: {
       if (!sawFinal && wakeCandidate.strippedPrompt.length === 0) return;
       if (Date.now() - lastTriggerAtMs < 1500) return;
 
-      const evaluateWakeWithEchoGuard = (nativeOutputPeak: number) => {
+      const evaluateWakeWithEchoGuard = (
+        nativeOutputPeak: number,
+        candidateTranscript: string,
+        candidateMatch: ReturnType<typeof findWakePhraseInTranscript>,
+        isFinalTranscript: boolean,
+      ) => {
         if (stopped || paused || vcPaused) return;
         const checkNow = Date.now();
         if (checkNow - lastTriggerAtMs < 1500) return;
@@ -2875,7 +2968,7 @@ export function startOrdisWakeWordListener(options: {
           telemetry.speaking ? telemetry.voiceLevel : 0,
         );
         const echoCheck = isLikelyOrdisSelfEcho({
-          transcript: trimmed,
+          transcript: candidateTranscript,
           recentUtterances: recentTtsUtterances,
           activeSpeaking,
           systemOutputPeak: outputPeak,
@@ -2887,9 +2980,9 @@ export function startOrdisWakeWordListener(options: {
         const customPhrases =
           options.phrases && options.phrases !== DEFAULT_ORDIS_WAKE_PHRASES;
         const promptToDeliver = customPhrases
-          ? wakeCandidate.strippedPrompt
+          ? candidateMatch.strippedPrompt
           : echoCheck.novelCommandText;
-        if (!sawFinal && promptToDeliver.length === 0) return;
+        if (!isFinalTranscript && promptToDeliver.length === 0) return;
 
         lastTriggerAtMs = checkNow;
         if (options.prefs.bargeInEnabled !== false) {
@@ -2898,12 +2991,37 @@ export function startOrdisWakeWordListener(options: {
         options.onWakeTriggered(promptToDeliver);
       };
 
-      if (native) {
-        void invoke<number>('audio_session_output_level')
-          .catch(() => 0)
-          .then(peak => evaluateWakeWithEchoGuard(typeof peak === 'number' ? peak : 0));
+      const dispatchWakeEvaluation = (
+        candidateTranscript: string,
+        candidateMatch: ReturnType<typeof findWakePhraseInTranscript>,
+        isFinalTranscript: boolean,
+      ) => {
+        if (native) {
+          void invoke<number>('audio_session_output_level')
+            .catch(() => 0)
+            .then(peak =>
+              evaluateWakeWithEchoGuard(
+                typeof peak === 'number' ? peak : 0,
+                candidateTranscript,
+                candidateMatch,
+                isFinalTranscript,
+              ),
+            );
+        } else {
+          evaluateWakeWithEchoGuard(0, candidateTranscript, candidateMatch, isFinalTranscript);
+        }
+      };
+
+      if (sawFinal) {
+        clearInterimWakeTimer();
+        dispatchWakeEvaluation(trimmed, wakeCandidate, true);
       } else {
-        evaluateWakeWithEchoGuard(0);
+        clearInterimWakeTimer();
+        interimWakeTimer = setTimeout(() => {
+          interimWakeTimer = null;
+          if (stopped || paused || vcPaused) return;
+          dispatchWakeEvaluation(trimmed, wakeCandidate, false);
+        }, 650);
       }
     };
 

@@ -19,6 +19,7 @@ import {
   MCP_SERVERS_STORAGE_KEY,
   buildExternalMcpToolName,
   classifyExternalMcpSafetyTier,
+  isValidMcpBearerProfileId,
   parseStoredExternalMcpServers,
   serializeExternalMcpServers,
   validateMcpServerUrl,
@@ -387,9 +388,12 @@ export async function discoverExternalMcpServerTools(
     throw new Error('ERR::MCP_CLIENT_REQUEST_FAILED');
   }
 
+  const safeBearerProfileId = isValidMcpBearerProfileId(server.bearerProfileId)
+    ? server.bearerProfileId.trim()
+    : undefined;
   const discovery = await invokeFn<ExternalMcpDiscoveryResult>('mcp_client_discover_tools', {
     serverUrl: urlCheck.normalizedUrl,
-    ...(server.bearerProfileId ? { bearerProfileId: server.bearerProfileId } : {}),
+    ...(safeBearerProfileId ? { bearerProfileId: safeBearerProfileId } : {}),
   });
 
   const discoveredTools: ExternalMcpToolDef[] = Array.isArray(discovery.tools)
@@ -422,7 +426,13 @@ export async function discoverExternalMcpServerTools(
     const latestList = loadExternalMcpServers();
     const latestIdx = latestList.findIndex(s => s.id === serverId);
     const latest = latestIdx >= 0 ? latestList[latestIdx] : undefined;
-    if (latest && latest.url === server.url) {
+    const latestCheck = latest ? validateMcpServerUrl(latest.url) : null;
+    if (
+      latest &&
+      (latest.url === server.url ||
+        latest.url === urlCheck.normalizedUrl ||
+        (latestCheck?.ok && latestCheck.normalizedUrl === urlCheck.normalizedUrl))
+    ) {
       updatedServer = {
         ...latest,
         url: urlCheck.normalizedUrl,
@@ -477,13 +487,16 @@ export async function callExternalMcpTool(params: {
   if (!invokeFn) {
     throw new Error('ERR::MCP_CLIENT_REQUEST_FAILED');
   }
+  const safeBearerProfileId = isValidMcpBearerProfileId(params.bearerProfileId)
+    ? params.bearerProfileId.trim()
+    : undefined;
   const requestId = params.requestId?.trim() || generateMcpRequestId();
   const callPromise = invokeFn<ExternalMcpCallResult>('mcp_client_call_tool', {
     requestId,
     serverUrl: urlCheck.normalizedUrl,
     toolName: params.toolName,
     arguments: params.arguments ?? {},
-    ...(params.bearerProfileId ? { bearerProfileId: params.bearerProfileId } : {}),
+    ...(safeBearerProfileId ? { bearerProfileId: safeBearerProfileId } : {}),
   });
   const signal = params.abortSignal;
   if (!signal) {

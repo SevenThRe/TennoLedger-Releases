@@ -7,6 +7,7 @@ import {
   type PersonaStyleProfile,
   type StyleProfileId,
 } from './styleProfileModel.ts';
+import { containsSensitiveSecret } from './memoryModel.ts';
 
 export type StyleQuoteSource = 'seed' | 'observed' | 'curated';
 
@@ -128,6 +129,7 @@ export function isSuspiciousStyleQuote(text: string): boolean {
   const cleaned = sanitizeStyleQuoteText(text);
   if (cleaned.length < MIN_QUOTE_CHARS) return true;
   if (SUSPICIOUS_INJECTION_RE.test(cleaned)) return true;
+  if (containsSensitiveSecret(text) || containsSensitiveSecret(cleaned)) return true;
   const meaningfulChars = cleaned.replace(/[\s\p{P}\p{S}]+/gu, '');
   if (meaningfulChars.length < 4) return true;
   const noiseRatio = 1 - meaningfulChars.length / Math.max(1, cleaned.length);

@@ -296,6 +296,10 @@ export function normalizeMemoryTopicKey(raw: unknown): string | undefined {
     const rawSeg = seg.trim();
     if (!rawSeg) return '';
     const asciiSeg = rawSeg.replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    if (/[^\x00-\x7f]/.test(rawSeg)) {
+      const hashed = hashNonAsciiKeySegment(rawSeg);
+      return asciiSeg ? `${asciiSeg.slice(0, 24)}_${hashed}` : hashed;
+    }
     return asciiSeg || hashNonAsciiKeySegment(rawSeg);
   });
   const joined = parts

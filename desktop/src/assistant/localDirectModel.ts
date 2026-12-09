@@ -68,8 +68,10 @@ const GREETING_RE =
 const HELP_RE =
   /^(?:\/help|help|帮助|功能|指令|你能干嘛|你能做什么|本地模式|怎么用|菜单|commands?|what\s+can\s+you\s+do)[\s!！?？?]*$/i;
 
-const NAV_PREFIX_RE =
-  /^(?:打开|前往|切到|切换到|跳转到|进入|去|看下|看看|open|go\s+to|switch\s+to|navigate\s+to|show\s+me)\s*/i;
+const STRICT_NAV_PREFIX_RE =
+  /^(?:打开|前往|切到|切换到|跳转到|进入|open|go\s+to|switch\s+to|navigate\s+to)\s*/i;
+const SOFT_NAV_PREFIX_RE = /^(?:去|看下|看看|show\s+me)\s*/i;
+const EXPLICIT_PAGE_SUFFIX_RE = /(?:页面|页|界面|面板|标签|\bpage\b|\btab\b|\bview\b|\bpanel\b)$/i;
 
 const NAV_PAGE_RULES: readonly { page: AssistantAppPage; pattern: RegExp }[] = [
   { page: 'settings', pattern: /(?:设置|配置|settings?)/i },
@@ -111,8 +113,20 @@ function cleanQuerySubject(raw: string, stripPatterns: readonly RegExp[]): strin
 }
 
 function isPureNavigationIntent(text: string): AssistantAppPage | null {
-  if (!NAV_PREFIX_RE.test(text)) return null;
-  const rest = text.replace(NAV_PREFIX_RE, '').trim();
+  let rest = '';
+  if (STRICT_NAV_PREFIX_RE.test(text)) {
+    rest = text.replace(STRICT_NAV_PREFIX_RE, '').trim();
+  } else if (SOFT_NAV_PREFIX_RE.test(text)) {
+    if (/^(?:去哪|去哪里)|(?:我的|\bmy\b|\bbest\b|\blist\b)/i.test(text)) {
+      return null;
+    }
+    rest = text.replace(SOFT_NAV_PREFIX_RE, '').trim();
+    if (!EXPLICIT_PAGE_SUFFIX_RE.test(rest)) {
+      return null;
+    }
+  } else {
+    return null;
+  }
   if (!rest || rest.length > 24) return null;
   if (/(?:价格|多少钱|多少白金|行情怎么|估值|压价|怎么刷|换什么|wiki|百科)/i.test(rest)) {
     return null;
@@ -238,6 +252,16 @@ export function planLocalDirectIntent(
     }
   }
 
+  // Complex multi-clause or build/explanation prompts require an LLM rather than rigid local planners
+  const looksComplexLlmTask =
+    prompt.length > 64 ||
+    /(?:配卡|构筑|怎么配|推荐配|对比.*紫卡|洗卡|留哪|为什么|怎么打|攻略|机制|聊天|讲个笑话|写个|总结|\bbuild\s+for\b|\bmod\s+config\b|\bcompare\s+riven\b|\bwhy\s+|\bexplain\s+)/i.test(
+      prompt,
+    );
+  if (looksComplexLlmTask) {
+    return { kind: 'llm_needed', calls: [] };
+  }
+
   // 4. My WFM orders / undercut check
   if (/(?:我的挂单|我的订单|查挂单|查压价|有没有被压价|被压价|my\s+orders?|undercut)/i.test(prompt)) {
     return {
@@ -319,46 +343,44 @@ export function planLocalDirectIntent(
     };
   }
 
-  // 9. Relics advisor
-  if (/(?:开什么核桃|核桃推荐|开遗物|遗物推荐|遗物收益|砸核桃|relics?\s*(?:plan|advisor|value|crack)?|best\s+relics?)/i.test(prompt)) {
-    const era = extractRelicEra(prompt);
-    return {
-      kind: 'relics',
-      era,
-      calls: [
-        {
-          tool: 'run_planner',
-          args: {
-            domain: 'relics',
-            ownedOnly: true,
-            ...(era ? { era } : {}),
-            lang,
-            limit: 8,
+  // 9. Explicit market price lookup for a specific item (prioritized ahead of bare planner keywords)
+  const priceIntent =
+    /(?:^\/price\b|价格|多少钱|多少白金|卖多少|买多少|行情|盘口|报价|\bprice\b|\bplat(?:inum)?\b|\bwfm\b|how\s+much)/i.test(
+      prompt,
+    );
+  if (priceIntent) {
+    const subject = cleanQuerySubject(prompt, [
+      /^\/price\b/i,
+      /^(?:请问|帮我|帮忙)?\s*(?:查一下|查下|查|看看|看下|问一下|搜一下|搜)\s*/,
+      /的(?=\s*(?:实时|市场|行情|盘口|价格|报价|多少钱|多少白金|能卖多少|卖多少|买多少|值多少))/g,
+      /(?:帮我查一下|帮我查下|帮我查|查一下|查下|看看|问一下|请问|现在|目前|实时|市场|行情|盘口|价格|报价|多少钱|多少白金|能卖多少|卖多少|买多少|值多少|一套|整套)/g,
+      /\b(?:check|price|of|for|how\s+much|is|worth|wfm|market|book|plat|platinum|live)\b/gi,
+      /^的+|的+$/g,
+    ]);
+    if (subject.length >= 2) {
+      return {
+        kind: 'market_book',
+        query: subject,
+        calls: [
+          {
+            tool: 'market_read',
+            args: { kind: 'book', query: subject, lang },
+            labelZh: `查询 ${subject} 实时盘口`,
+            labelEn: `Checking live WFM book for ${subject}`,
           },
-          labelZh: '测算高收益遗物',
-          labelEn: 'Analyzing relic EV',
-        },
-      ],
-    };
+          {
+            tool: 'query_data',
+            args: { dataset: 'catalog', queries: [subject], detail: true, limit: 2, lang },
+            labelZh: `核对 ${subject} 库存`,
+            labelEn: `Checking inventory for ${subject}`,
+          },
+        ],
+      };
+    }
   }
 
-  // 10. Mods & Endo helper
-  if (/(?:重复\s*mod|分解\s*mod|内融核心|换内融|endo\s*(?:plan|helper|value)?|duplicate\s+mods?)/i.test(prompt)) {
-    return {
-      kind: 'mods_endo',
-      calls: [
-        {
-          tool: 'run_planner',
-          args: { domain: 'mods_endo', lang, limit: 10 },
-          labelZh: '测算重复 MOD 内融收益',
-          labelEn: 'Calculating duplicate Mod Endo',
-        },
-      ],
-    };
-  }
-
-  // 11. Mining / resources
-  if (/(?:挖矿|矿石规划|去哪挖矿|mining\s*(?:plan|route)?)/i.test(prompt)) {
+  // 10. Mining / resources
+  if (/(?:挖矿|矿石规划|去哪挖矿|\bmining\s*(?:plan|route)?\b)/i.test(prompt)) {
     return {
       kind: 'mining',
       calls: [
@@ -372,11 +394,13 @@ export function planLocalDirectIntent(
     };
   }
 
-  // 12. Farming routes
-  if (/(?:刷图路线|怎么刷|去哪刷|掉落路线|收藏目标刷|farm(?:ing)?\s*(?:route|plan|where)?|where\s+to\s+farm)/i.test(prompt)) {
+  // 11. Farming routes
+  if (/(?:刷图路线|怎么刷|去哪刷|掉落路线|收藏目标刷|\bfarm(?:ing)?\s*(?:route|plan|where)?\b|\bwhere\s+to\s+farm\b)/i.test(prompt)) {
     const subject = cleanQuerySubject(prompt, [
-      /(?:帮我查|帮我看看|查一下|请问|刷图路线|怎么刷|去哪刷|哪里刷|在哪里刷|掉落路线|收藏目标|的)/g,
+      /的(?=\s*(?:刷图路线|怎么刷|去哪刷|哪里刷|在哪里刷|掉落路线))/g,
+      /(?:帮我查|帮我看看|查一下|请问|刷图路线|怎么刷|去哪刷|哪里刷|在哪里刷|掉落路线|收藏目标)/g,
       /\b(?:how\s+to\s+farm|where\s+to\s+farm|farm(?:ing)?\s*(?:route|plan)?|for|the)\b/gi,
+      /^的+|的+$/g,
     ]);
     return {
       kind: 'farming',
@@ -407,9 +431,52 @@ export function planLocalDirectIntent(
     };
   }
 
-  // 13. World cycles / Daily priorities / Bounties / Fissures / Arbitration
+  // 12. Relics advisor
   if (
-    /(?:世界周期|平原时间|希图斯|夜灵平原|奥布山谷|魔胎之境|白天还是黑夜|今天做什么|今日日常|今日优先|日常优先|突击|裂缝|裂隙|赏金|仲裁|无尽回廊|双衍王境|world\s*(?:cycle|status)|cetus|vallis|cambion|daily\s*priorit|what\s+to\s+do\s+today|fissures?|arbitration|circuit)/i.test(
+    /(?:开什么核桃|核桃推荐|开遗物|遗物推荐|遗物收益|砸核桃|\brelics?\s+(?:plan|advisor|value|crack)\b|\bbest\s+relics?\b|\bcrack(?:ing)?\s+relics?\b|^(?:my\s+)?relics?$)/i.test(
+      prompt,
+    )
+  ) {
+    const era = extractRelicEra(prompt);
+    return {
+      kind: 'relics',
+      era,
+      calls: [
+        {
+          tool: 'run_planner',
+          args: {
+            domain: 'relics',
+            ownedOnly: true,
+            ...(era ? { era } : {}),
+            lang,
+            limit: 8,
+          },
+          labelZh: '测算高收益遗物',
+          labelEn: 'Analyzing relic EV',
+        },
+      ],
+    };
+  }
+
+  // 13. Mods & Endo helper
+  if (/(?:重复\s*mod|分解\s*mod|内融核心|换内融|\bendo(?:\s+(?:plan|helper|value))?\b|\bduplicate\s+mods?\b)/i.test(prompt)) {
+    return {
+      kind: 'mods_endo',
+      calls: [
+        {
+          tool: 'run_planner',
+          args: { domain: 'mods_endo', lang, limit: 10 },
+          labelZh: '测算重复 MOD 内融收益',
+          labelEn: 'Calculating duplicate Mod Endo',
+        },
+      ],
+    };
+  }
+
+  // 14. World cycles / Daily priorities / Bounties / Fissures / Arbitration
+  if (
+    !/\bcetus\s+wisp\b/i.test(prompt) &&
+    /(?:世界周期|平原时间|希图斯|夜灵平原|奥布山谷|魔胎之境|白天还是黑夜|今天做什么|今日日常|今日优先|日常优先|突击|裂缝|裂隙|赏金|仲裁|无尽回廊|双衍王境|\bworld\s*(?:cycles?|status)\b|\bcetus\b|\bvallis\b|\bcambion\b|\bdaily\s*priorit|\bwhat\s+to\s+do\s+today\b|\bfissures?\b|\barbitrations?\b|\bcircuit\b)/i.test(
       prompt,
     )
   ) {
@@ -426,8 +493,8 @@ export function planLocalDirectIntent(
     };
   }
 
-  // 14. Rivens / Archon shards / Foundry
-  if (/(?:我的紫卡|紫卡库存|裂罅库存|有多少紫卡|my\s+rivens?|riven\s+stash)/i.test(prompt)) {
+  // 15. Rivens / Archon shards / Foundry
+  if (/(?:我的紫卡|紫卡库存|裂罅库存|有多少紫卡|\bmy\s+rivens?\b|\briven\s+stash\b)/i.test(prompt)) {
     return {
       kind: 'rivens',
       calls: [
@@ -441,7 +508,7 @@ export function planLocalDirectIntent(
     };
   }
 
-  if (/(?:源力石|执刑官碎片|archon\s+shards?)/i.test(prompt)) {
+  if (/(?:源力石|执刑官碎片|\barchon\s+shards?\b)/i.test(prompt)) {
     return {
       kind: 'shards',
       calls: [
@@ -455,7 +522,7 @@ export function planLocalDirectIntent(
     };
   }
 
-  if (/(?:铸造厂|正在造什么|锻造进度|在造什么|foundry\s*(?:status|pending)?|what.*crafting)/i.test(prompt)) {
+  if (/(?:铸造厂|正在造什么|锻造进度|在造什么|\bfoundry\s*(?:status|pending)?\b|what.*crafting)/i.test(prompt)) {
     return {
       kind: 'foundry',
       calls: [
@@ -469,47 +536,8 @@ export function planLocalDirectIntent(
     };
   }
 
-  // 15. Market price lookup for a specific item
-  const priceIntent =
-    /(?:^\/price\b|价格|多少钱|多少白金|卖多少|买多少|行情|盘口|报价|\bprice\b|\bplat(?:inum)?\b|\bwfm\b|how\s+much)/i.test(
-      prompt,
-    );
-  if (priceIntent) {
-    const subject = cleanQuerySubject(prompt, [
-      /^\/price\b/i,
-      /^(?:请问|帮我|帮忙)?\s*(?:查一下|查下|查|看看|看下|问一下|搜一下|搜)\s*/,
-      /(?:帮我查一下|帮我查下|帮我查|查一下|查下|看看|问一下|请问|现在|目前|实时|市场|行情|盘口|价格|报价|多少钱|多少白金|能卖多少|卖多少|买多少|值多少|一套|整套|的)/g,
-      /\b(?:check|price|of|for|how\s+much|is|worth|wfm|market|book|plat|platinum|live)\b/gi,
-    ]);
-    if (subject.length >= 2) {
-      return {
-        kind: 'market_book',
-        query: subject,
-        calls: [
-          {
-            tool: 'market_read',
-            args: { kind: 'book', query: subject, lang },
-            labelZh: `查询 ${subject} 实时盘口`,
-            labelEn: `Checking live WFM book for ${subject}`,
-          },
-          {
-            tool: 'query_data',
-            args: { dataset: 'catalog', queries: [subject], detail: true, limit: 2, lang },
-            labelZh: `核对 ${subject} 库存`,
-            labelEn: `Checking inventory for ${subject}`,
-          },
-        ],
-      };
-    }
-  }
-
   // 16. Freeform item lookup (short item name or "查 XXX" / "我有 XXX 吗")
-  const looksComplexLlmTask =
-    prompt.length > 48 ||
-    /(?:配卡|构筑|怎么配|推荐配|对比.*紫卡|洗卡|留哪|为什么|怎么打|攻略|机制|聊天|讲个笑话|写个|总结|build\s+for|mod\s+config|compare\s+riven|why\s+|explain\s+)/i.test(
-      prompt,
-    );
-  if (!looksComplexLlmTask) {
+  if (prompt.length <= 48) {
     const subject = cleanQuerySubject(prompt, [
       /^(?:我有多少|我有没有|我有|查一下|查下|查|看看|看下|搜一下|搜|找一下|找|查询)/,
       /(?:库存|数量|详情|信息|吗|呢|么)$/,

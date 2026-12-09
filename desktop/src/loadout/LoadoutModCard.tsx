@@ -33,6 +33,7 @@ export interface LoadoutModCardProps {
   resolved: ResolvedBuildLoadout;
   en: boolean;
   editMode: LoadoutEditMode;
+  mainOrderIndex?: number;
   isTargeted: boolean;
   isSwapSource: boolean;
   isPolarityPopoverOpen: boolean;
@@ -258,6 +259,7 @@ export function LoadoutModCard({
   resolved,
   en,
   editMode,
+  mainOrderIndex,
   isTargeted,
   isSwapSource,
   isPolarityPopoverOpen,
@@ -433,6 +435,14 @@ export function LoadoutModCard({
         />
 
         <div className="mlbSlotTop">
+          {mainOrderIndex !== undefined && (
+            <span
+              className="mlbSlotOrderIdx"
+              title={L(`元素合并顺位 #${mainOrderIndex}`, `Element order #${mainOrderIndex}`)}
+            >
+              {mainOrderIndex}
+            </span>
+          )}
           <button
             type="button"
             className="mlbPolBtn"

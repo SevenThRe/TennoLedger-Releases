@@ -81,6 +81,10 @@ type ItemDetailsFile = {
       abilities?: unknown;
       wiki?: unknown;
       stats?: unknown;
+      damageBreakdown?: unknown;
+      trigger?: unknown;
+      fireModes?: unknown;
+      exalted?: unknown;
       drops?: { location: string; chance: number; type?: string; rarity?: string }[];
       components?: unknown;
     }
@@ -430,13 +434,20 @@ function parseItemDetailEntry(
   if (Array.isArray(raw.abilities) && raw.abilities.length > 0) {
     const abilities = raw.abilities
       .filter(
-        (a): a is { name: string; description: string } =>
+        (a): a is { name: string; description: string; image?: unknown; energyCost?: unknown } =>
           Boolean(a) &&
           typeof a === 'object' &&
           typeof (a as { name?: unknown }).name === 'string' &&
           typeof (a as { description?: unknown }).description === 'string',
       )
-      .map(a => ({ name: a.name, description: a.description }));
+      .map(a => ({
+        name: a.name,
+        description: a.description,
+        ...(typeof a.image === 'string' && a.image.trim() ? { image: a.image.trim() } : {}),
+        ...(typeof a.energyCost === 'number' && Number.isFinite(a.energyCost)
+          ? { energyCost: a.energyCost }
+          : {}),
+      }));
     if (abilities.length > 0) detail.abilities = abilities;
   }
   if (raw.stats && typeof raw.stats === 'object' && !Array.isArray(raw.stats)) {
@@ -445,6 +456,48 @@ function parseItemDetailEntry(
       if (typeof v === 'number' && Number.isFinite(v)) stats[k] = v;
     }
     if (Object.keys(stats).length > 0) detail.stats = stats;
+  }
+  if (raw.damageBreakdown && typeof raw.damageBreakdown === 'object' && !Array.isArray(raw.damageBreakdown)) {
+    const breakdown: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw.damageBreakdown as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) breakdown[k] = v;
+    }
+    if (Object.keys(breakdown).length > 0) detail.damageBreakdown = breakdown;
+  }
+  if (typeof raw.trigger === 'string' && raw.trigger.trim()) {
+    detail.trigger = raw.trigger.trim();
+  }
+  if (Array.isArray(raw.fireModes) && raw.fireModes.length > 0) {
+    const modes: NonNullable<AssistantItemDetail['fireModes']> extends readonly (infer M)[] ? M[] : never = [];
+    for (const rawMode of raw.fireModes) {
+      if (!rawMode || typeof rawMode !== 'object') continue;
+      const m = rawMode as Record<string, unknown>;
+      if (typeof m.name !== 'string' || typeof m.totalDamage !== 'number' || !Number.isFinite(m.totalDamage)) {
+        continue;
+      }
+      const modeBreakdown: Record<string, number> = {};
+      if (m.damageBreakdown && typeof m.damageBreakdown === 'object' && !Array.isArray(m.damageBreakdown)) {
+        for (const [dk, dv] of Object.entries(m.damageBreakdown as Record<string, unknown>)) {
+          if (typeof dv === 'number' && Number.isFinite(dv) && dv > 0) modeBreakdown[dk] = dv;
+        }
+      }
+      modes.push({
+        name: m.name,
+        ...(typeof m.nameZh === 'string' && m.nameZh.trim() ? { nameZh: m.nameZh.trim() } : {}),
+        totalDamage: m.totalDamage,
+        damageBreakdown: modeBreakdown,
+        ...(typeof m.procChance === 'number' && Number.isFinite(m.procChance) ? { procChance: m.procChance } : {}),
+        ...(typeof m.criticalChance === 'number' && Number.isFinite(m.criticalChance) ? { criticalChance: m.criticalChance } : {}),
+        ...(typeof m.criticalMultiplier === 'number' && Number.isFinite(m.criticalMultiplier) ? { criticalMultiplier: m.criticalMultiplier } : {}),
+        ...(typeof m.burstCount === 'number' && Number.isFinite(m.burstCount) ? { burstCount: m.burstCount } : {}),
+        ...(typeof m.multishot === 'number' && Number.isFinite(m.multishot) ? { multishot: m.multishot } : {}),
+      });
+    }
+    if (modes.length > 0) detail.fireModes = modes;
+  }
+  if (Array.isArray(raw.exalted)) {
+    const exalted = raw.exalted.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+    if (exalted.length > 0) detail.exalted = exalted;
   }
   if (Array.isArray(raw.drops) && raw.drops.length > 0) {
     detail.drops = raw.drops;

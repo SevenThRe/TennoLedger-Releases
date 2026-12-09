@@ -123,13 +123,14 @@ export default function LoadoutModCanvas({
     onSelectTargetSlot(targetedSlotIndex === slotIndex ? null : slotIndex);
   };
 
-  const renderModSlot = (slot: (typeof resolved.slots)[number]) => (
+  const renderModSlot = (slot: (typeof resolved.slots)[number], mainOrderIndex?: number) => (
     <LoadoutModCard
       key={slot.slotIndex}
       slot={slot}
       resolved={resolved}
       en={en}
       editMode={editMode}
+      mainOrderIndex={mainOrderIndex}
       isTargeted={targetedSlotIndex === slot.slotIndex}
       isSwapSource={swapSourceSlotIndex === slot.slotIndex}
       isPolarityPopoverOpen={openPolaritySlotIndex === slot.slotIndex}
@@ -211,12 +212,12 @@ export default function LoadoutModCanvas({
         </div>
       )}
 
-      {topSlots.length > 0 && <div className="mlbTopRow">{topSlots.map(renderModSlot)}</div>}
+      {topSlots.length > 0 && <div className="mlbTopRow">{topSlots.map(s => renderModSlot(s))}</div>}
 
       <div
         className={`mlbMainGrid ${resolved.templateId === 'companion' ? 'is-cols-5' : 'is-cols-4'}`}
       >
-        {mainSlots.map(renderModSlot)}
+        {mainSlots.map((s, idx) => renderModSlot(s, idx + 1))}
       </div>
 
       {arcaneSlots.length > 0 && (

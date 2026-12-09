@@ -219,12 +219,28 @@ export type AssistantCatalogItem = {
   };
 };
 
+export type ItemFireModeDetail = {
+  name: string;
+  nameZh?: string;
+  totalDamage: number;
+  damageBreakdown: Readonly<Record<string, number>>;
+  procChance?: number;
+  criticalChance?: number;
+  criticalMultiplier?: number;
+  burstCount?: number;
+  multishot?: number;
+};
+
 export type AssistantItemDetail = {
   description?: string;
   passive?: string;
-  abilities?: readonly { name: string; description: string }[];
+  abilities?: readonly { name: string; description: string; image?: string; energyCost?: number }[];
   wiki?: string;
   stats?: Readonly<Record<string, number>>;
+  damageBreakdown?: Readonly<Record<string, number>>;
+  trigger?: string;
+  fireModes?: readonly ItemFireModeDetail[];
+  exalted?: readonly string[];
   drops?: readonly { location: string; chance: number; type?: string; rarity?: string }[];
   components?: readonly string[];
 };

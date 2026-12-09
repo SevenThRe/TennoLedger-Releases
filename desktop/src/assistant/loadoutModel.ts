@@ -77,12 +77,52 @@ export type LoadoutCatalogItem = {
   };
 };
 
+export type ValenceElementKind =
+  | 'impact'
+  | 'heat'
+  | 'cold'
+  | 'electricity'
+  | 'toxin'
+  | 'magnetic'
+  | 'radiation';
+
+export type LoadoutValenceBonus = {
+  element: ValenceElementKind;
+  pct: number;
+};
+
+export type LoadoutHelminthConfig = {
+  replacedSlot: 0 | 1 | 2 | 3;
+  abilityName: string;
+  abilityNameZh?: string;
+};
+
+export type LoadoutCustomShard = {
+  color: 'red' | 'yellow' | 'blue' | 'green' | 'orange' | 'purple';
+  tau: boolean;
+  effectKey: string;
+};
+
+export type LoadoutCustomRivenAttr = {
+  slug: string;
+  value: number;
+  positive: boolean;
+};
+
+export type LoadoutCustomRiven = {
+  name?: string;
+  polarity?: ModPolarity;
+  rank?: number;
+  attributes: readonly LoadoutCustomRivenAttr[];
+};
+
 export type LoadoutSlotDraft = {
   slotIndex: number;
   slotKind: LoadoutSlotKind;
   slotPolarity: ModPolarity;
   itemId: string | null;
   rivenId?: string | null;
+  customRiven?: LoadoutCustomRiven | null;
   targetRank: number;
   unresolvedName?: string;
 };
@@ -94,8 +134,17 @@ export type LoadoutDraft = {
   equipmentName?: string;
   hasCatalystOrReactor: boolean;
   notes?: string;
+  tags?: readonly string[];
   sourceLabel?: string;
   sourceUrl?: string;
+  valenceBonus?: LoadoutValenceBonus | null;
+  fireModeIndex?: number;
+  applyConditionals?: boolean;
+  comboMultiplier?: number;
+  conditionStatusCount?: number;
+  enemyArmor?: number;
+  helminth?: LoadoutHelminthConfig | null;
+  customShards?: readonly LoadoutCustomShard[] | null;
   slots: LoadoutSlotDraft[];
 };
 
@@ -147,6 +196,18 @@ export type ResolvedLoadoutSlot = LoadoutSlotDraft & {
   riven?: Riven;
 };
 
+export type WarframeAbilitySummary = {
+  slotIndex: number;
+  name: string;
+  description: string;
+  image?: string;
+  baseEnergyCost?: number;
+  moddedEnergyCost?: number;
+  replacedByHelminth?: boolean;
+  helminthName?: string;
+  helminthNameZh?: string;
+};
+
 export type WarframeAbilityStatsEstimate = {
   kind: 'warframe';
   strengthPct: number;
@@ -156,6 +217,8 @@ export type WarframeAbilityStatsEstimate = {
   rawEfficiencyPct: number;
   archonShardBonuses: string[];
   estimatedEhp?: WarframeEhpResult;
+  abilities?: readonly WarframeAbilitySummary[];
+  conditionalsApplied?: boolean;
   baseStatsKnown?: boolean;
   baseHealth?: number;
   moddedHealth?: number;
@@ -169,10 +232,18 @@ export type WarframeAbilityStatsEstimate = {
   moddedSprintSpeed?: number;
 };
 
+export type WeaponDamageSlice = {
+  type: string;
+  damage: number;
+  sharePct: number;
+  procsPerSecond: number;
+};
+
 export type WeaponDpsEstimate = {
   kind: 'weapon';
   damageMult: number;
   multishotMult: number;
+  baseMultishot?: number;
   critChancePct: number;
   critMultiplier: number;
   statusChancePct: number;
@@ -181,13 +252,24 @@ export type WeaponDpsEstimate = {
   avgCritMult: number;
   burstDpsIndex: number;
   sustainedDpsIndex: number;
+  dotDpsIndex?: number;
   activeElements: string[];
+  damageBreakdown?: readonly WeaponDamageSlice[];
   critTierLabel?: CritTierLabel;
   guaranteedCritTier?: number;
   nextTierCritChancePct?: number;
   procsPerSecond?: number;
   vsArmoredDpsIndex?: number;
   conditionOverloadActive?: boolean;
+  conditionalsApplied?: boolean;
+  comboMultiplier?: number;
+  conditionStatusCount?: number;
+  enemyArmor?: number;
+  factionBonusPct?: number;
+  disposition?: number;
+  trigger?: string;
+  activeFireModeIndex?: number;
+  fireModeNames?: readonly { name: string; nameZh?: string }[];
   baseStatsKnown?: boolean;
   baseTotalDamage?: number;
   moddedTotalDamage?: number;
@@ -217,6 +299,8 @@ export type ResolvedBuildLoadout = {
     image?: string;
     imageUrl?: string;
     baseStats?: Readonly<Record<string, number>>;
+    exalted?: readonly string[];
+    isValenceWeapon?: boolean;
   };
   inventoryKnown: boolean;
   capacityBase: number;
@@ -225,6 +309,12 @@ export type ResolvedBuildLoadout = {
   capacityUsed: number;
   capacityRemaining: number;
   estimatedFormaCount: number;
+  formaBreakdown?: {
+    regular: number;
+    umbra: number;
+    aura: number;
+    omni: number;
+  };
   conflicts: string[];
   slots: ResolvedLoadoutSlot[];
   summary: {
@@ -1114,11 +1204,83 @@ export function resolveProposalToDraft(
   };
 }
 
+const VALENCE_WEAPON_RE = /\b(kuva|tenet|coda)\b|赤毒|信条|科达/i;
+
+export function isValenceEquipment(equipment: {
+  name?: string;
+  zh?: string;
+  category?: string;
+}): boolean {
+  const cat = (equipment.category ?? '').trim().toLowerCase();
+  if (cat === 'warframe' || cat === 'sentinel' || cat === 'pet' || cat === 'necramech') return false;
+  return VALENCE_WEAPON_RE.test(`${equipment.name ?? ''} ${equipment.zh ?? ''}`);
+}
+
+export const HELMINTH_SUBSUME_ABILITIES: readonly { name: string; zh: string; source: string }[] = [
+  { name: 'Roar', zh: '战吼', source: 'Rhino' },
+  { name: 'Nourish', zh: '滋养', source: 'Grendel' },
+  { name: 'Eclipse', zh: '黯然失色', source: 'Mirage' },
+  { name: 'Gloom', zh: '惨淡', source: 'Sevagoth' },
+  { name: 'Pillage', zh: '掠夺', source: 'Hildryn' },
+  { name: 'Terrify', zh: '惊骇', source: 'Nekros' },
+  { name: 'Tharros Strike', zh: '豪勇之击', source: 'Styanax' },
+  { name: 'Xata\'s Whisper', zh: '真理密语', source: 'Xaku' },
+  { name: 'Thermal Sunder', zh: '热能抽离', source: 'Gauss' },
+  { name: 'Breach Surge', zh: '裂口涌流', source: 'Wisp' },
+  { name: 'Silence', zh: '静默', source: 'Banshee' },
+  { name: 'Dispensary', zh: '补给箱', source: 'Protea' },
+  { name: 'Ensnare', zh: '束缚', source: 'Khora' },
+  { name: 'Larva', zh: '幼体', source: 'Nidus' },
+  { name: 'Wrathful Advance', zh: '怒火推进', source: 'Kullervo' },
+  { name: 'Ophanim Eyes', zh: '座天使之眼', source: 'Jade' },
+  { name: 'Brightbonnet', zh: '亮伞', source: 'Nokko' },
+  { name: 'Energized Munitions', zh: '充能弹药', source: 'Helminth' },
+  { name: 'Empower', zh: '强化', source: 'Helminth' },
+];
+
+export const CUSTOM_RIVEN_STAT_OPTIONS: readonly { slug: string; en: string; zh: string; unit: '%' | 'm' }[] = [
+  { slug: 'critical_chance', en: 'Critical Chance', zh: '暴击几率', unit: '%' },
+  { slug: 'critical_damage', en: 'Critical Damage', zh: '暴击伤害', unit: '%' },
+  { slug: 'multishot', en: 'Multishot', zh: '多重射击', unit: '%' },
+  { slug: 'damage', en: 'Base Damage', zh: '基础伤害', unit: '%' },
+  { slug: 'status_chance', en: 'Status Chance', zh: '触发几率', unit: '%' },
+  { slug: 'fire_rate', en: 'Fire Rate / Attack Speed', zh: '射速 / 攻速', unit: '%' },
+  { slug: 'toxin', en: 'Toxin', zh: '毒素', unit: '%' },
+  { slug: 'cold', en: 'Cold', zh: '冰冻', unit: '%' },
+  { slug: 'heat', en: 'Heat', zh: '火焰', unit: '%' },
+  { slug: 'electricity', en: 'Electricity', zh: '电击', unit: '%' },
+  { slug: 'magazine_capacity', en: 'Magazine Capacity', zh: '弹匣容量', unit: '%' },
+  { slug: 'reload_speed', en: 'Reload Speed', zh: '装填速度', unit: '%' },
+  { slug: 'range', en: 'Melee Range', zh: '攻击范围', unit: 'm' },
+  { slug: 'impact', en: 'Impact', zh: '冲击', unit: '%' },
+  { slug: 'puncture', en: 'Puncture', zh: '穿刺', unit: '%' },
+  { slug: 'slash', en: 'Slash', zh: '切割', unit: '%' },
+  { slug: 'faction', en: 'Damage to Faction', zh: '对派系伤害', unit: '%' },
+  { slug: 'zoom', en: 'Zoom (Harmless Neg)', zh: '变焦（无害负）', unit: '%' },
+  { slug: 'recoil', en: 'Weapon Recoil', zh: '后坐力', unit: '%' },
+];
+
+export type LoadoutItemFireMode = {
+  name: string;
+  nameZh?: string;
+  totalDamage: number;
+  damageBreakdown: Readonly<Record<string, number>>;
+  procChance?: number;
+  criticalChance?: number;
+  criticalMultiplier?: number;
+  burstCount?: number;
+  multishot?: number;
+};
+
 export type LoadoutItemDetailEntry = {
   description?: string;
   passive?: string;
-  abilities?: readonly { name: string; description: string }[];
+  abilities?: readonly { name: string; description: string; image?: string; energyCost?: number }[];
   stats?: Readonly<Record<string, number>>;
+  damageBreakdown?: Readonly<Record<string, number>>;
+  trigger?: string;
+  fireModes?: readonly LoadoutItemFireMode[];
+  exalted?: readonly string[];
   drops?: readonly { location: string; chance?: number }[];
 };
 
@@ -1192,6 +1354,72 @@ export function resolveBuildLoadout(params: {
   let estimatedMissingPlatinum = 0;
 
   const resolvedSlots: ResolvedLoadoutSlot[] = draft.slots.map(slot => {
+    // Simulated / Custom Riven
+    if (slot.customRiven && Array.isArray(slot.customRiven.attributes)) {
+      totalEquipped += 1;
+      ownedReadyCount += 1;
+      const modPol = normalizePolarity(slot.customRiven.polarity ?? 'madurai');
+      const rank = Math.max(0, Math.min(8, Math.round(slot.customRiven.rank ?? 8)));
+      const drain = computeSlotDrain({
+        slotKind: slot.slotKind,
+        slotPolarity: slot.slotPolarity,
+        modPolarity: modPol,
+        baseDrain: 10,
+        rank,
+      });
+      capacityUsed += drain.effectiveDrain;
+      const simRiven: Riven = {
+        id: `custom-riven-${slot.slotIndex}`,
+        weaponName: eqName,
+        name: slot.customRiven.name?.trim() || (en ? 'Simulated Riven' : '模拟紫卡'),
+        polarity: modPol,
+        rank,
+        maxRank: 8,
+        rerolls: 0,
+        masteryLevel: 8,
+        veiled: false,
+        tradeable: true,
+        attributes: slot.customRiven.attributes.map(a => ({
+          slug: a.slug,
+          name: a.slug,
+          value: a.positive ? Math.abs(a.value) : -Math.abs(a.value),
+          positive: a.positive,
+        })),
+      };
+      const attrSummary = slot.customRiven.attributes
+        .map(a => {
+          const meta = CUSTOM_RIVEN_STAT_OPTIONS.find(o => o.slug === a.slug);
+          const lbl = meta ? (en ? meta.en : meta.zh) : a.slug;
+          const unit = meta?.unit ?? '%';
+          const signed = `${a.positive ? '+' : '-'}${Math.abs(a.value)}${unit}`;
+          return `${signed} ${lbl}`;
+        })
+        .join(' · ');
+      return {
+        ...slot,
+        targetRank: rank,
+        name: simRiven.name,
+        zh: simRiven.name,
+        rarity: 'Riven',
+        modPolarity: modPol,
+        baseDrain: 10,
+        maxRank: 8,
+        effectiveDrain: drain.effectiveDrain,
+        polarityMatch: drain.match,
+        ...(attrSummary ? { effectPreview: attrSummary } : {}),
+        status: 'owned_ready',
+        ownedCount: 1,
+        ownedHighestRank: rank,
+        endoNeeded: 0,
+        creditsNeeded: 0,
+        tradable: true,
+        marketSlug: null,
+        estimatedPrice: null,
+        favorite: false,
+        riven: simRiven,
+      };
+    }
+
     // Bound real Riven from player stash
     if (slot.rivenId && rivenById.has(slot.rivenId)) {
       const riven = rivenById.get(slot.rivenId)!;
@@ -1420,11 +1648,20 @@ export function resolveBuildLoadout(params: {
   const capacityRemaining = capacityTotal - capacityUsed;
   const polarizedSlots = resolvedSlots.filter(
     s => s.slotKind !== 'arcane' && s.slotPolarity !== 'none',
-  ).length;
-  const estimatedFormaCount = Math.max(
-    0,
-    polarizedSlots - (templateId === 'warframe' ? 2 : 1),
   );
+  const umbraForma = polarizedSlots.filter(s => s.slotPolarity === 'umbra').length;
+  const auraForma = polarizedSlots.filter(s => s.slotPolarity === 'aura').length;
+  const omniForma = polarizedSlots.filter(s => s.slotPolarity === 'universal').length;
+  const normalPolarized = polarizedSlots.length - umbraForma - auraForma - omniForma;
+  const baselineFree = templateId === 'warframe' ? 2 : 1;
+  const regularForma = Math.max(0, normalPolarized - baselineFree);
+  const estimatedFormaCount = regularForma + umbraForma + auraForma + omniForma;
+  const formaBreakdown = {
+    regular: regularForma,
+    umbra: umbraForma,
+    aura: auraForma,
+    omni: omniForma,
+  };
   const conflicts = detectLoadoutConflicts(
     resolvedSlots,
     { name: eqName, zh: eqItem?.zh, category: eqCat },
@@ -1446,12 +1683,24 @@ export function resolveBuildLoadout(params: {
       ? findShardFrame(inventory.archonShardFrames, { itemId: draft.equipmentId })
       : undefined;
 
-  const equipmentBaseStats = itemDetails[eqItem?.id ?? draft.equipmentId]?.stats;
+  const equipmentDetail = itemDetails[eqItem?.id ?? draft.equipmentId];
+  const equipmentBaseStats = equipmentDetail?.stats;
   const statSummary = computeLoadoutStatSummary(
     resolvedSlots,
     templateId,
     archonShardFrame,
     equipmentBaseStats,
+    {
+      itemDetail: equipmentDetail,
+      valenceBonus: draft.valenceBonus ?? null,
+      fireModeIndex: draft.fireModeIndex ?? 0,
+      applyConditionals: draft.applyConditionals !== false,
+      comboMultiplier: draft.comboMultiplier,
+      conditionStatusCount: draft.conditionStatusCount,
+      enemyArmor: draft.enemyArmor,
+      helminth: draft.helminth ?? null,
+      customShards: draft.customShards ?? null,
+    },
   );
 
   return {
@@ -1467,6 +1716,10 @@ export function resolveBuildLoadout(params: {
       ...(equipmentBaseStats && Object.keys(equipmentBaseStats).length > 0
         ? { baseStats: equipmentBaseStats }
         : {}),
+      ...(equipmentDetail?.exalted && equipmentDetail.exalted.length > 0
+        ? { exalted: equipmentDetail.exalted }
+        : {}),
+      isValenceWeapon: isValenceEquipment({ name: eqName, zh: eqItem?.zh, category: eqCat }),
     },
     inventoryKnown,
     capacityBase,
@@ -1475,6 +1728,7 @@ export function resolveBuildLoadout(params: {
     capacityUsed,
     capacityRemaining,
     estimatedFormaCount,
+    formaBreakdown,
     conflicts,
     slots: resolvedSlots,
     summary: {
@@ -1568,6 +1822,10 @@ const RIVEN_EXACT_SLUG_BUCKET: Readonly<
     | 'heat'
     | 'electricity'
     | 'damage'
+    | 'impact'
+    | 'puncture'
+    | 'slash'
+    | 'faction'
   >
 > = {
   critical_chance: 'crit_chance',
@@ -1596,6 +1854,16 @@ const RIVEN_EXACT_SLUG_BUCKET: Readonly<
   base_damage: 'damage',
   melee_damage: 'damage',
   damage: 'damage',
+  impact_damage: 'impact',
+  impact: 'impact',
+  puncture_damage: 'puncture',
+  puncture: 'puncture',
+  slash_damage: 'slash',
+  slash: 'slash',
+  faction: 'faction',
+  damage_vs_grineer: 'faction',
+  damage_vs_corpus: 'faction',
+  damage_vs_infested: 'faction',
 };
 
 function classifyRivenAttrBucket(
@@ -1683,8 +1951,50 @@ const KNOWN_WEAPON_MOD_STATS: Readonly<Record<string, WeaponModStatDelta>> = {
   'quickening': { fireRatePct: 40 },
   'primary merciless': { damagePct: 360 },
   'primary deadhead': { damagePct: 360 },
+  'primary dexterity': { damagePct: 360 },
   'secondary merciless': { damagePct: 360 },
   'secondary deadhead': { damagePct: 360 },
+  'secondary dexterity': { damagePct: 360 },
+  'cascadia flare': { damagePct: 480 },
+  'primary frostbite': { critDamagePct: 120, multishotPct: 90 },
+  'primary blight': { critDamagePct: 144, multishotPct: 72 },
+  'arcane fury': { damagePct: 180 },
+  'arcane precision': { damagePct: 300 },
+  'arcane velocity': { fireRatePct: 120 },
+  'arcane acceleration': { fireRatePct: 90 },
+  'melee animosity': { critChancePct: 420 },
+  'melee retaliation': { damagePct: 420 },
+};
+
+const CONDITIONAL_ARCANE_NAMES = new Set([
+  'primary merciless',
+  'primary deadhead',
+  'primary dexterity',
+  'secondary merciless',
+  'secondary deadhead',
+  'secondary dexterity',
+  'cascadia flare',
+  'primary frostbite',
+  'primary blight',
+  'melee exposure',
+  'melee animosity',
+  'melee retaliation',
+  'arcane fury',
+  'arcane precision',
+  'arcane velocity',
+  'arcane acceleration',
+  'arcane avenger',
+  'molt augmented',
+  'molt efficiency',
+  'molt vigor',
+  'arcane blessing',
+  'arcane guardian',
+]);
+
+const BASE_UNSTACKED_GALVANIZED_MULTISHOT: Readonly<Record<string, number>> = {
+  'galvanized chamber': 80,
+  'galvanized hell': 110,
+  'galvanized diffusion': 110,
 };
 
 const COMBINED_ELEMENTS: Readonly<Record<string, string>> = {
@@ -1885,12 +2195,26 @@ function finiteNonNegativeStat(
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
+export type LoadoutStatComputeOptions = {
+  itemDetail?: LoadoutItemDetailEntry;
+  valenceBonus?: LoadoutValenceBonus | null;
+  fireModeIndex?: number;
+  applyConditionals?: boolean;
+  comboMultiplier?: number;
+  conditionStatusCount?: number;
+  enemyArmor?: number;
+  helminth?: LoadoutHelminthConfig | null;
+  customShards?: readonly LoadoutCustomShard[] | null;
+};
+
 export function computeLoadoutStatSummary(
   slots: readonly ResolvedLoadoutSlot[],
   templateId: LoadoutTemplateId,
   archonShardFrame?: ShardFrame,
   baseStats?: Readonly<Record<string, number>>,
+  options?: LoadoutStatComputeOptions,
 ): LoadoutStatSummary | undefined {
+  const applyConditionals = options?.applyConditionals !== false;
   const equipped = slots.filter(
     s => s.status !== 'empty' && s.status !== 'unresolved' && (s.itemId || s.riven),
   );
@@ -1931,6 +2255,22 @@ export function computeLoadoutStatSummary(
     for (const slot of equipped) {
       const lowerName = slot.name.trim().toLowerCase();
       const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+
+      if (slot.slotKind === 'arcane') {
+        if (applyConditionals) {
+          if (lowerName === 'molt augmented') strength += 60 * scale;
+          else if (lowerName === 'molt efficiency') duration += 36 * scale;
+          else if (lowerName === 'molt vigor') strength += 45 * scale;
+          else if (lowerName === 'arcane blessing') {
+            flatHealthShard += 1200 * scale;
+            hasSurvivabilityMod = true;
+          } else if (lowerName === 'arcane guardian') {
+            flatArmorShard += 900 * scale;
+            hasSurvivabilityMod = true;
+          }
+        }
+        continue;
+      }
 
       const fromText = slot.effectPreview ? parseWarframeStatsFromText(slot.effectPreview) : {};
       const hasTextStats =
@@ -2003,13 +2343,83 @@ export function computeLoadoutStatSummary(
         if (knownSurv.energyPct) energyPctBonus += knownSurv.energyPct * scale;
         if (knownSurv.sprintPct) sprintPctBonus += knownSurv.sprintPct * scale;
       }
-      if (knownSurv?.adaptationPct) {
+      if (knownSurv?.adaptationPct && applyConditionals) {
         hasSurvivabilityMod = true;
         adaptationPct = Math.min(90, adaptationPct + knownSurv.adaptationPct * scale);
       }
     }
 
-    if (archonShardFrame?.slots) {
+    const applyShardEffect = (rawKey: string, tau: boolean, color: string, hasEff: boolean) => {
+      const prefix = tau ? 'Tau ' : '';
+      if (
+        rawKey === 'abilitystrength' ||
+        rawKey === 'ability_strength' ||
+        rawKey === 'strength' ||
+        (color === 'red' && !hasEff)
+      ) {
+        const bonus = tau ? 15 : 10;
+        strength += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus}% Str`);
+      } else if (
+        rawKey === 'abilityduration' ||
+        rawKey === 'ability_duration' ||
+        rawKey === 'duration'
+      ) {
+        const bonus = tau ? 15 : 10;
+        duration += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus}% Dur`);
+      } else if (
+        rawKey === 'castingspeed' ||
+        rawKey === 'casting_speed' ||
+        rawKey === 'cast_speed'
+      ) {
+        const bonus = tau ? 37.5 : 25;
+        archonShardBonuses.push(`${prefix}+${bonus}% Cast`);
+      } else if (
+        rawKey === 'energymax' ||
+        rawKey === 'energy_max' ||
+        rawKey === 'max_energy'
+      ) {
+        const bonus = tau ? 75 : 50;
+        flatEnergyShard += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus} Energy`);
+      } else if (
+        rawKey === 'healthmax' ||
+        rawKey === 'health_max' ||
+        rawKey === 'max_health'
+      ) {
+        const bonus = tau ? 225 : 150;
+        flatHealthShard += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus} HP`);
+      } else if (
+        rawKey === 'armourmax' ||
+        rawKey === 'armormax' ||
+        rawKey === 'armor_max' ||
+        rawKey === 'max_armor' ||
+        rawKey === 'armor' ||
+        rawKey === 'armour'
+      ) {
+        const bonus = tau ? 225 : 150;
+        flatArmorShard += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus} Armor`);
+      } else if (
+        rawKey === 'shieldmax' ||
+        rawKey === 'shield_max' ||
+        rawKey === 'max_shield'
+      ) {
+        const bonus = tau ? 225 : 150;
+        flatShieldsShard += bonus;
+        archonShardBonuses.push(`${prefix}+${bonus} Shield`);
+      } else if (color) {
+        archonShardBonuses.push(`${prefix}${color}`);
+      }
+    };
+
+    if (options?.customShards && options.customShards.length > 0) {
+      for (const sh of options.customShards) {
+        applyShardEffect(sh.effectKey.trim().toLowerCase(), sh.tau, sh.color, Boolean(sh.effectKey));
+      }
+    } else if (archonShardFrame?.slots) {
       for (const rawShard of archonShardFrame.slots) {
         const desc = describeShard(rawShard);
         if (!desc.installed) continue;
@@ -2019,69 +2429,7 @@ export function computeLoadoutStatSummary(
           .replace(/^Warframe/i, '')
           .replace(/Mythic$/i, '')
           .toLowerCase();
-        const prefix = desc.tau ? 'Tau ' : '';
-        if (
-          rawKey === 'abilitystrength' ||
-          rawKey === 'ability_strength' ||
-          rawKey === 'strength' ||
-          (desc.color === 'red' && !eff)
-        ) {
-          const bonus = desc.tau ? 15 : 10;
-          strength += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus}% Str`);
-        } else if (
-          rawKey === 'abilityduration' ||
-          rawKey === 'ability_duration' ||
-          rawKey === 'duration'
-        ) {
-          const bonus = desc.tau ? 15 : 10;
-          duration += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus}% Dur`);
-        } else if (
-          rawKey === 'castingspeed' ||
-          rawKey === 'casting_speed' ||
-          rawKey === 'cast_speed'
-        ) {
-          const bonus = desc.tau ? 37.5 : 25;
-          archonShardBonuses.push(`${prefix}+${bonus}% Cast`);
-        } else if (
-          rawKey === 'energymax' ||
-          rawKey === 'energy_max' ||
-          rawKey === 'max_energy'
-        ) {
-          const bonus = desc.tau ? 75 : 50;
-          flatEnergyShard += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus} Energy`);
-        } else if (
-          rawKey === 'healthmax' ||
-          rawKey === 'health_max' ||
-          rawKey === 'max_health'
-        ) {
-          const bonus = desc.tau ? 225 : 150;
-          flatHealthShard += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus} HP`);
-        } else if (
-          rawKey === 'armourmax' ||
-          rawKey === 'armormax' ||
-          rawKey === 'armor_max' ||
-          rawKey === 'max_armor' ||
-          rawKey === 'armor' ||
-          rawKey === 'armour'
-        ) {
-          const bonus = desc.tau ? 225 : 150;
-          flatArmorShard += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus} Armor`);
-        } else if (
-          rawKey === 'shieldmax' ||
-          rawKey === 'shield_max' ||
-          rawKey === 'max_shield'
-        ) {
-          const bonus = desc.tau ? 225 : 150;
-          flatShieldsShard += bonus;
-          archonShardBonuses.push(`${prefix}+${bonus} Shield`);
-        } else if (desc.color) {
-          archonShardBonuses.push(`${prefix}${desc.color}`);
-        }
+        applyShardEffect(rawKey, desc.tau, desc.color ?? '', Boolean(eff));
       }
     }
 
@@ -2109,6 +2457,8 @@ export function computeLoadoutStatSummary(
         : undefined;
 
     const rawEfficiencyPct = Math.round(efficiency);
+    const clampedEffPct = Math.max(45, Math.min(175, rawEfficiencyPct));
+    const effCostMult = Math.max(0.25, 2 - clampedEffPct / 100);
     const estimatedEhp =
       hasSurvivabilityMod || baseStatsKnown
         ? computeWarframeEhp({
@@ -2119,14 +2469,44 @@ export function computeLoadoutStatSummary(
           })
         : undefined;
 
+    const rawAbilities = options?.itemDetail?.abilities;
+    const abilities: WarframeAbilitySummary[] | undefined =
+      rawAbilities && rawAbilities.length > 0
+        ? rawAbilities.slice(0, 4).map((ab, idx) => {
+            const isReplaced = options?.helminth?.replacedSlot === idx;
+            const baseCost = typeof ab.energyCost === 'number' ? ab.energyCost : undefined;
+            const moddedCost =
+              baseCost !== undefined
+                ? Math.round(baseCost * effCostMult * 10) / 10
+                : undefined;
+            return {
+              slotIndex: idx,
+              name: ab.name,
+              description: ab.description,
+              ...(ab.image ? { image: ab.image } : {}),
+              ...(baseCost !== undefined ? { baseEnergyCost: baseCost } : {}),
+              ...(moddedCost !== undefined ? { moddedEnergyCost: moddedCost } : {}),
+              ...(isReplaced && options?.helminth
+                ? {
+                    replacedByHelminth: true,
+                    helminthName: options.helminth.abilityName,
+                    helminthNameZh: options.helminth.abilityNameZh,
+                  }
+                : {}),
+            };
+          })
+        : undefined;
+
     return {
       kind: 'warframe',
       strengthPct: Math.max(10, Math.round(strength)),
       durationPct: Math.max(10, Math.round(duration)),
       rangePct: Math.max(10, Math.round(range)),
-      efficiencyPct: Math.max(45, Math.min(175, rawEfficiencyPct)),
+      efficiencyPct: clampedEffPct,
       rawEfficiencyPct,
       archonShardBonuses,
+      conditionalsApplied: applyConditionals,
+      ...(abilities ? { abilities } : {}),
       ...(estimatedEhp ? { estimatedEhp } : {}),
       ...(baseStatsKnown
         ? {
@@ -2149,9 +2529,22 @@ export function computeLoadoutStatSummary(
   }
 
   if (templateId === 'gun' || templateId === 'melee' || templateId === 'companion_weapon' || templateId === 'arch') {
+    const fireModes = options?.itemDetail?.fireModes;
+    const activeFireModeIndex =
+      fireModes && fireModes.length > 0
+        ? Math.max(0, Math.min(fireModes.length - 1, Math.round(options?.fireModeIndex ?? 0)))
+        : 0;
+    const activeMode = fireModes?.[activeFireModeIndex];
+
+    const comboMultiplier =
+      templateId === 'melee'
+        ? Math.max(1, Math.min(12, Math.round(options?.comboMultiplier ?? (applyConditionals ? 12 : 1))))
+        : 1;
+
     let damagePct = 0;
     let multishotPct = 0;
     let critChancePctBonus = 0;
+    let flatCritChancePct = 0;
     let critDamagePctBonus = 0;
     let statusChancePctBonus = 0;
     let fireRatePctBonus = 0;
@@ -2161,6 +2554,12 @@ export function computeLoadoutStatSummary(
     let elementalPctTotal = 0;
     let coPerStatusPct = 0;
     let factionBonusPct = 0;
+    const ipsPctBonus: Record<'impact' | 'puncture' | 'slash', number> = {
+      impact: 0,
+      puncture: 0,
+      slash: 0,
+    };
+    const extraCompoundPct: Record<string, number> = {};
     const elemOrder: ('heat' | 'cold' | 'electricity' | 'toxin')[] = [];
     const elemPctByKind: Record<'heat' | 'cold' | 'electricity' | 'toxin', number> = {
       heat: 0,
@@ -2174,6 +2573,21 @@ export function computeLoadoutStatSummary(
       elemPctByKind[kind] += Math.max(0, pct);
       if (!elemOrder.includes(kind)) elemOrder.push(kind);
     };
+
+    const sacrificialCount = equipped.filter(s => {
+      const lower = s.name.trim().toLowerCase();
+      return lower === 'sacrificial pressure' || lower === 'sacrificial steel';
+    }).length;
+    const gladiatorCount = equipped.filter(s =>
+      s.name.trim().toLowerCase().startsWith('gladiator '),
+    ).length;
+    const vigilanteCount = equipped.filter(s =>
+      s.name.trim().toLowerCase().startsWith('vigilante '),
+    ).length;
+
+    if (applyConditionals && templateId === 'melee' && gladiatorCount > 0 && comboMultiplier > 1) {
+      critChancePctBonus += gladiatorCount * 10 * (comboMultiplier - 1);
+    }
 
     for (const slot of equipped) {
       if (slot.riven && Array.isArray(slot.riven.attributes)) {
@@ -2195,16 +2609,51 @@ export function computeLoadoutStatSummary(
           else if (bucket === 'heat') pushElement('heat', val);
           else if (bucket === 'electricity') pushElement('electricity', val);
           else if (bucket === 'damage') damagePct += val;
+          else if (bucket === 'impact') ipsPctBonus.impact += val;
+          else if (bucket === 'puncture') ipsPctBonus.puncture += val;
+          else if (bucket === 'slash') ipsPctBonus.slash += val;
+          else if (bucket === 'faction') factionBonusPct += Math.max(0, val);
         }
         continue;
       }
 
       const lowerName = slot.name.trim().toLowerCase();
       const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+
+      if (lowerName === 'arcane avenger') {
+        if (applyConditionals) flatCritChancePct += 45 * scale;
+        continue;
+      }
+      if (lowerName === 'melee exposure') {
+        if (applyConditionals) {
+          const pct = 240 * scale;
+          extraCompoundPct.Corrosive = (extraCompoundPct.Corrosive ?? 0) + pct;
+          elementalPctTotal += pct;
+        }
+        continue;
+      }
+      if (CONDITIONAL_ARCANE_NAMES.has(lowerName) && !applyConditionals) {
+        continue;
+      }
+
+      if (lowerName === 'blood rush') {
+        if (applyConditionals) critChancePctBonus += 40 * (comboMultiplier - 1) * scale;
+        continue;
+      }
+      if (lowerName === 'weeping wounds') {
+        if (applyConditionals) statusChancePctBonus += 40 * (comboMultiplier - 1) * scale;
+        continue;
+      }
+      if (lowerName === 'berserker fury') {
+        if (applyConditionals) fireRatePctBonus += 70 * scale;
+        continue;
+      }
+
       const coBase = CONDITION_OVERLOAD_MOD_BASE_PCT[lowerName];
       if (coBase !== undefined) {
-        coPerStatusPct += coBase * scale;
+        if (applyConditionals) coPerStatusPct += coBase * scale;
       } else if (
+        applyConditionals &&
         slot.effectPreview &&
         /direct\s*damage\s*per\s*status|每种异常状态.*直接伤害|异况超量/i.test(slot.effectPreview)
       ) {
@@ -2226,7 +2675,17 @@ export function computeLoadoutStatSummary(
         fromText.fireRatePct !== undefined ||
         fromText.elemental !== undefined;
 
-      const preferStackedKnown = Boolean(known && STACKED_WEAPON_MODS.has(lowerName));
+      const sacrificialMult =
+        sacrificialCount >= 2 && (lowerName === 'sacrificial pressure' || lowerName === 'sacrificial steel')
+          ? 1.25
+          : 1;
+
+      if (!applyConditionals && lowerName in BASE_UNSTACKED_GALVANIZED_MULTISHOT) {
+        multishotPct += BASE_UNSTACKED_GALVANIZED_MULTISHOT[lowerName] * scale;
+        continue;
+      }
+
+      const preferStackedKnown = Boolean(known && (STACKED_WEAPON_MODS.has(lowerName) || CONDITIONAL_ARCANE_NAMES.has(lowerName) || sacrificialMult > 1));
       if (hasTextStats && !preferStackedKnown) {
         damagePct += fromText.damagePct ?? 0;
         multishotPct += fromText.multishotPct ?? 0;
@@ -2236,9 +2695,9 @@ export function computeLoadoutStatSummary(
         fireRatePctBonus += fromText.fireRatePct ?? 0;
         if (fromText.elemental) pushElement(fromText.elemental.kind, fromText.elemental.pct);
       } else if (known) {
-        if (known.damagePct) damagePct += known.damagePct * scale;
+        if (known.damagePct) damagePct += known.damagePct * sacrificialMult * scale;
         if (known.multishotPct) multishotPct += known.multishotPct * scale;
-        if (known.critChancePct) critChancePctBonus += known.critChancePct * scale;
+        if (known.critChancePct) critChancePctBonus += known.critChancePct * sacrificialMult * scale;
         if (known.critDamagePct) critDamagePctBonus += known.critDamagePct * scale;
         if (known.statusChancePct) statusChancePctBonus += known.statusChancePct * scale;
         if (known.fireRatePct) fireRatePctBonus += known.fireRatePct * scale;
@@ -2258,45 +2717,114 @@ export function computeLoadoutStatSummary(
       }
     }
 
+    const rawBreakdown: Record<string, number> = {
+      ...(activeMode?.damageBreakdown ?? options?.itemDetail?.damageBreakdown ?? {}),
+    };
+    const hasRealBreakdown = Object.keys(rawBreakdown).length > 0;
+
+    const realDmg =
+      activeMode?.totalDamage ??
+      finitePositiveStat(baseStats, 'totalDamage');
+    const realCc =
+      activeMode?.criticalChance ??
+      finiteNonNegativeStat(baseStats, 'criticalChance');
+    const realCd =
+      activeMode?.criticalMultiplier ??
+      finitePositiveStat(baseStats, 'criticalMultiplier');
+    const realSc =
+      activeMode?.procChance ??
+      finiteNonNegativeStat(baseStats, 'procChance');
+    const realRoF = finitePositiveStat(baseStats, 'fireRate');
+    const realMag = finitePositiveStat(baseStats, 'magazineSize');
+    const realReload = finitePositiveStat(baseStats, 'reloadTime');
+    const realRange = finitePositiveStat(baseStats, 'range');
+    const realBaseMultishot =
+      activeMode?.multishot ??
+      finitePositiveStat(baseStats, 'multishot') ??
+      1;
+    const realDisposition = finitePositiveStat(baseStats, 'disposition');
+    const baseStatsKnown = realDmg !== undefined || realCc !== undefined;
+
+    let baseDmg = realDmg !== undefined ? Math.round(realDmg * 10) / 10 : 100;
+    if (options?.valenceBonus && options.valenceBonus.pct > 0) {
+      const clampedValence = Math.max(25, Math.min(60, options.valenceBonus.pct));
+      const valenceAdded = Math.round(baseDmg * (clampedValence / 100) * 100) / 100;
+      rawBreakdown[options.valenceBonus.element] =
+        (rawBreakdown[options.valenceBonus.element] ?? 0) + valenceAdded;
+      baseDmg = Math.round((baseDmg + valenceAdded) * 10) / 10;
+    }
+
+    const baseElemKeys = ['heat', 'cold', 'electricity', 'toxin'] as const;
+    const innateSingleRatio: Record<'heat' | 'cold' | 'electricity' | 'toxin', number> = {
+      heat: 0,
+      cold: 0,
+      electricity: 0,
+      toxin: 0,
+    };
+    const innateCompoundRatio: Record<string, number> = {};
+    const innateIpsRatio: Record<'impact' | 'puncture' | 'slash', number> = {
+      impact: 0,
+      puncture: 0,
+      slash: 0,
+    };
+
+    if (hasRealBreakdown || options?.valenceBonus) {
+      const sumRaw = Object.values(rawBreakdown).reduce((acc, v) => acc + Math.max(0, v), 0) || baseDmg;
+      for (const [k, v] of Object.entries(rawBreakdown)) {
+        if (v <= 0) continue;
+        const lower = k.toLowerCase();
+        const pctOfBase = (v / sumRaw) * 100;
+        if (lower === 'impact' || lower === 'puncture' || lower === 'slash') {
+          innateIpsRatio[lower] += pctOfBase;
+        } else if (lower === 'heat' || lower === 'cold' || lower === 'electricity' || lower === 'toxin') {
+          innateSingleRatio[lower] += pctOfBase;
+        } else {
+          const cap = lower.charAt(0).toUpperCase() + lower.slice(1);
+          innateCompoundRatio[cap] = (innateCompoundRatio[cap] ?? 0) + pctOfBase;
+        }
+      }
+      for (const ek of baseElemKeys) {
+        if (innateSingleRatio[ek] > 0) {
+          elemPctByKind[ek] += innateSingleRatio[ek];
+          if (!elemOrder.includes(ek)) elemOrder.push(ek);
+        }
+      }
+    }
+
     const activeElements: string[] = [];
     const combinedElementBonuses: ElementalBonusEntry[] = [];
+    const mergedElemPct: Record<string, number> = {};
+
     for (let i = 0; i < elemOrder.length; i += 2) {
       if (i + 1 < elemOrder.length) {
         const first = elemOrder[i];
         const second = elemOrder[i + 1];
         const pair = COMBINED_ELEMENTS[`${first}+${second}`];
         if (pair) {
-          activeElements.push(pair);
-          combinedElementBonuses.push({
-            element: pair,
-            pct: elemPctByKind[first] + elemPctByKind[second],
-          });
+          mergedElemPct[pair] = (mergedElemPct[pair] ?? 0) + elemPctByKind[first] + elemPctByKind[second];
         }
       } else {
         const single = elemOrder[i];
         const label = BASE_ELEMENT_LABELS[single];
-        activeElements.push(label);
-        combinedElementBonuses.push({
-          element: label,
-          pct: elemPctByKind[single],
-        });
+        mergedElemPct[label] = (mergedElemPct[label] ?? 0) + elemPctByKind[single];
       }
     }
-
-    const realDmg = finitePositiveStat(baseStats, 'totalDamage');
-    const realCc = finiteNonNegativeStat(baseStats, 'criticalChance');
-    const realCd = finitePositiveStat(baseStats, 'criticalMultiplier');
-    const realSc = finiteNonNegativeStat(baseStats, 'procChance');
-    const realRoF = finitePositiveStat(baseStats, 'fireRate');
-    const realMag = finitePositiveStat(baseStats, 'magazineSize');
-    const realReload = finitePositiveStat(baseStats, 'reloadTime');
-    const realRange = finitePositiveStat(baseStats, 'range');
-    const baseStatsKnown = realDmg !== undefined || realCc !== undefined;
+    for (const [compName, pct] of Object.entries(innateCompoundRatio)) {
+      if (pct > 0) mergedElemPct[compName] = (mergedElemPct[compName] ?? 0) + pct;
+    }
+    for (const [compName, pct] of Object.entries(extraCompoundPct)) {
+      if (pct > 0) mergedElemPct[compName] = (mergedElemPct[compName] ?? 0) + pct;
+    }
+    for (const [elName, pct] of Object.entries(mergedElemPct)) {
+      if (pct > 0) {
+        activeElements.push(elName);
+        combinedElementBonuses.push({ element: elName, pct });
+      }
+    }
 
     const baseCc = realCc !== undefined ? Math.round(realCc * 1000) / 10 : 25;
     const baseCd = realCd !== undefined ? Math.round(realCd * 100) / 100 : 2.0;
     const baseSc = realSc !== undefined ? Math.round(realSc * 1000) / 10 : 20;
-    const baseDmg = realDmg !== undefined ? Math.round(realDmg * 10) / 10 : 100;
     const baseRoF =
       realRoF !== undefined
         ? Math.round(realRoF * 100) / 100
@@ -2308,11 +2836,22 @@ export function computeLoadoutStatSummary(
     const multishotMult =
       templateId === 'melee'
         ? 1
-        : Math.max(0.5, Math.round((1 + multishotPct / 100) * 100) / 100);
-    const critChancePct = Math.max(0, Math.round(baseCc * (1 + critChancePctBonus / 100) * 10) / 10);
+        : Math.max(0.5, Math.round(realBaseMultishot * (1 + multishotPct / 100) * 100) / 100);
+    const critChancePct = Math.max(
+      0,
+      Math.round((baseCc * (1 + critChancePctBonus / 100) + flatCritChancePct) * 10) / 10,
+    );
     const critMultiplier = Math.max(1.0, Math.round(baseCd * (1 + critDamagePctBonus / 100) * 100) / 100);
     const statusChancePct = Math.max(0, Math.round(baseSc * (1 + statusChancePctBonus / 100) * 10) / 10);
-    const elementalMult = Math.max(1.0, Math.round((1 + elementalPctTotal / 100) * 100) / 100);
+
+    const ipsExtraFrac =
+      hasRealBreakdown
+        ? (innateIpsRatio.impact * Math.max(-100, ipsPctBonus.impact) +
+            innateIpsRatio.puncture * Math.max(-100, ipsPctBonus.puncture) +
+            innateIpsRatio.slash * Math.max(-100, ipsPctBonus.slash)) /
+          10000
+        : 0;
+    const elementalMult = Math.max(1.0, Math.round((1 + elementalPctTotal / 100 + ipsExtraFrac) * 100) / 100);
     const fireRateMult = Math.max(0.25, Math.round((1 + fireRatePctBonus / 100) * 100) / 100);
     const effectiveFireRate = Math.round(baseRoF * fireRateMult * 100) / 100;
     const moddedTotalDamage = Math.round(baseDmg * damageMult * multishotMult * elementalMult * 10) / 10;
@@ -2329,10 +2868,20 @@ export function computeLoadoutStatSummary(
         : undefined;
 
     const critProfile = computeCritTierProfile(critChancePct, critMultiplier);
-    const avgCritMult = Math.round(critProfile.expectedMultiplier * 100) / 100;
+    const vigilanteUpgradeBonus =
+      templateId !== 'melee' && vigilanteCount > 0 ? vigilanteCount * 0.05 * (critMultiplier - 1) : 0;
+    const avgCritMult = Math.round((critProfile.expectedMultiplier + vigilanteUpgradeBonus) * 100) / 100;
+
+    const ipsWeightsForProcs = hasRealBreakdown
+      ? {
+          impact: innateIpsRatio.impact * Math.max(0, 1 + ipsPctBonus.impact / 100),
+          puncture: innateIpsRatio.puncture * Math.max(0, 1 + ipsPctBonus.puncture / 100),
+          slash: innateIpsRatio.slash * Math.max(0, 1 + ipsPctBonus.slash / 100),
+        }
+      : { impact: 20, puncture: 30, slash: 50 };
 
     const procDist = computeStatusProcDistribution({
-      ipsWeights: { impact: 20, puncture: 30, slash: 50 },
+      ipsWeights: ipsWeightsForProcs,
       elementalBonuses: combinedElementBonuses,
       statusChancePct,
       multishotMult,
@@ -2340,8 +2889,23 @@ export function computeLoadoutStatSummary(
     });
     const procsPerSecond = Math.round(procDist.expectedProcsPerSecond * 100) / 100;
 
+    const damageBreakdown: WeaponDamageSlice[] = [];
+    for (const [dtype, share] of Object.entries(procDist.procSharePct)) {
+      if (share <= 0) continue;
+      damageBreakdown.push({
+        type: dtype,
+        damage: Math.round((moddedTotalDamage * (share / 100)) * 10) / 10,
+        sharePct: share,
+        procsPerSecond: Math.round((procDist.procsPerSecondByType[dtype] ?? 0) * 100) / 100,
+      });
+    }
+    damageBreakdown.sort((a, b) => b.damage - a.damage);
+
     const conditionOverloadActive = coPerStatusPct > 0;
-    const modeledStatusCount = Math.min(13, Math.max(2, activeElements.length + 2));
+    const modeledStatusCount =
+      typeof options?.conditionStatusCount === 'number' && Number.isFinite(options.conditionStatusCount)
+        ? Math.max(0, Math.min(13, Math.round(options.conditionStatusCount)))
+        : Math.min(13, Math.max(2, activeElements.length + 2));
     const coDamage = computeConditionOverloadDamageMult({
       additiveBaseDamagePct: damagePct,
       coPerStatusPct,
@@ -2349,14 +2913,19 @@ export function computeLoadoutStatSummary(
       factionBonusPct,
     });
 
+    const targetArmor =
+      typeof options?.enemyArmor === 'number' && Number.isFinite(options.enemyArmor)
+        ? Math.max(0, Math.min(2700, Math.round(options.enemyArmor)))
+        : 2700;
     const armorMitigation = computeEnemyArmorMitigation({
-      baseArmor: 2700,
-      corrosiveStacks: activeElements.includes('Corrosive') ? 10 : 0,
-      heatActive: activeElements.includes('Heat'),
+      baseArmor: targetArmor,
+      corrosiveStacks: applyConditionals && activeElements.includes('Corrosive') ? 10 : 0,
+      heatActive: applyConditionals && activeElements.includes('Heat'),
     });
 
+    const factionDirect = coDamage.factionDirectMult;
     const burstDpsIndex = Math.round(
-      baseDmg * damageMult * multishotMult * elementalMult * avgCritMult * effectiveFireRate,
+      baseDmg * damageMult * factionDirect * multishotMult * elementalMult * avgCritMult * effectiveFireRate,
     );
     const sustainFactor =
       templateId === 'melee'
@@ -2368,12 +2937,28 @@ export function computeLoadoutStatSummary(
             (moddedMagazineSize / effectiveFireRate + moddedReloadTime)
           : 0.82;
     const sustainedDpsIndex = Math.round(burstDpsIndex * sustainFactor);
+
+    const modBaseHit = baseDmg * Math.max(0.2, coDamage.dotTickMultiplier) * avgCritMult;
+    const slashBleedDps = procDist.slashBleedProcsPerSecond * (0.35 * modBaseHit) * 6;
+    const heatElemMult = 1 + (elemPctByKind.heat ?? 0) / 100;
+    const toxinElemMult = 1 + (elemPctByKind.toxin ?? 0) / 100;
+    const elecElemMult = 1 + (elemPctByKind.electricity ?? 0) / 100;
+    const heatDotDps =
+      procDist.heatProcsPerSecond * (0.5 * modBaseHit * heatElemMult) * 6 * armorMitigation.effectiveDamageMultiplier;
+    const toxinDotDps =
+      (procDist.procsPerSecondByType.Toxin ?? 0) * (0.5 * modBaseHit * toxinElemMult) * 6 * armorMitigation.effectiveDamageMultiplier;
+    const elecDotDps =
+      (procDist.procsPerSecondByType.Electricity ?? 0) * (0.5 * modBaseHit * elecElemMult) * 6 * armorMitigation.effectiveDamageMultiplier;
+    const gasDotDps =
+      (procDist.procsPerSecondByType.Gas ?? 0) * (0.5 * modBaseHit) * 6 * armorMitigation.effectiveDamageMultiplier;
+    const dotDpsIndex = Math.round(slashBleedDps + heatDotDps + toxinDotDps + elecDotDps + gasDotDps);
+
     const vsArmoredDpsIndex = Math.round(
       baseDmg *
         Math.max(0.2, coDamage.directHitMultiplier) *
         multishotMult *
         elementalMult *
-        critProfile.expectedMultiplier *
+        avgCritMult *
         effectiveFireRate *
         armorMitigation.effectiveDamageMultiplier,
     );
@@ -2396,7 +2981,23 @@ export function computeLoadoutStatSummary(
       nextTierCritChancePct: critProfile.nextTierChancePct,
       procsPerSecond,
       vsArmoredDpsIndex,
+      dotDpsIndex,
+      baseMultishot: realBaseMultishot,
+      damageBreakdown,
       conditionOverloadActive,
+      conditionalsApplied: applyConditionals,
+      ...(templateId === 'melee' ? { comboMultiplier } : {}),
+      conditionStatusCount: modeledStatusCount,
+      enemyArmor: targetArmor,
+      ...(factionBonusPct > 0 ? { factionBonusPct: Math.round(factionBonusPct) } : {}),
+      ...(realDisposition !== undefined ? { disposition: realDisposition } : {}),
+      ...(options?.itemDetail?.trigger ? { trigger: options.itemDetail.trigger } : {}),
+      ...(fireModes && fireModes.length > 1
+        ? {
+            activeFireModeIndex,
+            fireModeNames: fireModes.map(m => ({ name: m.name, nameZh: m.nameZh })),
+          }
+        : {}),
       ...(baseStatsKnown
         ? {
             baseStatsKnown: true,
@@ -2556,6 +3157,10 @@ export function encodeLoadoutShareCode(draft: LoadoutDraft): string {
     eq: draft.equipmentId,
     ...(draft.title ? { n: draft.title.slice(0, 80) } : {}),
     ...(draft.hasCatalystOrReactor ? {} : { o: 0 }),
+    ...(draft.valenceBonus ? { vb: [draft.valenceBonus.element, draft.valenceBonus.pct] } : {}),
+    ...(draft.helminth ? { hm: [draft.helminth.replacedSlot, draft.helminth.abilityName] } : {}),
+    ...(draft.tags && draft.tags.length > 0 ? { tg: draft.tags.slice(0, 6) } : {}),
+    ...(draft.notes?.trim() ? { nt: draft.notes.trim().slice(0, 500) } : {}),
     s: compactSlots,
   };
   return `${SHARE_CODE_PREFIX}${toBase64Url(JSON.stringify(payload))}`;
@@ -2576,6 +3181,10 @@ export function decodeLoadoutShareCode(
       eq?: unknown;
       n?: unknown;
       o?: unknown;
+      vb?: unknown;
+      hm?: unknown;
+      tg?: unknown;
+      nt?: unknown;
       s?: unknown;
     };
     if (parsed.v !== 1 || typeof parsed.eq !== 'string' || !parsed.eq.trim()) return null;
@@ -2610,6 +3219,51 @@ export function decodeLoadoutShareCode(
         }
       }
     }
+    const validValenceElems = new Set<ValenceElementKind>([
+      'impact',
+      'heat',
+      'cold',
+      'electricity',
+      'toxin',
+      'magnetic',
+      'radiation',
+    ]);
+    const valenceBonus: LoadoutValenceBonus | undefined =
+      Array.isArray(parsed.vb) &&
+      typeof parsed.vb[0] === 'string' &&
+      validValenceElems.has(parsed.vb[0] as ValenceElementKind) &&
+      typeof parsed.vb[1] === 'number' &&
+      Number.isFinite(parsed.vb[1])
+        ? {
+            element: parsed.vb[0] as ValenceElementKind,
+            pct: Math.max(25, Math.min(60, Math.round(parsed.vb[1]))),
+          }
+        : undefined;
+
+    const helminth: LoadoutHelminthConfig | undefined =
+      Array.isArray(parsed.hm) &&
+      typeof parsed.hm[0] === 'number' &&
+      [0, 1, 2, 3].includes(parsed.hm[0]) &&
+      typeof parsed.hm[1] === 'string' &&
+      parsed.hm[1].trim()
+        ? (() => {
+            const name = parsed.hm[1].trim();
+            const found = HELMINTH_SUBSUME_ABILITIES.find(
+              a => a.name.toLowerCase() === name.toLowerCase(),
+            );
+            return {
+              replacedSlot: parsed.hm[0] as 0 | 1 | 2 | 3,
+              abilityName: found?.name ?? name,
+              ...(found?.zh ? { abilityNameZh: found.zh } : {}),
+            };
+          })()
+        : undefined;
+
+    const tags = Array.isArray(parsed.tg)
+      ? parsed.tg.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 6)
+      : undefined;
+    const notes = typeof parsed.nt === 'string' && parsed.nt.trim() ? parsed.nt.trim().slice(0, 500) : undefined;
+
     const eqLabel = en ? eq?.name || eq?.zh : eq?.zh || eq?.name;
     return {
       title:
@@ -2621,6 +3275,10 @@ export function decodeLoadoutShareCode(
       equipmentId: parsed.eq.trim(),
       equipmentName: eqLabel,
       hasCatalystOrReactor: parsed.o !== 0,
+      ...(valenceBonus ? { valenceBonus } : {}),
+      ...(helminth ? { helminth } : {}),
+      ...(tags && tags.length > 0 ? { tags } : {}),
+      ...(notes ? { notes } : {}),
       sourceLabel: en ? 'Share code import' : '分享码导入',
       slots,
     };

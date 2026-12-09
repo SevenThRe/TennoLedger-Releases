@@ -1,9 +1,13 @@
 import {
+  Camera,
   Check,
   ChevronDown,
   Copy,
   Download,
+  GitCompare,
+  Redo2,
   RotateCcw,
+  Undo2,
 } from 'lucide-react';
 import { useState } from 'react';
 import Artwork from '../Artwork.tsx';
@@ -34,6 +38,12 @@ export type LoadoutHeaderBarProps = {
   onChangeEditMode: (mode: LoadoutEditMode) => void;
   onAutoForma: () => void;
   onResetBuild: (clearPolarities: boolean) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onOpenCompareModal?: () => void;
+  onExportPng?: () => void;
 };
 
 export default function LoadoutHeaderBar({
@@ -59,6 +69,12 @@ export default function LoadoutHeaderBar({
   onChangeEditMode,
   onAutoForma,
   onResetBuild,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenCompareModal,
+  onExportPng,
 }: LoadoutHeaderBarProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -178,6 +194,30 @@ export default function LoadoutHeaderBar({
             <span>{copiedCode ? L('已复制', 'Copied') : L('分享码', 'Share')}</span>
           </button>
 
+          {onExportPng && (
+            <button
+              type="button"
+              className="mlbBtn"
+              onClick={onExportPng}
+              title={L('导出配卡长图 (PNG)', 'Export build snapshot (PNG)')}
+            >
+              <Camera size={13} />
+              <span>PNG</span>
+            </button>
+          )}
+
+          {onOpenCompareModal && (
+            <button
+              type="button"
+              className="mlbBtn"
+              onClick={onOpenCompareModal}
+              title={L('与已保存配卡 A/B 对比', 'Compare against a saved build')}
+            >
+              <GitCompare size={13} />
+              <span>{L('对比', 'Compare')}</span>
+            </button>
+          )}
+
           <button type="button" className="mlbBtn is-accent" onClick={onAskOrdisOptimize}>
             <img className="mlbAssetIcon" src="/reference/ui/prime.png" alt="" />
             <span>{L('Ordis 优化', 'Ask Ordis')}</span>
@@ -239,6 +279,31 @@ export default function LoadoutHeaderBar({
               );
             })}
           </div>
+
+          {onUndo && onRedo && (
+            <div className="mlbHeaderGroup">
+              <button
+                type="button"
+                className="mlbBtn is-compact is-ghost"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title={L('撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')}
+                aria-label={L('撤销', 'Undo')}
+              >
+                <Undo2 size={12} />
+              </button>
+              <button
+                type="button"
+                className="mlbBtn is-compact is-ghost"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title={L('重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')}
+                aria-label={L('重做', 'Redo')}
+              >
+                <Redo2 size={12} />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"

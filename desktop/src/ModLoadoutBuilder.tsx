@@ -14,9 +14,11 @@ import { useDropLocation } from './useDropLocation.ts';
 import { compressImageFileForAssistant } from './assistant/imageImportRuntime.ts';
 import {
   clearLoadoutDraftSlots,
+  computeHoverLoadoutDiff,
   duplicateLoadoutDraft,
   findFirstCompatibleEmptySlotIndex,
   findNextEmptySlotIndex,
+  parseOverframeUrlHint,
   swapLoadoutSlotMods,
   swapLoadoutSlotPolarities,
   type LoadoutTrayEntry,
@@ -30,6 +32,7 @@ import {
   resolveBuildLoadout,
   resolveTemplateForCategory,
   type LoadoutCatalogItem,
+  type LoadoutCustomRiven,
   type LoadoutDraft,
   type LoadoutSlotDraft,
   type MissingPurchaseItemPlan,
@@ -49,10 +52,13 @@ import {
   type LiveCollectionWithUpgrades,
 } from './assistantRuntime.ts';
 import { useEscapeHandler } from './escapeStack.ts';
+import LoadoutCompareModal from './loadout/LoadoutCompareModal.tsx';
+import LoadoutCustomRivenModal from './loadout/LoadoutCustomRivenModal.tsx';
 import {
   LoadoutEquipmentModal,
   LoadoutImportModal,
 } from './loadout/LoadoutEquipmentModal.tsx';
+import { exportLoadoutAsPng } from './loadout/loadoutSnapshotExport.ts';
 import LoadoutHeaderBar from './loadout/LoadoutHeaderBar.tsx';
 import LoadoutInventoryDock from './loadout/LoadoutInventoryDock.tsx';
 import LoadoutModCanvas, {
@@ -95,6 +101,10 @@ const EQUIP_CAT_SET = new Set([
   'archwing',
   'archgun',
   'archmelee',
+  'necramech',
+  'amp',
+  'k-drive',
+  'plexus',
 ]);
 
 const WIDE_DOCK_MIN_WIDTH = 1380;
@@ -142,6 +152,11 @@ export default function ModLoadoutBuilder({
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [equipModalOpen, setEquipModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [customRivenModalOpen, setCustomRivenModalOpen] = useState(false);
+  const [hoveredTrayEntry, setHoveredTrayEntry] = useState<LoadoutTrayEntry | null>(null);
+  const [undoStack, setUndoStack] = useState<LoadoutDraft[]>([]);
+  const [redoStack, setRedoStack] = useState<LoadoutDraft[]>([]);
   const [mobileStatsCollapsed, setMobileStatsCollapsed] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitchAction | null>(null);
 
@@ -226,6 +241,9 @@ export default function ModLoadoutBuilder({
       setPurchasePlans(null);
       setTargetedSlotIndex(null);
       setSwapSourceSlotIndex(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      setHoveredTrayEntry(null);
       setEditMode('build');
       setNotice('');
       setSavedList([]);
@@ -255,6 +273,9 @@ export default function ModLoadoutBuilder({
       setPurchasePlans(null);
       setTargetedSlotIndex(null);
       setSwapSourceSlotIndex(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      setHoveredTrayEntry(null);
       setEditMode('build');
       onConsumeInitialDraft?.();
       return;
@@ -283,31 +304,97 @@ export default function ModLoadoutBuilder({
 
   const translateDropLocation = useDropLocation(en);
 
+  const resolveDraftWithEnv = useCallback(
+    (targetDraft: LoadoutDraft) => {
+      if (!staticData) return null;
+      return resolveBuildLoadout({
+        draft: targetDraft,
+        catalog: staticData.catalog,
+        inventory: snapshot,
+        plannerMods: plannerMods.length > 0 ? plannerMods : staticData.plannerMods,
+        tradableSlugs: staticData.tradableSlugs,
+        marketPrices: staticData.marketPrices,
+        itemDetails: staticData.itemDetails,
+        en,
+        translateDropLocation,
+      });
+    },
+    [staticData, snapshot, plannerMods, en, translateDropLocation],
+  );
+
   const resolved = useMemo(() => {
-    if (!draft || !staticData) return null;
-    return resolveBuildLoadout({
-      draft,
-      catalog: staticData.catalog,
-      inventory: snapshot,
-      plannerMods: plannerMods.length > 0 ? plannerMods : staticData.plannerMods,
-      tradableSlugs: staticData.tradableSlugs,
-      marketPrices: staticData.marketPrices,
-      itemDetails: staticData.itemDetails,
-      en,
-      translateDropLocation,
-    });
-  }, [draft, staticData, snapshot, plannerMods, en, translateDropLocation]);
+    if (!draft) return null;
+    return resolveDraftWithEnv(draft);
+  }, [draft, resolveDraftWithEnv]);
 
   const activeEquipment = useMemo<LoadoutCatalogItem | undefined>(() => {
     if (!resolved || !staticData) return undefined;
     return staticData.catalog.find(c => c.id === resolved.equipment.id);
   }, [resolved, staticData]);
 
+  const hoverDiff = useMemo(() => {
+    if (!hoveredTrayEntry || !resolved || !draft) return null;
+    const targetIdx =
+      targetedSlotIndex !== null
+        ? targetedSlotIndex
+        : findFirstCompatibleEmptySlotIndex(resolved, hoveredTrayEntry.item, activeEquipment ?? resolved.equipment);
+    if (targetIdx === null) return null;
+    const previewDraft: LoadoutDraft = {
+      ...draft,
+      slots: draft.slots.map(s =>
+        s.slotIndex === targetIdx
+          ? {
+              ...s,
+              itemId: hoveredTrayEntry.item.id,
+              rivenId: null,
+              customRiven: null,
+              targetRank: hoveredTrayEntry.maxRank,
+              unresolvedName: undefined,
+            }
+          : s,
+      ),
+    };
+    const previewResolved = resolveDraftWithEnv(previewDraft);
+    if (!previewResolved) return null;
+    return computeHoverLoadoutDiff(resolved, previewResolved, hoveredTrayEntry.displayName);
+  }, [hoveredTrayEntry, resolved, draft, targetedSlotIndex, activeEquipment, resolveDraftWithEnv]);
+
   const updateDraft = useCallback((updater: (prev: LoadoutDraft) => LoadoutDraft) => {
-    setDraft(prev => (prev ? updater(prev) : prev));
+    setDraft(prev => {
+      if (!prev) return prev;
+      const next = updater(prev);
+      if (next === prev) return prev;
+      setUndoStack(stack => [...stack.slice(-39), prev]);
+      setRedoStack([]);
+      return next;
+    });
     setDirty(true);
     setPurchasePlans(null);
   }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack(stack => {
+      if (stack.length === 0 || !draft) return stack;
+      const previous = stack[stack.length - 1];
+      setRedoStack(r => [...r.slice(-39), draft]);
+      setDraft(previous);
+      setDirty(true);
+      setPurchasePlans(null);
+      return stack.slice(0, -1);
+    });
+  }, [draft]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack(stack => {
+      if (stack.length === 0 || !draft) return stack;
+      const next = stack[stack.length - 1];
+      setUndoStack(u => [...u.slice(-39), draft]);
+      setDraft(next);
+      setDirty(true);
+      setPurchasePlans(null);
+      return stack.slice(0, -1);
+    });
+  }, [draft]);
 
   const updateSlot = useCallback(
     (slotIndex: number, updater: (s: LoadoutSlotDraft) => LoadoutSlotDraft) => {
@@ -360,6 +447,25 @@ export default function ModLoadoutBuilder({
         void handleSave();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+      }
+      if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
       if (
         e.key === '/' &&
         !e.ctrlKey &&
@@ -377,7 +483,7 @@ export default function ModLoadoutBuilder({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, savedDrawerOpen, equipModalOpen, importModalOpen]);
+  }, [handleSave, handleUndo, handleRedo, savedDrawerOpen, equipModalOpen, importModalOpen]);
 
   const applyPendingSwitch = useCallback(
     (action: PendingSwitchAction) => {
@@ -393,6 +499,9 @@ export default function ModLoadoutBuilder({
       setPurchasePlans(null);
       setTargetedSlotIndex(null);
       setSwapSourceSlotIndex(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      setHoveredTrayEntry(null);
       setEditMode('build');
     },
     [en],
@@ -749,18 +858,61 @@ export default function ModLoadoutBuilder({
       return;
     }
 
+    const overframeHint = parseOverframeUrlHint(text);
     window.dispatchEvent(
       new CustomEvent<OrdisOpenPromptDetail>(ORDIS_OPEN_WITH_PROMPT_EVENT, {
         detail: {
-          prompt: L(
-            `请帮我把下面这段配卡文本解析并用 propose_build_loadout 生成可视化配卡卡片：\n\n${text}`,
-            `Please parse this build text and call propose_build_loadout to render a validated loadout card:\n\n${text}`,
-          ),
+          prompt: overframeHint
+            ? L(
+                `请抓取并解析这个 Overframe 配卡链接（装备：${overframeHint.equipmentSlug}，标题：${overframeHint.buildSlug || overframeHint.buildId}），并用 propose_build_loadout 生成可视化配卡卡片：\n${overframeHint.url}`,
+                `Fetch and parse this Overframe build URL (equipment: ${overframeHint.equipmentSlug}, build: ${overframeHint.buildSlug || overframeHint.buildId}) and call propose_build_loadout to render a validated loadout card:\n${overframeHint.url}`,
+              )
+            : L(
+                `请帮我把下面这段配卡文本解析并用 propose_build_loadout 生成可视化配卡卡片：\n\n${text}`,
+                `Please parse this build text and call propose_build_loadout to render a validated loadout card:\n\n${text}`,
+              ),
           autoSend: true,
         },
       }),
     );
     setImportModalOpen(false);
+  };
+
+  const handleApplyCustomRiven = (customRiven: LoadoutCustomRiven) => {
+    if (!resolved) return;
+    const mainTarget =
+      targetedSlotIndex !== null &&
+      resolved.slots.find(s => s.slotIndex === targetedSlotIndex)?.slotKind === 'main'
+        ? targetedSlotIndex
+        : (resolved.slots.find(s => s.slotKind === 'main' && !s.itemId && !s.riven)?.slotIndex ??
+            resolved.slots.find(s => s.slotKind === 'main')?.slotIndex ??
+            null);
+    if (mainTarget === null) return;
+    updateSlot(mainTarget, s => ({
+      ...s,
+      itemId: null,
+      rivenId: null,
+      customRiven,
+      targetRank: customRiven.rank ?? 8,
+      unresolvedName: undefined,
+    }));
+    setNotice(L('已装配模拟紫卡', 'Equipped simulated Riven'));
+  };
+
+  const handleJumpToEquipmentId = (equipmentId: string) => {
+    if (!staticData) return;
+    const hit = staticData.catalog.find(
+      c => c.id === equipmentId || c.id.replace('/Lotus/StoreItems/', '/Lotus/') === equipmentId,
+    );
+    if (!hit) {
+      setNotice(L('未在目录中找到对应显赫武器', 'Exalted weapon not found in catalog'));
+      return;
+    }
+    if (dirty) {
+      setPendingSwitch({ kind: 'equip', equip: hit });
+    } else {
+      applyPendingSwitch({ kind: 'equip', equip: hit });
+    }
   };
 
   const handleAskOrdisOptimize = () => {
@@ -898,6 +1050,16 @@ export default function ModLoadoutBuilder({
         }}
         onAutoForma={handleAutoFormaMatch}
         onResetBuild={handleResetBuild}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onOpenCompareModal={() => setCompareModalOpen(true)}
+        onExportPng={() => {
+          if (exportLoadoutAsPng(resolved, en)) {
+            setNotice(L('已导出配卡长图 (PNG)', 'Exported loadout PNG snapshot'));
+          }
+        }}
       />
 
       {pendingSwitch && !savedDrawerOpen && (
@@ -949,7 +1111,10 @@ export default function ModLoadoutBuilder({
             resolved={resolved}
             en={en}
             mobileCollapsed={mobileStatsCollapsed}
+            hoverDiff={hoverDiff}
             onToggleMobileCollapsed={() => setMobileStatsCollapsed(v => !v)}
+            onUpdateDraftOptions={updateDraft}
+            onJumpToEquipmentId={handleJumpToEquipmentId}
           />
 
           <div className="mlbCenterCol">
@@ -973,6 +1138,7 @@ export default function ModLoadoutBuilder({
                   ...s,
                   itemId: null,
                   rivenId: null,
+                  customRiven: null,
                   unresolvedName: undefined,
                 }))
               }
@@ -992,6 +1158,8 @@ export default function ModLoadoutBuilder({
               onClearTargetSlot={() => setTargetedSlotIndex(null)}
               onEquipTrayEntry={handleEquipTrayEntry}
               onEquipRiven={handleEquipRiven}
+              onHoverEntry={setHoveredTrayEntry}
+              onOpenCustomRivenModal={() => setCustomRivenModalOpen(true)}
             />
           </div>
 
@@ -1073,6 +1241,24 @@ export default function ModLoadoutBuilder({
         onClose={() => setImportModalOpen(false)}
         onSubmitText={handleImportSubmit}
         onPasteImage={file => void handleImportPasteImage(file)}
+      />
+
+      <LoadoutCustomRivenModal
+        open={customRivenModalOpen}
+        en={en}
+        weaponName={en ? resolved.equipment.name : resolved.equipment.zh || resolved.equipment.name}
+        disposition={resolved.statSummary?.kind === 'weapon' ? resolved.statSummary.disposition : undefined}
+        onClose={() => setCustomRivenModalOpen(false)}
+        onApply={handleApplyCustomRiven}
+      />
+
+      <LoadoutCompareModal
+        open={compareModalOpen}
+        en={en}
+        current={resolved}
+        savedList={savedList}
+        resolveDraft={resolveDraftWithEnv}
+        onClose={() => setCompareModalOpen(false)}
       />
     </section>
   );

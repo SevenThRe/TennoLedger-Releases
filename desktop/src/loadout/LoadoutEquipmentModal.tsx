@@ -24,7 +24,7 @@ const EQUIP_CATEGORY_GROUPS: readonly {
   { id: 'secondary', zh: '副武器', en: 'Secondary', cats: ['secondary'] },
   { id: 'melee', zh: '近战', en: 'Melee', cats: ['melee'] },
   { id: 'companion', zh: '同伴/守护', en: 'Companions', cats: ['sentinel', 'pet', 'sentinelweapon'] },
-  { id: 'arch', zh: '曲翼', en: 'Archwing', cats: ['archwing', 'archgun', 'archmelee'] },
+  { id: 'arch', zh: '曲翼/机甲/星舰', en: 'Arch / Mech / Railjack', cats: ['archwing', 'archgun', 'archmelee', 'necramech', 'amp', 'k-drive', 'plexus'] },
 ];
 
 const CATEGORY_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
@@ -38,6 +38,10 @@ const CATEGORY_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   archwing: { zh: '曲翼', en: 'Archwing' },
   archgun: { zh: '曲翼枪械', en: 'Archgun' },
   archmelee: { zh: '曲翼近战', en: 'Archmelee' },
+  necramech: { zh: '殁世机甲', en: 'Necramech' },
+  amp: { zh: '增幅器', en: 'Amp' },
+  'k-drive': { zh: 'K 式悬浮板', en: 'K-Drive' },
+  plexus: { zh: '航道星舰丛集', en: 'Plexus' },
 };
 
 export type LoadoutEquipmentModalProps = {

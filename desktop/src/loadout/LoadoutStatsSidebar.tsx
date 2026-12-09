@@ -1,13 +1,22 @@
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import Artwork from '../Artwork.tsx';
 import { describeShard, shardColors } from '../archonModel.ts';
 import type { CritTierLabel } from '../assistant/combatMathModel.ts';
 import {
   buildLoadoutStatsPanelModel,
+  type HoverLoadoutDiff,
   type LoadoutStatRow,
 } from '../assistant/loadoutBuilderModel.ts';
-import type { ResolvedBuildLoadout } from '../assistant/loadoutModel.ts';
+import {
+  HELMINTH_SUBSUME_ABILITIES,
+  type LoadoutCustomShard,
+  type LoadoutDraft,
+  type LoadoutHelminthConfig,
+  type LoadoutValenceBonus,
+  type ResolvedBuildLoadout,
+  type ValenceElementKind,
+} from '../assistant/loadoutModel.ts';
 import { MotionNumber } from '../MotionProvider.tsx';
 import {
   shardEffectDefinitions,
@@ -20,8 +29,47 @@ export interface LoadoutStatsSidebarProps {
   resolved: ResolvedBuildLoadout;
   en: boolean;
   mobileCollapsed: boolean;
+  hoverDiff?: HoverLoadoutDiff | null;
   onToggleMobileCollapsed: () => void;
+  onUpdateDraftOptions?: (updater: (prev: LoadoutDraft) => LoadoutDraft) => void;
+  onJumpToEquipmentId?: (equipmentId: string) => void;
 }
+
+const VALENCE_ELEMENTS: readonly { id: ValenceElementKind; zh: string; en: string }[] = [
+  { id: 'toxin', zh: '毒素', en: 'Toxin' },
+  { id: 'heat', zh: '火焰', en: 'Heat' },
+  { id: 'cold', zh: '冰冻', en: 'Cold' },
+  { id: 'electricity', zh: '电击', en: 'Electricity' },
+  { id: 'magnetic', zh: '磁力', en: 'Magnetic' },
+  { id: 'radiation', zh: '辐射', en: 'Radiation' },
+  { id: 'impact', zh: '冲击', en: 'Impact' },
+];
+
+const CUSTOM_SHARD_PRESETS: readonly {
+  color: LoadoutCustomShard['color'];
+  effectKey: string;
+  zh: string;
+  en: string;
+}[] = [
+  { color: 'red', effectKey: 'strength', zh: '红 · 强度', en: 'Red · Str' },
+  { color: 'red', effectKey: 'duration', zh: '红 · 持续', en: 'Red · Dur' },
+  { color: 'yellow', effectKey: 'cast_speed', zh: '黄 · 施法', en: 'Yel · Cast' },
+  { color: 'blue', effectKey: 'max_energy', zh: '蓝 · 能量', en: 'Blue · Energy' },
+  { color: 'blue', effectKey: 'max_armor', zh: '蓝 · 护甲', en: 'Blue · Armor' },
+  { color: 'blue', effectKey: 'max_health', zh: '蓝 · 生命', en: 'Blue · HP' },
+  { color: 'blue', effectKey: 'max_shield', zh: '蓝 · 护盾', en: 'Blue · Shield' },
+  { color: 'green', effectKey: 'corrosive', zh: '绿 · 腐蚀+2', en: 'Grn · Corr+2' },
+  { color: 'purple', effectKey: 'melee_cd', zh: '紫 · 近战暴伤', en: 'Prp · Melee CD' },
+];
+
+const BUILD_TAG_PRESETS: readonly { id: string; zh: string; en: string }[] = [
+  { id: 'Steel Path', zh: '钢铁之路', en: 'Steel Path' },
+  { id: 'Level Cap', zh: '9999', en: 'Level Cap' },
+  { id: '0 Forma', zh: '0 Forma', en: '0 Forma' },
+  { id: 'Endurance', zh: '长久生存', en: 'Endurance' },
+  { id: 'Nuke', zh: '地图炮', en: 'Nuke' },
+  { id: 'Solo', zh: '单刷', en: 'Solo' },
+];
 
 const ELEMENT_LABELS: Readonly<Record<string, { zh: string; en: string; cls: string }>> = {
   heat: { zh: '火焰', en: 'Heat', cls: 'is-heat' },
@@ -100,10 +148,16 @@ export default function LoadoutStatsSidebar({
   resolved,
   en,
   mobileCollapsed,
+  hoverDiff,
   onToggleMobileCollapsed,
+  onUpdateDraftOptions,
+  onJumpToEquipmentId,
 }: LoadoutStatsSidebarProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const model = useMemo(() => buildLoadoutStatsPanelModel(resolved, en), [resolved, en]);
+  const [helminthOpenSlot, setHelminthOpenSlot] = useState<0 | 1 | 2 | 3 | null>(null);
+  const [shardEditorOpen, setShardEditorOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
 
   const equipPrimary = en
     ? resolved.equipment.name
@@ -225,27 +279,379 @@ export default function LoadoutStatsSidebar({
           </div>
         </div>
 
-        {installedShards.length > 0 && (
+        {onUpdateDraftOptions && (model.kind === 'weapon' || model.kind === 'warframe') && (
+          <div className="mlbSimBar">
+            <div className="mlbSimRow">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={resolved.draft.applyConditionals !== false}
+                className={`mlbSimToggle ${resolved.draft.applyConditionals !== false ? 'is-active' : ''}`}
+                onClick={() =>
+                  onUpdateDraftOptions(prev => ({
+                    ...prev,
+                    applyConditionals: prev.applyConditionals === false ? true : false,
+                  }))
+                }
+              >
+                <span className="mlbToggleTrack" aria-hidden="true">
+                  <span className="mlbToggleThumb" />
+                </span>
+                <span>{L('条件触发', 'Conditionals')}</span>
+              </button>
+
+              {resolved.statSummary?.kind === 'weapon' && resolved.statSummary.disposition !== undefined && (
+                <span className="mlbMetaChip" title={L('紫卡倾向性', 'Riven Disposition')}>
+                  {L('倾向', 'Disp')} {resolved.statSummary.disposition.toFixed(2)}
+                </span>
+              )}
+            </div>
+
+            {resolved.statSummary?.kind === 'weapon' &&
+              resolved.statSummary.fireModeNames &&
+              resolved.statSummary.fireModeNames.length > 1 && (
+                <div className="mlbSimChips">
+                  {resolved.statSummary.fireModeNames.map((fm, idx) => {
+                    const active = (resolved.statSummary?.kind === 'weapon' ? resolved.statSummary.activeFireModeIndex ?? 0 : 0) === idx;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        className={`mlbMiniChip ${active ? 'is-active' : ''}`}
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({ ...prev, fireModeIndex: idx }))
+                        }
+                      >
+                        {en ? fm.name : fm.nameZh || fm.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+            {resolved.equipment.isValenceWeapon && (
+              <div className="mlbValenceBox">
+                <div className="mlbSimRow">
+                  <span className="mlbSimLabel">{L('固有元素加成', 'Valence Bonus')}</span>
+                  <span className="mlbSimVal">
+                    {resolved.draft.valenceBonus
+                      ? `${resolved.draft.valenceBonus.pct}%`
+                      : L('未设', 'None')}
+                  </span>
+                </div>
+                <div className="mlbSimChips">
+                  <button
+                    type="button"
+                    className={`mlbMiniChip ${!resolved.draft.valenceBonus ? 'is-active' : ''}`}
+                    onClick={() =>
+                      onUpdateDraftOptions(prev => ({ ...prev, valenceBonus: null }))
+                    }
+                  >
+                    {L('无', 'Off')}
+                  </button>
+                  {VALENCE_ELEMENTS.map(el => {
+                    const active = resolved.draft.valenceBonus?.element === el.id;
+                    return (
+                      <button
+                        key={el.id}
+                        type="button"
+                        className={`mlbMiniChip ${active ? 'is-active' : ''}`}
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({
+                            ...prev,
+                            valenceBonus: {
+                              element: el.id,
+                              pct: prev.valenceBonus?.pct ?? 60,
+                            } as LoadoutValenceBonus,
+                          }))
+                        }
+                      >
+                        {en ? el.en : el.zh}
+                      </button>
+                    );
+                  })}
+                </div>
+                {resolved.draft.valenceBonus && (
+                  <input
+                    type="range"
+                    className="mlbRangeSlider"
+                    min={25}
+                    max={60}
+                    step={1}
+                    value={resolved.draft.valenceBonus.pct}
+                    aria-label={L('固有元素百分比', 'Valence percentage')}
+                    onChange={e => {
+                      const pct = Number(e.target.value);
+                      onUpdateDraftOptions(prev =>
+                        prev.valenceBonus
+                          ? { ...prev, valenceBonus: { ...prev.valenceBonus, pct } }
+                          : prev,
+                      );
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            {resolved.statSummary?.kind === 'weapon' && (
+              <div className="mlbSimParams">
+                {resolved.templateId === 'melee' && (
+                  <label className="mlbSimParam">
+                    <span>{L('连击', 'Combo')}</span>
+                    <div className="mlbStepper">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({
+                            ...prev,
+                            comboMultiplier: Math.max(1, (prev.comboMultiplier ?? 12) - 1),
+                          }))
+                        }
+                      >
+                        −
+                      </button>
+                      <strong>{resolved.statSummary.comboMultiplier ?? 12}×</strong>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({
+                            ...prev,
+                            comboMultiplier: Math.min(12, (prev.comboMultiplier ?? 12) + 1),
+                          }))
+                        }
+                      >
+                        +
+                      </button>
+                    </div>
+                  </label>
+                )}
+
+                {resolved.statSummary.conditionOverloadActive && (
+                  <label className="mlbSimParam">
+                    <span>{L('异常数', 'Statuses')}</span>
+                    <div className="mlbStepper">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({
+                            ...prev,
+                            conditionStatusCount: Math.max(
+                              0,
+                              (prev.conditionStatusCount ??
+                                (resolved.statSummary?.kind === 'weapon'
+                                  ? resolved.statSummary.conditionStatusCount ?? 4
+                                  : 4)) - 1,
+                            ),
+                          }))
+                        }
+                      >
+                        −
+                      </button>
+                      <strong>{resolved.statSummary.conditionStatusCount ?? 4}</strong>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => ({
+                            ...prev,
+                            conditionStatusCount: Math.min(
+                              13,
+                              (prev.conditionStatusCount ??
+                                (resolved.statSummary?.kind === 'weapon'
+                                  ? resolved.statSummary.conditionStatusCount ?? 4
+                                  : 4)) + 1,
+                            ),
+                          }))
+                        }
+                      >
+                        +
+                      </button>
+                    </div>
+                  </label>
+                )}
+
+                <div className="mlbSimParam">
+                  <span>{L('敌甲', 'Armor')}</span>
+                  <div className="mlbSimChips">
+                    {[0, 1000, 2700].map(val => {
+                      const active =
+                        (resolved.statSummary?.kind === 'weapon'
+                          ? resolved.statSummary.enemyArmor ?? 2700
+                          : 2700) === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`mlbMiniChip ${active ? 'is-active' : ''}`}
+                          onClick={() =>
+                            onUpdateDraftOptions(prev => ({ ...prev, enemyArmor: val }))
+                          }
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hoverDiff && hoverDiff.items.length > 0 && (
+          <div className="mlbHoverDiffCard" role="status">
+            <div className="mlbHoverDiffHead">
+              <span>{L('悬停预演', 'Preview')}</span>
+              <strong>{hoverDiff.modName}</strong>
+            </div>
+            <div className="mlbHoverDiffGrid">
+              {hoverDiff.items.slice(0, 4).map(item => (
+                <div key={item.key} className={`mlbHoverDiffRow is-${item.tone}`}>
+                  <span>{en ? item.labelEn : item.labelZh}</span>
+                  <strong>
+                    {item.deltaText}
+                    {item.pctText ? ` (${item.pctText})` : ''}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(installedShards.length > 0 ||
+          (resolved.draft.customShards && resolved.draft.customShards.length > 0) ||
+          (model.kind === 'warframe' && onUpdateDraftOptions)) && (
           <div className="mlbStatSection">
             <div className="mlbStatSectionHead">
               <span>{L('执刑官源力石', 'Archon Shards')}</span>
-              <span>{installedShards.length}/5</span>
-            </div>
-            <div className="mlbShardsRow">
-              {installedShards.map(sh => (
-                <span
-                  key={sh.idx}
-                  className="mlbShardPip"
-                  title={sh.effect ? `${sh.label} · ${sh.effect}` : sh.label}
-                >
-                  <i className="mlbShardDiamond" style={{ background: sh.colorHex }} />
-                  <span>
-                    {sh.tau ? '★ ' : ''}
-                    {sh.label}
-                  </span>
+              <div className="mlbHeaderGroup">
+                <span>
+                  {resolved.draft.customShards
+                    ? `${resolved.draft.customShards.length}/5`
+                    : `${installedShards.length}/5`}
                 </span>
-              ))}
+                {onUpdateDraftOptions && model.kind === 'warframe' && (
+                  <button
+                    type="button"
+                    className="mlbMiniChip"
+                    onClick={() => setShardEditorOpen(v => !v)}
+                  >
+                    {shardEditorOpen ? L('完成', 'Done') : L('编辑', 'Edit')}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {resolved.draft.customShards && resolved.draft.customShards.length > 0 ? (
+              <div className="mlbShardsRow">
+                {resolved.draft.customShards.map((sh, idx) => {
+                  const preset = CUSTOM_SHARD_PRESETS.find(
+                    p => p.color === sh.color && p.effectKey === sh.effectKey,
+                  );
+                  return (
+                    <span key={idx} className="mlbShardPip">
+                      <i
+                        className="mlbShardDiamond"
+                        style={{ background: SHARD_COLOR_HEX[sh.color] ?? '#c084fc' }}
+                      />
+                      <span>
+                        {sh.tau ? '★ ' : ''}
+                        {preset ? (en ? preset.en : preset.zh) : sh.effectKey}
+                      </span>
+                      {shardEditorOpen && onUpdateDraftOptions && (
+                        <>
+                          <button
+                            type="button"
+                            className="mlbTinyBtn"
+                            title={L('切换陶融', 'Toggle Tauforged')}
+                            onClick={() =>
+                              onUpdateDraftOptions(prev => ({
+                                ...prev,
+                                customShards: (prev.customShards ?? []).map((s, i) =>
+                                  i === idx ? { ...s, tau: !s.tau } : s,
+                                ),
+                              }))
+                            }
+                          >
+                            ★
+                          </button>
+                          <button
+                            type="button"
+                            className="mlbTinyBtn"
+                            aria-label={L('移除', 'Remove')}
+                            onClick={() =>
+                              onUpdateDraftOptions(prev => ({
+                                ...prev,
+                                customShards: (prev.customShards ?? []).filter((_, i) => i !== idx),
+                              }))
+                            }
+                          >
+                            <X size={10} />
+                          </button>
+                        </>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : installedShards.length > 0 ? (
+              <div className="mlbShardsRow">
+                {installedShards.map(sh => (
+                  <span
+                    key={sh.idx}
+                    className="mlbShardPip"
+                    title={sh.effect ? `${sh.label} · ${sh.effect}` : sh.label}
+                  >
+                    <i className="mlbShardDiamond" style={{ background: sh.colorHex }} />
+                    <span>
+                      {sh.tau ? '★ ' : ''}
+                      {sh.label}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {shardEditorOpen && onUpdateDraftOptions && (
+              <div className="mlbShardPicker">
+                {(resolved.draft.customShards?.length ?? 0) < 5 && (
+                  <div className="mlbSimChips">
+                    {CUSTOM_SHARD_PRESETS.map(p => (
+                      <button
+                        key={`${p.color}-${p.effectKey}`}
+                        type="button"
+                        className="mlbMiniChip"
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => {
+                            const list = prev.customShards ?? [];
+                            if (list.length >= 5) return prev;
+                            return {
+                              ...prev,
+                              customShards: [
+                                ...list,
+                                { color: p.color, tau: true, effectKey: p.effectKey },
+                              ],
+                            };
+                          })
+                        }
+                      >
+                        <Plus size={9} /> {en ? p.en : p.zh}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {resolved.draft.customShards && resolved.draft.customShards.length > 0 && (
+                  <button
+                    type="button"
+                    className="mlbMiniChip"
+                    onClick={() =>
+                      onUpdateDraftOptions(prev => ({ ...prev, customShards: null }))
+                    }
+                  >
+                    {L('恢复快照源力石', 'Use Snapshot Shards')}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -288,7 +694,12 @@ export default function LoadoutStatsSidebar({
               model.critTierLabel ||
               model.conditionOverloadActive) && (
               <div className="mlbDpsSubRow">
-                <span>{secondaryHero?.sublabel || primaryHero?.sublabel || ''}</span>
+                <span>
+                  {secondaryHero?.sublabel || primaryHero?.sublabel || ''}
+                  {model.dotDpsIndex && model.dotDpsIndex > 0
+                    ? ` · DoT ${Math.round(model.dotDpsIndex).toLocaleString('en-US')}`
+                    : ''}
+                </span>
                 <div className="mlbHeaderGroup">
                   {model.critTierLabel && (
                     <span className={`mlbCritBadge is-${model.critTierLabel}`}>
@@ -322,6 +733,142 @@ export default function LoadoutStatsSidebar({
                   >
                     {meta ? (en ? meta.en : meta.zh) : el}
                   </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {model.damageBreakdown && model.damageBreakdown.length > 0 && (
+          <div className="mlbStatSection">
+            <div className="mlbStatSectionHead">
+              <span>{L('伤害构成与触发', 'Damage & Proc Breakdown')}</span>
+            </div>
+            <div className="mlbBreakdownList">
+              {model.damageBreakdown.slice(0, 6).map(slice => {
+                const key = slice.type.trim().toLowerCase();
+                const meta = ELEMENT_LABELS[key];
+                return (
+                  <div key={slice.type} className="mlbBreakdownRow">
+                    <div className="mlbBreakdownHead">
+                      <span className={`mlbBreakdownType ${meta ? meta.cls : ''}`}>
+                        {meta ? (en ? meta.en : meta.zh) : slice.type}
+                      </span>
+                      <span className="mlbBreakdownNums">
+                        <strong>{slice.damage.toLocaleString('en-US')}</strong>
+                        <small>{slice.sharePct}%</small>
+                        {slice.procsPerSecond > 0 && (
+                          <small className="is-proc">{slice.procsPerSecond}/s</small>
+                        )}
+                      </span>
+                    </div>
+                    <div className="mlbStatBar">
+                      <div
+                        className={`mlbStatBarFill mlbBreakdownFill ${meta ? meta.cls : ''}`}
+                        style={{
+                          transform: `scaleX(${Math.min(1, Math.max(0.03, slice.sharePct / 100))})`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {model.abilities && model.abilities.length > 0 && (
+          <div className="mlbStatSection">
+            <div className="mlbStatSectionHead">
+              <span>{L('技能与 Helminth 移植', 'Abilities & Helminth')}</span>
+              {resolved.equipment.exalted && resolved.equipment.exalted.length > 0 && onJumpToEquipmentId && (
+                <button
+                  type="button"
+                  className="mlbMiniChip is-active"
+                  onClick={() => onJumpToEquipmentId(resolved.equipment.exalted![0])}
+                >
+                  {L('显赫武器', 'Exalted')}
+                </button>
+              )}
+            </div>
+            <div className="mlbAbilityList">
+              {model.abilities.map(ab => {
+                const slotIdx = ab.slotIndex as 0 | 1 | 2 | 3;
+                const displayName = ab.replacedByHelminth
+                  ? en
+                    ? ab.helminthName || ab.name
+                    : ab.helminthNameZh || ab.helminthName || ab.name
+                  : ab.name;
+                return (
+                  <div
+                    key={ab.slotIndex}
+                    className={`mlbAbilityRow ${ab.replacedByHelminth ? 'is-helminth' : ''}`}
+                  >
+                    <div className="mlbAbilityMain">
+                      <span className="mlbAbilityIdx">{ab.slotIndex + 1}</span>
+                      <div className="mlbAbilityInfo">
+                        <strong>
+                          {displayName}
+                          {ab.replacedByHelminth && (
+                            <em className="mlbHelminthTag">Helminth</em>
+                          )}
+                        </strong>
+                        {ab.moddedEnergyCost !== undefined && (
+                          <small>
+                            {ab.baseEnergyCost !== undefined && ab.baseEnergyCost !== ab.moddedEnergyCost
+                              ? `${ab.baseEnergyCost} → ${ab.moddedEnergyCost}`
+                              : ab.moddedEnergyCost}{' '}
+                            {L('能量', 'Energy')}
+                          </small>
+                        )}
+                      </div>
+                      {onUpdateDraftOptions && (
+                        <button
+                          type="button"
+                          className="mlbMiniChip"
+                          onClick={() =>
+                            setHelminthOpenSlot(prev => (prev === slotIdx ? null : slotIdx))
+                          }
+                        >
+                          {ab.replacedByHelminth ? L('更换', 'Swap') : L('移植', 'Subsume')}
+                        </button>
+                      )}
+                    </div>
+                    {helminthOpenSlot === slotIdx && onUpdateDraftOptions && (
+                      <div className="mlbHelminthPicker">
+                        {ab.replacedByHelminth && (
+                          <button
+                            type="button"
+                            className="mlbMiniChip"
+                            onClick={() => {
+                              onUpdateDraftOptions(prev => ({ ...prev, helminth: null }));
+                              setHelminthOpenSlot(null);
+                            }}
+                          >
+                            {L('还原原技能', 'Restore Original')}
+                          </button>
+                        )}
+                        {HELMINTH_SUBSUME_ABILITIES.map(h => (
+                          <button
+                            key={h.name}
+                            type="button"
+                            className={`mlbMiniChip ${ab.helminthName === h.name ? 'is-active' : ''}`}
+                            onClick={() => {
+                              const nextHelminth: LoadoutHelminthConfig = {
+                                replacedSlot: slotIdx,
+                                abilityName: h.name,
+                                abilityNameZh: h.zh,
+                              };
+                              onUpdateDraftOptions(prev => ({ ...prev, helminth: nextHelminth }));
+                              setHelminthOpenSlot(null);
+                            }}
+                          >
+                            {en ? h.name : h.zh}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -437,6 +984,66 @@ export default function LoadoutStatsSidebar({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {onUpdateDraftOptions && (
+          <div className="mlbStatSection">
+            <div className="mlbStatSectionHead">
+              <span>{L('标签与配卡说明', 'Tags & Guide')}</span>
+              <button
+                type="button"
+                className="mlbMiniChip"
+                onClick={() => setNotesOpen(v => !v)}
+              >
+                {notesOpen ? L('收起', 'Hide') : L('展开', 'Edit')}
+              </button>
+            </div>
+            {(resolved.draft.tags?.length ?? 0) > 0 && !notesOpen && (
+              <div className="mlbSimChips">
+                {resolved.draft.tags!.map(tag => (
+                  <span key={tag} className="mlbMetaChip">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            {notesOpen && (
+              <div className="mlbNotesBox">
+                <div className="mlbSimChips">
+                  {BUILD_TAG_PRESETS.map(t => {
+                    const active = Boolean(resolved.draft.tags?.includes(t.id));
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`mlbMiniChip ${active ? 'is-active' : ''}`}
+                        onClick={() =>
+                          onUpdateDraftOptions(prev => {
+                            const cur = prev.tags ?? [];
+                            const next = cur.includes(t.id)
+                              ? cur.filter(x => x !== t.id)
+                              : [...cur, t.id];
+                            return { ...prev, tags: next };
+                          })
+                        }
+                      >
+                        {en ? t.en : t.zh}
+                      </button>
+                    );
+                  })}
+                </div>
+                <textarea
+                  className="mlbNotesTextarea"
+                  rows={3}
+                  value={resolved.draft.notes ?? ''}
+                  placeholder={L('记录手法、配卡思路或适用场景…', 'Rotation, synergies, or usage notes…')}
+                  onChange={e =>
+                    onUpdateDraftOptions(prev => ({ ...prev, notes: e.target.value }))
+                  }
+                />
+              </div>
+            )}
           </div>
         )}
 

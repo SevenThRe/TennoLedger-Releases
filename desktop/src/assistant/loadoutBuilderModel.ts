@@ -19,6 +19,8 @@ import {
   type ModPolarity,
   type ResolvedBuildLoadout,
   type ResolvedLoadoutSlot,
+  type WarframeAbilitySummary,
+  type WeaponDamageSlice,
 } from './loadoutModel.ts';
 export { isExilusMod };
 
@@ -87,6 +89,9 @@ export type LoadoutStatsPanelModel = {
   heroMetrics: LoadoutHeroMetric[];
   rows: LoadoutStatRow[];
   activeElements: string[];
+  damageBreakdown?: readonly WeaponDamageSlice[];
+  dotDpsIndex?: number;
+  abilities?: readonly WarframeAbilitySummary[];
   critTierLabel?: CritTierLabel;
   conditionOverloadActive?: boolean;
   archonShardBonuses: string[];
@@ -728,6 +733,7 @@ export function buildLoadoutStatsPanelModel(
       heroMetrics,
       rows,
       activeElements: [],
+      ...(summary.abilities ? { abilities: summary.abilities } : {}),
       archonShardBonuses: summary.archonShardBonuses,
       activeSets,
     };
@@ -829,16 +835,17 @@ export function buildLoadoutStatsPanelModel(
     );
 
     if (resolved.templateId !== 'melee') {
+      const baseMs = summary.baseMultishot ?? 1;
       rows.push(
         buildNumericDeltaRow({
           key: 'multishot',
           labelEn: 'Multishot',
           labelZh: '多重射击',
-          base: 1,
+          base: baseMs,
           modded: summary.multishotMult,
           suffix: 'x',
           decimals: 2,
-          maxScale: 4.5,
+          maxScale: Math.max(baseMs * 4.5, summary.multishotMult, 4.5),
           section: 'weapon_core',
         }),
       );
@@ -939,6 +946,8 @@ export function buildLoadoutStatsPanelModel(
       heroMetrics,
       rows,
       activeElements: summary.activeElements,
+      ...(summary.damageBreakdown ? { damageBreakdown: summary.damageBreakdown } : {}),
+      ...(summary.dotDpsIndex !== undefined ? { dotDpsIndex: summary.dotDpsIndex } : {}),
       critTierLabel: summary.critTierLabel,
       conditionOverloadActive: summary.conditionOverloadActive,
       archonShardBonuses: [],
@@ -1453,5 +1462,181 @@ export function filterLoadoutTrayItems(params: FilterLoadoutTrayParams): FilterL
   return {
     items: limit > 0 ? entries.slice(0, limit) : entries,
     totalMatched: entries.length,
+  };
+}
+
+export type HoverLoadoutDiffItem = {
+  key: string;
+  labelEn: string;
+  labelZh: string;
+  deltaText: string;
+  pctText?: string;
+  tone: StatDeltaTone;
+};
+
+export type HoverLoadoutDiff = {
+  modName: string;
+  items: HoverLoadoutDiffItem[];
+};
+
+export function computeHoverLoadoutDiff(
+  base: ResolvedBuildLoadout,
+  preview: ResolvedBuildLoadout,
+  modName: string,
+): HoverLoadoutDiff | null {
+  const b = base.statSummary;
+  const p = preview.statSummary;
+  if (!b || !p || b.kind !== p.kind) return null;
+
+  const items: HoverLoadoutDiffItem[] = [];
+  const pushDelta = (
+    key: string,
+    labelEn: string,
+    labelZh: string,
+    bv: number,
+    pv: number,
+    suffix = '',
+    decimals = 0,
+  ) => {
+    const diff = pv - bv;
+    if (Math.abs(diff) < 0.05) return;
+    const sign = diff > 0 ? '+' : '';
+    const pct = bv > 0 ? Math.round((diff / bv) * 1000) / 10 : null;
+    items.push({
+      key,
+      labelEn,
+      labelZh,
+      deltaText: `${sign}${formatNum(diff, decimals)}${suffix}`,
+      ...(pct !== null && Math.abs(pct) >= 0.1 ? { pctText: `${pct > 0 ? '+' : ''}${pct}%` } : {}),
+      tone: diff > 0 ? 'positive' : 'negative',
+    });
+  };
+
+  if (b.kind === 'weapon' && p.kind === 'weapon') {
+    pushDelta('burst_dps', 'Burst DPS', '爆发 DPS', b.burstDpsIndex, p.burstDpsIndex);
+    pushDelta('sustained_dps', 'Sustained DPS', '持续 DPS', b.sustainedDpsIndex, p.sustainedDpsIndex);
+    if (b.dotDpsIndex !== undefined && p.dotDpsIndex !== undefined) {
+      pushDelta('dot_dps', 'DoT DPS', '持续异常 DPS', b.dotDpsIndex, p.dotDpsIndex);
+    }
+    pushDelta('crit_chance', 'Crit', '暴击', b.critChancePct, p.critChancePct, '%', 1);
+    pushDelta('crit_mult', 'Crit Mult', '暴伤', b.critMultiplier, p.critMultiplier, 'x', 2);
+    pushDelta('status_chance', 'Status', '触发', b.statusChancePct, p.statusChancePct, '%', 1);
+  } else if (b.kind === 'warframe' && p.kind === 'warframe') {
+    if (b.estimatedEhp && p.estimatedEhp) {
+      pushDelta('ehp', 'EHP', '等效生命', b.estimatedEhp.totalEhp, p.estimatedEhp.totalEhp);
+    }
+    pushDelta('strength', 'Strength', '强度', b.strengthPct, p.strengthPct, '%');
+    pushDelta('duration', 'Duration', '持续', b.durationPct, p.durationPct, '%');
+    pushDelta('range', 'Range', '范围', b.rangePct, p.rangePct, '%');
+    pushDelta('efficiency', 'Efficiency', '效率', b.efficiencyPct, p.efficiencyPct, '%');
+  }
+
+  return items.length > 0 ? { modName, items } : null;
+}
+
+export type LoadoutComparisonRow = {
+  key: string;
+  labelEn: string;
+  labelZh: string;
+  leftDisplay: string;
+  rightDisplay: string;
+  deltaDisplay: string;
+  winner: 'left' | 'right' | 'tie';
+};
+
+export function compareResolvedLoadouts(
+  left: ResolvedBuildLoadout,
+  right: ResolvedBuildLoadout,
+): LoadoutComparisonRow[] {
+  const rows: LoadoutComparisonRow[] = [];
+  const pushNum = (
+    key: string,
+    labelEn: string,
+    labelZh: string,
+    lv: number,
+    rv: number,
+    suffix = '',
+    decimals = 0,
+    lowerIsBetter = false,
+  ) => {
+    const diff = rv - lv;
+    const sign = diff > 0 ? '+' : '';
+    const winner: 'left' | 'right' | 'tie' =
+      Math.abs(diff) < 0.01
+        ? 'tie'
+        : lowerIsBetter
+          ? diff < 0
+            ? 'right'
+            : 'left'
+          : diff > 0
+            ? 'right'
+            : 'left';
+    rows.push({
+      key,
+      labelEn,
+      labelZh,
+      leftDisplay: `${formatNum(lv, decimals)}${suffix}`,
+      rightDisplay: `${formatNum(rv, decimals)}${suffix}`,
+      deltaDisplay: Math.abs(diff) < 0.01 ? '0' : `${sign}${formatNum(diff, decimals)}${suffix}`,
+      winner,
+    });
+  };
+
+  if (left.statSummary?.kind === 'weapon' && right.statSummary?.kind === 'weapon') {
+    const l = left.statSummary;
+    const r = right.statSummary;
+    pushNum('burst_dps', 'Burst DPS', '爆发 DPS', l.burstDpsIndex, r.burstDpsIndex);
+    pushNum('sustained_dps', 'Sustained DPS', '持续 DPS', l.sustainedDpsIndex, r.sustainedDpsIndex);
+    if (l.vsArmoredDpsIndex !== undefined && r.vsArmoredDpsIndex !== undefined) {
+      pushNum('armored_dps', 'Armored DPS', '对甲 DPS', l.vsArmoredDpsIndex, r.vsArmoredDpsIndex);
+    }
+    if (l.dotDpsIndex !== undefined && r.dotDpsIndex !== undefined) {
+      pushNum('dot_dps', 'DoT DPS', '异常 DoT', l.dotDpsIndex, r.dotDpsIndex);
+    }
+    pushNum('crit_chance', 'Crit Chance', '暴击几率', l.critChancePct, r.critChancePct, '%', 1);
+    pushNum('crit_mult', 'Crit Mult', '暴击倍率', l.critMultiplier, r.critMultiplier, 'x', 2);
+    pushNum('status_chance', 'Status Chance', '触发几率', l.statusChancePct, r.statusChancePct, '%', 1);
+  } else if (left.statSummary?.kind === 'warframe' && right.statSummary?.kind === 'warframe') {
+    const l = left.statSummary;
+    const r = right.statSummary;
+    if (l.estimatedEhp && r.estimatedEhp) {
+      pushNum('ehp', 'Effective HP', '等效生命 EHP', l.estimatedEhp.totalEhp, r.estimatedEhp.totalEhp);
+    }
+    pushNum('strength', 'Strength', '技能强度', l.strengthPct, r.strengthPct, '%');
+    pushNum('duration', 'Duration', '技能持续', l.durationPct, r.durationPct, '%');
+    pushNum('range', 'Range', '技能范围', l.rangePct, r.rangePct, '%');
+    pushNum('efficiency', 'Efficiency', '技能效率', l.efficiencyPct, r.efficiencyPct, '%');
+  }
+
+  pushNum('forma', 'Est. Forma', '预计 Forma', left.estimatedFormaCount, right.estimatedFormaCount, '', 0, true);
+  pushNum('cap_used', 'Capacity Used', '容量消耗', left.capacityUsed, right.capacityUsed, '', 0, true);
+  pushNum(
+    'missing_plat',
+    'Missing Cost',
+    '缺卡估价',
+    left.summary.estimatedMissingPlatinum,
+    right.summary.estimatedMissingPlatinum,
+    'p',
+    0,
+    true,
+  );
+  return rows;
+}
+
+export type ParsedOverframeUrl = {
+  url: string;
+  buildId: string;
+  equipmentSlug: string;
+  buildSlug: string;
+};
+
+export function parseOverframeUrlHint(raw: string): ParsedOverframeUrl | null {
+  const m = raw.trim().match(/https?:\/\/(?:www\.)?overframe\.gg\/build\/(\d+)\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?/i);
+  if (!m) return null;
+  return {
+    url: m[0],
+    buildId: m[1],
+    equipmentSlug: m[2].replace(/-/g, ' '),
+    buildSlug: (m[3] ?? '').replace(/-/g, ' '),
   };
 }

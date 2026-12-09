@@ -636,3 +636,172 @@ test('sanitizeModEffectText strips Warframe DT tags and literal newlines, and Co
   assert.equal(res.statSummary.baseArmor, 105);
   assert.equal(res.statSummary.moddedArmor, 105);
 });
+
+test('Overframe parity: Valence bonus, innate element combining order, conditionals toggle, and DoT DPS', () => {
+  const kuvaBramma: LoadoutCatalogItem = {
+    id: '/test/weapon/kuva-bramma',
+    name: 'Kuva Bramma',
+    category: 'Primary',
+    maxRank: 40,
+  };
+  const cryoRounds: LoadoutCatalogItem = {
+    id: '/test/mod/cryo-rounds',
+    name: 'Cryo Rounds',
+    category: 'Mod',
+    mod: { rarity: 'Uncommon', polarity: 'vazarin', baseDrain: 6, fusionLimit: 5, compatName: 'PRIMARY' },
+  };
+  const galvChamber: LoadoutCatalogItem = {
+    id: '/test/mod/galvanized-chamber',
+    name: 'Galvanized Chamber',
+    category: 'Mod',
+    mod: { rarity: 'Rare', polarity: 'madurai', baseDrain: 6, fusionLimit: 10, compatName: 'PRIMARY' },
+  };
+  const primaryMerciless: LoadoutCatalogItem = {
+    id: '/test/arcane/primary-merciless',
+    name: 'Primary Merciless',
+    category: 'Arcane',
+    arcane: { maximumRank: 5, category: 'Primary Arcane' },
+  };
+
+  const baseDraft = {
+    title: 'Kuva Bramma Viral',
+    equipmentId: kuvaBramma.id,
+    hasCatalystOrReactor: true,
+    valenceBonus: { element: 'toxin' as const, pct: 60 },
+    slots: [
+      { slotIndex: 0, slotKind: 'main' as const, slotPolarity: 'none' as const, itemId: cryoRounds.id, targetRank: 5 },
+      { slotIndex: 1, slotKind: 'main' as const, slotPolarity: 'none' as const, itemId: galvChamber.id, targetRank: 10 },
+      { slotIndex: 2, slotKind: 'arcane' as const, slotPolarity: 'none' as const, itemId: primaryMerciless.id, targetRank: 5 },
+    ],
+  };
+
+  const details = {
+    [kuvaBramma.id]: {
+      stats: { totalDamage: 200, criticalChance: 0.35, criticalMultiplier: 2.1, procChance: 0.21, fireRate: 1.5, multishot: 1, disposition: 0.65 },
+      damageBreakdown: { impact: 40, puncture: 20, slash: 140 },
+    },
+  };
+
+  const withCond = resolveBuildLoadout({
+    draft: { ...baseDraft, applyConditionals: true },
+    catalog: [kuvaBramma, cryoRounds, galvChamber, primaryMerciless],
+    itemDetails: details,
+  });
+  const withoutCond = resolveBuildLoadout({
+    draft: { ...baseDraft, applyConditionals: false },
+    catalog: [kuvaBramma, cryoRounds, galvChamber, primaryMerciless],
+    itemDetails: details,
+  });
+
+  assert.equal(withCond.equipment.isValenceWeapon, true);
+  assert.equal(withCond.statSummary?.kind, 'weapon');
+  assert.equal(withoutCond.statSummary?.kind, 'weapon');
+  if (withCond.statSummary?.kind === 'weapon' && withoutCond.statSummary?.kind === 'weapon') {
+    // Cryo Rounds (Cold) + 60% Toxin Valence (appended last) -> Viral!
+    assert.ok(withCond.statSummary.activeElements.includes('Viral'));
+    assert.ok((withCond.statSummary.damageBreakdown?.length ?? 0) >= 3);
+    assert.ok((withCond.statSummary.dotDpsIndex ?? 0) > 0);
+    // Turning off conditionals drops Galvanized Chamber (230% -> 80%) and Primary Merciless (+360% -> 0%)
+    assert.ok(withCond.statSummary.burstDpsIndex > withoutCond.statSummary.burstDpsIndex * 3);
+    assert.equal(withCond.statSummary.disposition, 0.65);
+  }
+});
+
+test('Overframe parity: Custom Simulated Riven, Helminth subsume, Custom Shards, and TLB1 round-trip', () => {
+  const wf: LoadoutCatalogItem = {
+    id: '/test/wf/wisp-prime',
+    name: 'Wisp Prime',
+    category: 'Warframe',
+  };
+  const moltAug: LoadoutCatalogItem = {
+    id: '/test/arcane/molt-augmented',
+    name: 'Molt Augmented',
+    category: 'Arcane',
+    arcane: { maximumRank: 5, category: 'Warframe Arcane' },
+  };
+  const draft = {
+    title: 'Roar Wisp',
+    equipmentId: wf.id,
+    hasCatalystOrReactor: true,
+    helminth: { replacedSlot: 3 as const, abilityName: 'Roar', abilityNameZh: '战吼' },
+    customShards: [
+      { color: 'red' as const, tau: true, effectKey: 'strength' },
+      { color: 'red' as const, tau: true, effectKey: 'strength' },
+    ],
+    tags: ['Steel Path', 'Endurance'],
+    notes: 'Keep motes up',
+    slots: [
+      { slotIndex: 0, slotKind: 'arcane' as const, slotPolarity: 'none' as const, itemId: moltAug.id, targetRank: 5 },
+    ],
+  };
+
+  const res = resolveBuildLoadout({
+    draft,
+    catalog: [wf, moltAug],
+    itemDetails: {
+      [wf.id]: {
+        stats: { health: 270, shield: 270, armor: 210, power: 200 },
+        abilities: [
+          { name: 'Reservoirs', description: 'Motes', energyCost: 25 },
+          { name: 'Wil-O-Wisp', description: 'Clone', energyCost: 35 },
+          { name: 'Breach Surge', description: 'Sparks', energyCost: 50 },
+          { name: 'Sol Gate', description: 'Beam', energyCost: 25 },
+        ],
+      },
+    },
+  });
+
+  assert.equal(res.statSummary?.kind, 'warframe');
+  if (res.statSummary?.kind === 'warframe') {
+    // 100 base + 60 Molt Augmented + 30 (2x Tau Red Str) = 190%
+    assert.equal(res.statSummary.strengthPct, 190);
+    assert.equal(res.statSummary.abilities?.[3]?.replacedByHelminth, true);
+    assert.equal(res.statSummary.abilities?.[3]?.helminthName, 'Roar');
+  }
+
+  const code = encodeLoadoutShareCode(draft);
+  const decoded = decodeLoadoutShareCode(code, [wf, moltAug], false);
+  assert.ok(decoded);
+  assert.equal(decoded?.helminth?.abilityName, 'Roar');
+  assert.equal(decoded?.helminth?.replacedSlot, 3);
+  assert.deepEqual(decoded?.tags, ['Steel Path', 'Endurance']);
+  assert.equal(decoded?.notes, 'Keep motes up');
+
+  // Custom Riven on weapon slot
+  const rifle: LoadoutCatalogItem = { id: '/test/weapon/torid', name: 'Torid', category: 'Primary' };
+  const rivenRes = resolveBuildLoadout({
+    draft: {
+      title: 'Torid Sim',
+      equipmentId: rifle.id,
+      hasCatalystOrReactor: true,
+      slots: [
+        {
+          slotIndex: 0,
+          slotKind: 'main',
+          slotPolarity: 'madurai',
+          itemId: null,
+          targetRank: 8,
+          customRiven: {
+            name: 'Torid Crita-satitis',
+            polarity: 'madurai',
+            rank: 8,
+            attributes: [
+              { slug: 'critical_chance', value: 180, positive: true },
+              { slug: 'critical_damage', value: 140, positive: true },
+              { slug: 'multishot', value: 110, positive: true },
+            ],
+          },
+        },
+      ],
+    },
+    catalog: [rifle],
+    itemDetails: { [rifle.id]: { stats: { totalDamage: 100, criticalChance: 0.2, criticalMultiplier: 2.0, procChance: 0.2, fireRate: 5 } } },
+  });
+  assert.equal(rivenRes.slots[0].rarity, 'Riven');
+  assert.equal(rivenRes.slots[0].effectiveDrain, 9); // 18 halved by Madurai polarity match
+  assert.equal(rivenRes.statSummary?.kind, 'weapon');
+  if (rivenRes.statSummary?.kind === 'weapon') {
+    assert.equal(rivenRes.statSummary.critChancePct, 56); // 20 * (1 + 1.8)
+    assert.equal(rivenRes.statSummary.multishotMult, 2.1);
+  }
+});

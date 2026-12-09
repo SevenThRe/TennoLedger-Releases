@@ -38,6 +38,8 @@ export interface LoadoutModTrayProps {
   onClearTargetSlot: () => void;
   onEquipTrayEntry: (entry: LoadoutTrayEntry) => void;
   onEquipRiven?: (rivenId: string) => void;
+  onHoverEntry?: (entry: LoadoutTrayEntry | null) => void;
+  onOpenCustomRivenModal?: () => void;
 }
 
 const TRAY_PAGE_SIZE = 60;
@@ -121,10 +123,12 @@ function DraggableTrayModCard({
   entry,
   en,
   onEquip,
+  onHover,
 }: {
   entry: LoadoutTrayEntry;
   en: boolean;
   onEquip: (entry: LoadoutTrayEntry) => void;
+  onHover?: (entry: LoadoutTrayEntry | null) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const blocked = entry.status === 'equipped' || entry.status === 'conflict';
@@ -190,6 +194,12 @@ function DraggableTrayModCard({
           .join(' ')}
         onClick={() => {
           if (!blocked) onEquip(entry);
+        }}
+        onMouseEnter={() => {
+          if (!blocked && onHover) onHover(entry);
+        }}
+        onMouseLeave={() => {
+          if (onHover) onHover(null);
         }}
         {...(blocked ? {} : attributes)}
         {...(blocked ? {} : listeners)}
@@ -308,6 +318,8 @@ export default function LoadoutModTray({
   onClearTargetSlot,
   onEquipTrayEntry,
   onEquipRiven,
+  onHoverEntry,
+  onOpenCustomRivenModal,
 }: LoadoutModTrayProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
 
@@ -599,22 +611,36 @@ export default function LoadoutModTray({
 
       <div className="mlbTrayScroll">
         {tab === 'riven' ? (
-          filteredRivens.length === 0 ? (
-            <p className="mlbTrayEmpty">{L('当前武器暂无匹配的已拥有紫卡', 'No matching owned Rivens for this weapon')}</p>
-          ) : (
-            <div className="mlbTrayGrid">
-              {filteredRivens.map(({ riven: rv, rivenId }) => (
-                <DraggableTrayRivenCard
-                  key={rivenId}
-                  riven={rv}
-                  rivenId={rivenId}
-                  equipped={equippedRivenIds.has(rivenId)}
-                  en={en}
-                  onEquipRiven={onEquipRiven}
-                />
-              ))}
-            </div>
-          )
+          <div>
+            {onOpenCustomRivenModal && (
+              <div className="mlbSimChips" style={{ marginBottom: 8 }}>
+                <button
+                  type="button"
+                  className="mlbBtn is-compact is-accent"
+                  onClick={onOpenCustomRivenModal}
+                >
+                  <Sparkles size={12} />
+                  <span>{L('创建模拟紫卡', 'Create Simulated Riven')}</span>
+                </button>
+              </div>
+            )}
+            {filteredRivens.length === 0 ? (
+              <p className="mlbTrayEmpty">{L('当前武器暂无匹配的已拥有紫卡', 'No matching owned Rivens for this weapon')}</p>
+            ) : (
+              <div className="mlbTrayGrid">
+                {filteredRivens.map(({ riven: rv, rivenId }) => (
+                  <DraggableTrayRivenCard
+                    key={rivenId}
+                    riven={rv}
+                    rivenId={rivenId}
+                    equipped={equippedRivenIds.has(rivenId)}
+                    en={en}
+                    onEquipRiven={onEquipRiven}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         ) : trayResult.items.length === 0 ? (
           <p className="mlbTrayEmpty">
             {L('没有符合当前筛选条件的兼容卡片', 'No compatible mods or arcanes match the current filter')}
@@ -628,6 +654,7 @@ export default function LoadoutModTray({
                   entry={entry}
                   en={en}
                   onEquip={onEquipTrayEntry}
+                  onHover={onHoverEntry}
                 />
               ))}
             </div>

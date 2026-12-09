@@ -275,15 +275,22 @@ export default function StarChart3DCanvas({
     moved: boolean;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  const prevPlanetKeyRef = useRef<string | null>(activePlanetKey);
+  const hoveredPlanetKeyRef = useRef<string | null>(null);
+  const [webglError, setWebglError] = useState<'unsupported' | 'context-lost' | null>(null);
 
   // Trigger smooth 3D camera flight whenever activePlanetKey or inspectorPinned changes
   useEffect(() => {
     const cs = camStateRef.current;
+    const planetChanged = prevPlanetKeyRef.current !== activePlanetKey;
+    prevPlanetKeyRef.current = activePlanetKey;
     cs.fromPos.copy(cs.pos);
     cs.fromLook.copy(cs.look);
-    cs.zoomMult = 1;
-    cs.orbitYaw = 0;
-    cs.orbitPitch = 0;
+    if (planetChanged) {
+      cs.zoomMult = 1;
+      cs.orbitYaw = 0;
+      cs.orbitPitch = 0;
+    }
 
     let pose: Camera3DPose;
     if (activePlanetKey) {
@@ -414,7 +421,9 @@ export default function StarChart3DCanvas({
         alpha: true,
         powerPreference: 'high-performance',
       });
+      setWebglError(null);
     } catch {
+      setWebglError('unsupported');
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -616,6 +625,7 @@ export default function StarChart3DCanvas({
             opacity: 1,
           }),
         );
+        mat.userData.baseOpacity = 1;
         fadeMaterials.push(mat);
 
         const sphere = new THREE.Mesh(geo, mat);
@@ -639,6 +649,7 @@ export default function StarChart3DCanvas({
               roughness: 0.9,
             }),
           );
+          cloudMat.userData.baseOpacity = 0.44;
           fadeMaterials.push(cloudMat);
           cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
           cloudMesh.rotation.z = def.axialTilt;
@@ -663,6 +674,7 @@ export default function StarChart3DCanvas({
               depthWrite: false,
             }),
           );
+          rMat.userData.baseOpacity = 0.86;
           fadeMaterials.push(rMat);
           const ring = new THREE.Mesh(rGeo, rMat);
           ring.rotation.x = Math.PI * 0.44;
@@ -682,6 +694,7 @@ export default function StarChart3DCanvas({
               depthWrite: false,
             }),
           );
+          rMat.userData.baseOpacity = 0.78;
           fadeMaterials.push(rMat);
           const ring = new THREE.Mesh(rGeo, rMat);
           ring.rotation.y = Math.PI * 0.38;
@@ -702,6 +715,7 @@ export default function StarChart3DCanvas({
             depthWrite: false,
           }),
         );
+        sMat.userData.baseOpacity = 1;
         fadeMaterials.push(sMat);
         const sprite = new THREE.Sprite(sMat);
         if (def.kind === 'void-rift') {
@@ -744,7 +758,6 @@ export default function StarChart3DCanvas({
     // 5. Raycaster for 3D planet hover & click
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2(-9, -9);
-    let lastHoveredKey: string | null = null;
 
     const pickPlanetAt = (clientX: number, clientY: number): string | null => {
       if (propsRef.current.activePlanetKey) return null;
@@ -763,8 +776,8 @@ export default function StarChart3DCanvas({
     const onPointerMoveCanvas = (e: PointerEvent) => {
       if (dragRef.current?.moved) return;
       const hit = pickPlanetAt(e.clientX, e.clientY);
-      if (hit !== lastHoveredKey) {
-        lastHoveredKey = hit;
+      if (hit !== hoveredPlanetKeyRef.current) {
+        hoveredPlanetKeyRef.current = hit;
         setHoveredPlanetLocal(hit);
         renderer.domElement.style.cursor = hit ? 'pointer' : dragRef.current ? 'grabbing' : 'grab';
       }
@@ -773,6 +786,24 @@ export default function StarChart3DCanvas({
       } else if (!propsRef.current.activePlanetKey) {
         propsRef.current.onHoverPlanet(null, e.clientX, e.clientY);
       }
+    };
+
+    const onPointerLeaveCanvas = (e: PointerEvent) => {
+      const related = e.relatedTarget as HTMLElement | null;
+      if (related?.closest('.sc3dPlanetTag')) return;
+      hoveredPlanetKeyRef.current = null;
+      setHoveredPlanetLocal(null);
+      renderer.domElement.style.cursor = 'grab';
+      propsRef.current.onHoverPlanet(null, 0, 0);
+    };
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglError('context-lost');
+    };
+
+    const onContextRestored = () => {
+      setWebglError(null);
     };
 
     const onClickCanvas = (e: MouseEvent) => {
@@ -796,8 +827,11 @@ export default function StarChart3DCanvas({
     };
 
     renderer.domElement.addEventListener('pointermove', onPointerMoveCanvas);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeaveCanvas);
     renderer.domElement.addEventListener('click', onClickCanvas);
     renderer.domElement.addEventListener('wheel', onWheelCanvas, { passive: false });
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     // Expose programmatic zoom controls (+ / - / reset) to HUD buttons
     if (zoomCommandRef) {
@@ -830,6 +864,7 @@ export default function StarChart3DCanvas({
       const h = Math.max(240, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h);
     });
     ro.observe(container);
@@ -910,13 +945,13 @@ export default function StarChart3DCanvas({
         }
 
         // Smooth hover slight scale pop in System View
-        const targetScale = !curPlanetKey && lastHoveredKey === b.def.key ? 1.12 : 1.0;
+        const targetScale = !curPlanetKey && hoveredPlanetKeyRef.current === b.def.key ? 1.12 : 1.0;
         b.group.scale.x += (targetScale - b.group.scale.x) * Math.min(1, dt * 10);
         b.group.scale.y = b.group.scale.x;
         b.group.scale.z = b.group.scale.x;
 
         for (const fm of b.fadeMaterials) {
-          const maxOp = fm === b.cloudMesh?.material ? 0.44 : 1.0;
+          const maxOp = typeof fm.userData.baseOpacity === 'number' ? fm.userData.baseOpacity : 1.0;
           const desired = maxOp * targetAlpha;
           fm.opacity += (desired - fm.opacity) * Math.min(1, dt * 7);
         }
@@ -958,7 +993,8 @@ export default function StarChart3DCanvas({
         }
         // Project Warframe double-ring crisp white hover reticle around hovered planet (exact frame_000 / frame_018!)
         if (hoverRingRef.current) {
-          const hoveredBundle = lastHoveredKey ? bundles.find(x => x.def.key === lastHoveredKey) : null;
+          const hoveredKey = hoveredPlanetKeyRef.current;
+          const hoveredBundle = hoveredKey ? bundles.find(x => x.def.key === hoveredKey) : null;
           if (hoveredBundle) {
             tmpVec.set(hoveredBundle.def.x, hoveredBundle.def.y, hoveredBundle.def.z);
             tmpVec.project(camera);
@@ -997,7 +1033,9 @@ export default function StarChart3DCanvas({
             el.style.transform = rightSide
               ? `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(${-iconHalf}px, -50%)`
               : `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(calc(-100% + ${iconHalf}px), -50%)`;
-            el.style.opacity = tmpVec.z < 1 ? '1' : '0';
+            const nodeVisible = tmpVec.z > -1 && tmpVec.z < 1;
+            el.style.opacity = nodeVisible ? '1' : '0';
+            el.style.pointerEvents = nodeVisible ? 'auto' : 'none';
           }
         }
       }
@@ -1009,10 +1047,15 @@ export default function StarChart3DCanvas({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointermove', onPointerMoveCanvas);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeaveCanvas);
       renderer.domElement.removeEventListener('click', onClickCanvas);
       renderer.domElement.removeEventListener('wheel', onWheelCanvas);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       if (zoomCommandRef) zoomCommandRef.current = null;
+      rebuildNodeLines(nodeLinesGroup, null, null);
       nodeLinesGroupRef.current = null;
+      hoveredPlanetKeyRef.current = null;
       for (const d of disposables) d.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -1110,7 +1153,27 @@ export default function StarChart3DCanvas({
       {/* Three.js WebGL 3D Scene Canvas */}
       <div ref={mountRef} className="scWebglMount" />
 
+      {webglError && (
+        <div className="sc3dWebglFallback" role="status">
+          <strong>
+            {webglError === 'context-lost'
+              ? en
+                ? '3D Star Chart graphics context was interrupted'
+                : '3D 星图图形上下文已中断'
+              : en
+                ? '3D Star Chart requires WebGL support'
+                : '3D 星图需要 WebGL 图形支持'}
+          </strong>
+          <span>
+            {en
+              ? 'Switch to Workflow view to manage farming stops without WebGL.'
+              : '可切换至工作流视图继续规划与管理刷取站点。'}
+          </span>
+        </div>
+      )}
+
       {/* Crisp Projected 2D Screen-Space Warframe Labels & Interactive Nodes */}
+      {!webglError && (
       <div className="scProjectedOverlay">
         {/* Warframe Double-Ring Crisp White Planet Hover Reticle (from real game recording!) */}
         <div ref={hoverRingRef} className="sc3dHoverReticle" aria-hidden="true">
@@ -1143,10 +1206,12 @@ export default function StarChart3DCanvas({
                   onSelectPlanet(planet.key);
                 }}
                 onMouseEnter={e => {
+                  hoveredPlanetKeyRef.current = planet.key;
                   setHoveredPlanetLocal(planet.key);
                   onHoverPlanet(planet.key, e.clientX, e.clientY);
                 }}
                 onMouseLeave={e => {
+                  if (hoveredPlanetKeyRef.current === planet.key) hoveredPlanetKeyRef.current = null;
                   setHoveredPlanetLocal(curr => (curr === planet.key ? null : curr));
                   onHoverPlanet(null, e.clientX, e.clientY);
                 }}
@@ -1293,6 +1358,7 @@ export default function StarChart3DCanvas({
           </>
         )}
       </div>
+      )}
     </div>
   );
 }

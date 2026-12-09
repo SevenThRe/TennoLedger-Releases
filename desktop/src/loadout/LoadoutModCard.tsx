@@ -412,6 +412,7 @@ export function LoadoutModCard({
         {!empty && slot.cardImage && (
           <LoadoutCardArtwork
             src={slot.cardImage}
+            fallbacks={slot.cardImageFallbacks}
             defaultFallback={LOADOUT_MOD_ARTWORK_FALLBACK}
             className="mlbSlotArt"
           />
@@ -696,6 +697,7 @@ export function LoadoutArcaneCard({
           {!empty && slot.cardImage ? (
             <LoadoutCardArtwork
               src={slot.cardImage}
+              fallbacks={slot.cardImageFallbacks}
               defaultFallback={LOADOUT_ARCANE_ARTWORK_FALLBACK}
               fallbackNode={<Sparkles size={18} />}
             />
@@ -813,6 +815,7 @@ export function LoadoutDragOverlayCard({
         : slot.zh || slot.name;
     preview = (slot.effectPreview ?? '').split('\n')[0] ?? '';
     image = slot.cardImage;
+    imageFallbacks = slot.cardImageFallbacks;
     isArcaneDrag = slot.slotKind === 'arcane';
     rarityTier = classifyModRarityTier({
       name: slot.name,

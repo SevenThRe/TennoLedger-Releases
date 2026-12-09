@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import Artwork from '../Artwork.tsx';
 import { describeShard, shardColors } from '../archonModel.ts';
 import type { CritTierLabel } from '../assistant/combatMathModel.ts';
 import {
@@ -201,9 +202,9 @@ export default function LoadoutStatsSidebar({
 
       <div className="mlbStatsScroll">
         <div className="mlbEquipHero">
-          {resolved.equipment.image && (
-            <img
-              src={resolved.equipment.image}
+          {(resolved.equipment.image || resolved.equipment.imageUrl) && (
+            <Artwork
+              item={resolved.equipment}
               alt={equipPrimary}
               className="mlbEquipHeroArt"
             />

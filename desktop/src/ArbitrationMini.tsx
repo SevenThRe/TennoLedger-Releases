@@ -258,7 +258,7 @@ export default function ArbitrationMini({
         <div key={i.kind+':'+i.index}>
          <span>#{i.index}</span>
          <strong>{durationLabel((i.end??clock)-i.start)}</strong>
-         <span>{i.drones} {L('无人机','drones')}</span>
+         <span>{run.droneTelemetry?`${i.drones} ${L('无人机','drones')}`:'—'}</span>
         </div>
        )):<p>{L('尚无区间记录','No intervals yet')}</p>}
       </div>

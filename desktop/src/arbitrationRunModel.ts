@@ -11,6 +11,35 @@ export const emptyCapture:CaptureStatus={code:'waiting-account',error:null,curre
 export function missionSeconds(r:ArbitrationRun,nowLogSeconds=r.lastLogSeconds){return r.gameplayStart===null?null:Math.max(0,(r.gameplayEnd??nowLogSeconds)-r.gameplayStart);}
 export function durationLabel(seconds:number|null){if(seconds===null||!Number.isFinite(seconds))return '—';const s=Math.max(0,Math.floor(seconds));return s>=3600?`${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;}
 export const runStatus=(status:string,en=false)=>en?({recording:'Recording',completed:'Completed',failed:'Failed',aborted:'Aborted',ended:'Ended',interrupted:'Interrupted'}[status]??status):({recording:'进行中',completed:'已完成',failed:'失败',aborted:'已中止',ended:'已结束',interrupted:'采集中断'}[status]??status);
+export function runSourceLabel(source:string,en=false):string{
+ const norm=source.trim().toLowerCase();
+ if(norm==='live'||norm==='live-ee-log')return en?'Live':'实时采集';
+ if(norm==='import'||norm==='import-ee-log')return en?'Imported':'日志导入';
+ if(norm==='offline-replay')return en?'Offline replay':'离线回放';
+ return source;
+}
+const QUALITY_NOTE_EN:Readonly<Record<string,string>>={
+ '日志单行超限，已跳过':'An oversized log line was skipped',
+ '半途开始采集，缺少任务起点':'Capture started mid-mission; mission start is missing',
+ '日志超过五分钟没有事件':'No log events recorded for more than 5 minutes',
+ '房主迁移，统计可能不完整':'Host migration occurred; statistics may be incomplete',
+ '波次记录达到上限':'Interval record limit reached',
+ '缺少首波起点':'Missing first interval start timestamp',
+ '采样数量达到上限':'Sample record limit reached',
+};
+export function localizeArbitrationQualityNote(note:string,en=false):string{
+ if(!en)return note;
+ return Object.hasOwn(QUALITY_NOTE_EN,note)?QUALITY_NOTE_EN[note]:note;
+}
+export function formatArbitrationEventLabel(event:{kind:string;label:string},en=false):string{
+ if(event.kind==='end')return runStatus(event.label,en);
+ if(!en)return event.label;
+ if(event.kind==='start')return 'Gameplay begins';
+ if(event.kind==='migration')return 'Host migration';
+ if(event.kind==='wave'){const n=event.label.match(/\d+/)?.[0];return n?'Wave '+n:'Wave';}
+ if(event.kind==='reward'||event.kind==='rotation'){const n=event.label.match(/\d+/)?.[0];return n?'Reward rotation '+n:'Reward rotation';}
+ return event.label;
+}
 export const isLiveRecording=(r:Pick<ArbitrationRun,'status'>|null|undefined)=>r?.status==='recording';
 export const summaryIntervalMode=(r:Pick<ArbitrationRun,'intervals'|'wavesCompleted'>):'wave'|'rotation'=>(r.intervals.some(i=>i.kind==='wave')||r.wavesCompleted>0)?'wave':'rotation';
 export const vitusAssumptions='满加成预估按 arbi.guide 模型（资源双倍 + 掉落几率双倍 + 18% 寻回兽，且所有生成无人机均被击杀并拾取）；无加成期望按基础 6% 无人机掉落 + 轮次奖励计算。实得精华通过撤离前后库存增量自动统计或手动填写。';

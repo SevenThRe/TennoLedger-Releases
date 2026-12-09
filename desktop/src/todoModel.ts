@@ -7,12 +7,152 @@ import {
   countdown,
   fissureTierLabel,
   missionZh,
+  rewardDisplayName,
   stateZh,
   type Cycle,
   type RewardMission,
   type WorldEvent,
+  type WorldReward,
   type WorldStatus,
 } from './worldModel.ts';
+
+export type TodoEvalWorldNode = {
+  name?: string;
+  zh?: string;
+  planet?: string;
+  planetZh?: string;
+};
+
+export type TodoEvalCatalogItem = {
+  id: string;
+  name: string;
+  zh?: string;
+  category?: string;
+};
+
+export type TodoEvalContext = {
+  worldNodes?: Readonly<Record<string, TodoEvalWorldNode>>;
+  catalogById?: ReadonlyMap<string, TodoEvalCatalogItem>;
+  catalogParentsByPartId?: ReadonlyMap<string, readonly { name: string; zh?: string }[]>;
+};
+
+const PLANET_ZH_FALLBACK: Readonly<Record<string, string>> = {
+  Mercury: '水星',
+  Venus: '金星',
+  Earth: '地球',
+  Mars: '火星',
+  Phobos: '火卫一',
+  Deimos: '火卫二',
+  Ceres: '谷神星',
+  Jupiter: '木星',
+  Europa: '木卫二',
+  Saturn: '土星',
+  Uranus: '天王星',
+  Neptune: '海王星',
+  Pluto: '冥王星',
+  Sedna: '赛德娜',
+  Eris: '阋神星',
+  Void: '虚空',
+  Lua: '月球',
+  'Kuva Fortress': '赤毒要塞',
+  Zariman: '扎里曼',
+  Duviri: '双衍王境',
+  Veil: '面纱比邻星',
+  'Höllvania': '霍瓦尼亚',
+  Sanctuary: '圣殿',
+  'Dark Refractory, Deimos': '深溯池，火卫二',
+  'Earth Proxima': '地球比邻星域',
+  'Venus Proxima': '金星比邻星域',
+  'Saturn Proxima': '土星比邻星域',
+  'Neptune Proxima': '海王星比邻星域',
+  'Pluto Proxima': '冥王星比邻星域',
+  'Uranus Proxima': '天王星比邻星域',
+  'Veil Proxima': '面纱比邻星域',
+};
+
+const CJK_NODE_EN_FALLBACK: Readonly<Record<string, string>> = {
+  SolNode11: 'Tharsis', SolNode12: 'Elion', SolNode14: 'Ultor', SolNode16: 'Augustus',
+  SolNode30: 'Olympus', SolNode36: 'Martialis', SolNode41: 'Arval', SolNode45: 'Ara',
+  SolNode46: 'Spear', SolNode58: 'Hellas', SolNode65: 'Gradivus', SolNode68: 'Vallis',
+  SolNode94: 'Apollodorus', SolNode99: 'War', SolNode106: 'Alator', SolNode108: 'Tolstoj',
+  SolNode113: 'Ares', SolNode119: 'Caloris', SolNode129: 'Orb Vallis', SolNode130: 'Lares',
+  SolNode223: 'Boethius', SolNode224: 'Odin', SolNode225: 'Suisei', SolNode226: 'Pantheon',
+  SolNode228: 'Plains Of Eidolon', SolNode229: 'Cambion Drift', SolNode230: 'Everview Arc',
+  SolNode231: 'Halako Perimeter', SolNode232: 'Tuvul Commons', SolNode233: 'Oro Works',
+  SolNode234: 'Dormizone', SolNode235: 'The Greenway', SolNode236: 'The Duviri Experience',
+  SolNode237: 'The Lone Story', SolNode238: 'The Circuit', SolNode239: 'Vesper Relay',
+  ZarimanHub: 'Chrysalith', SolNode400: 'Teshub', SolNode401: 'Hepit', SolNode402: 'Taranis',
+  SolNode403: 'Tiwaz', SolNode404: 'Stribog', SolNode405: 'Ani', SolNode406: 'Ukko',
+  SolNode407: 'Oxomoco', SolNode408: 'Belenus', SolNode409: 'Mot', SolNode410: 'Aten',
+  SolNode411: 'Marduk', SolNode412: 'Mithra', DeimosHub: 'Necralisk',
+  SolNode714: 'Sanctum Anatomica', SolNode715: 'Effervo', SolNode716: 'Nex',
+  SolNode717: 'Persto', SolNode718: 'Cambire', SolNode719: 'Munio', SolNode720: 'Testudo',
+  SolNode721: 'Armatus', SolNode251: 'Recall: Dactolyst', SolNode740: 'The Ropalolyst',
+  SolNode904: 'Syrtis', MercuryHUB: 'Larunda Relay', VenusHUB: 'Vesper Relay',
+  EarthHUB: 'Strata Relay', SaturnHUB: 'Kronia Relay', PlutoHUB: 'Orcus Relay',
+  TradeHUB1: "Maroo's Bazaar", EventNode763: 'The Index Endurance',
+  ClanNode8: 'Kadesh', ClanNode9: 'Wahiba', SolNode723: 'Brutus',
+  SolarisUnitedHub1: 'Fortuna', SolNode856: 'Assassinate: H-09 Tank', SolNode253: 'Descend',
+  SolNode853: 'Exterminate: Scaldra', SolNode854: 'Exterminate: Techrot',
+  SolNode857: 'Faceoff: Single Squad', SolNode855: 'Faceoff: Squad Vs Squad',
+  SolNode851: 'Hell-Scrub: Scaldra', SolNode852: 'Hell-Scrub: Techrot',
+  SolNode850: 'Legacyte Harvest', SolNode250: 'Recall: Hunhullus', SolNode252: 'Recall: Vanguard',
+  SolNode256: "Roathe's Oblivion", SolNode451: "Saya's Visions", SolNode858: 'Solstice Square',
+  SolNode257: 'The Guilty', SolNode801: 'Sanctuary Onslaught', SolNode802: 'Elite Sanctuary Onslaught',
+  NokkoColony: 'Deepmines', CetusHub4: 'Cetus', IronwakeHUB3: 'Iron Wake',
+  EntratiLabHub: 'Sanctum Anatomica', SolNode701: 'Jordas Golem Assassinate',
+  SolNode705: 'Mutalist Alad V Assassinate', '1999Hub': 'Höllvania Central Mall',
+};
+
+const HAS_CJK_RE = /[\u4e00-\u9fff]/;
+
+function humanizeItemLeaf(id: string): string {
+  const leaf = id.split('/').at(-1) ?? id;
+  return leaf
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .trim();
+}
+
+function resolveNodeLabels(
+  nodeId: string,
+  rawNode: string,
+  rawPlanet: string,
+  context?: TodoEvalContext,
+): { nodeZh: string; nodeEn: string; planetZh: string; planetEn: string } {
+  const meta = context?.worldNodes && Object.hasOwn(context.worldNodes, nodeId)
+    ? context.worldNodes[nodeId]
+    : undefined;
+  const fallbackNodeEn = Object.hasOwn(CJK_NODE_EN_FALLBACK, nodeId)
+    ? CJK_NODE_EN_FALLBACK[nodeId]
+    : undefined;
+  const nodeZh = meta?.zh || rawNode || meta?.name || nodeId;
+  const nodeEn =
+    meta?.name ||
+    fallbackNodeEn ||
+    (rawNode && !HAS_CJK_RE.test(rawNode) ? rawNode : nodeId);
+  const planetEn = meta?.planet || rawPlanet || '';
+  const planetZh =
+    meta?.planetZh ||
+    (planetEn && Object.hasOwn(PLANET_ZH_FALLBACK, planetEn) ? PLANET_ZH_FALLBACK[planetEn] : rawPlanet) ||
+    '';
+  return { nodeZh, nodeEn, planetZh, planetEn };
+}
+
+function resolveRewardLabels(
+  reward: Pick<WorldReward, 'id' | 'name' | 'category'>,
+  context?: TodoEvalContext,
+): { zh: string; en: string } {
+  const catalogItem = context?.catalogById?.get(reward.id);
+  const parents = context?.catalogParentsByPartId?.get(reward.id) ?? [];
+  const zh = rewardDisplayName(reward, catalogItem, parents, false);
+  let en = rewardDisplayName(reward, catalogItem, parents, true);
+  if (HAS_CJK_RE.test(en) && reward.id.startsWith('/')) {
+    en = humanizeItemLeaf(reward.id);
+  }
+  return { zh, en };
+}
 
 export type TodoCategory =
   | 'eidolon'
@@ -352,9 +492,11 @@ export function sanitizeTodoTrigger(raw: unknown): TodoTrigger {
       const itemId = sanitizeOptionalText(obj.itemId, 180);
       const rawSyndicateTag = sanitizeOptionalText(obj.syndicateTag, 64);
       const syndicateTag =
-        rawSyndicateTag?.toLowerCase() === 'ostronsyndicate'
-          ? 'CetusSyndicate'
-          : rawSyndicateTag;
+        !rawSyndicateTag || rawSyndicateTag.toLowerCase() === 'all'
+          ? undefined
+          : rawSyndicateTag.toLowerCase() === 'ostronsyndicate'
+            ? 'CetusSyndicate'
+            : rawSyndicateTag;
       if (!query && !itemId && !syndicateTag) {
         return { kind: 'always' };
       }
@@ -362,7 +504,7 @@ export function sanitizeTodoTrigger(raw: unknown): TodoTrigger {
         kind: 'bounty_reward',
         query,
         ...(itemId ? { itemId } : {}),
-        ...(syndicateTag && syndicateTag.toLowerCase() !== 'all' ? { syndicateTag } : {}),
+        ...(syndicateTag ? { syndicateTag } : {}),
       };
     }
 
@@ -918,6 +1060,7 @@ function evaluateArbitrationTrigger(
   trigger: Extract<TodoTrigger, { kind: 'arbitration' }>,
   world: WorldStatus | null | undefined,
   nowMs: number,
+  context?: TodoEvalContext,
 ): TodoEvaluation {
   const arbs = world?.arbitrations ?? [];
   const wantedTiers = trigger.tiers?.length
@@ -933,7 +1076,23 @@ function evaluateArbitrationTrigger(
     if (nodeQuery) {
       const mZh = missionZh[ev.missionType] ?? ev.missionType;
       const fZh = arbitrationFactionZh(ev.faction);
-      if (!searchText(nodeQuery, ev.node, ev.planet, ev.missionType, mZh, ev.faction, fZh, ev.nodeId)) {
+      const loc = resolveNodeLabels(ev.nodeId, ev.node, ev.planet, context);
+      if (
+        !searchText(
+          nodeQuery,
+          ev.node,
+          loc.nodeZh,
+          loc.nodeEn,
+          ev.planet,
+          loc.planetZh,
+          loc.planetEn,
+          ev.missionType,
+          mZh,
+          ev.faction,
+          fZh,
+          ev.nodeId,
+        )
+      ) {
         return false;
       }
     }
@@ -948,14 +1107,15 @@ function evaluateArbitrationTrigger(
     const tierTag = hit.rating ? `${hit.rating}级` : '';
     const tierTagEn = hit.rating ? `Tier ${hit.rating}` : '';
     const mZh = missionZh[hit.missionType] ?? hit.missionType;
+    const loc = resolveNodeLabels(hit.nodeId, hit.node, hit.planet, context);
     return {
       status: 'ready',
       isTriggeredWindow: true,
       windowKey: `arb:${hit.id}`,
       badgeZh: tierTag ? `仲裁·${tierTag}` : '仲裁进行中',
       badgeEn: tierTagEn ? `Arb · ${tierTagEn}` : 'Arbitration Live',
-      detailZh: `${hit.node} (${hit.planet}) · ${mZh}${timing.countdownZh ? ` · 剩 ${timing.countdownZh}` : ''}`,
-      detailEn: `${hit.node} (${hit.planet}) · ${hit.missionType}${timing.countdownEn ? ` · ${timing.countdownEn}` : ''}`,
+      detailZh: `${loc.nodeZh} (${loc.planetZh}) · ${mZh}${timing.countdownZh ? ` · 剩 ${timing.countdownZh}` : ''}`,
+      detailEn: `${loc.nodeEn} (${loc.planetEn}) · ${hit.missionType}${timing.countdownEn ? ` · ${timing.countdownEn}` : ''}`,
       ...timing,
     };
   }
@@ -967,31 +1127,33 @@ function evaluateArbitrationTrigger(
   if (nextMatch) {
     const waitTiming = buildCountdownPair(nextMatch.activation, nowMs);
     const mZh = missionZh[nextMatch.missionType] ?? nextMatch.missionType;
+    const loc = resolveNodeLabels(nextMatch.nodeId, nextMatch.node, nextMatch.planet, context);
     return {
       status: 'waiting',
       isTriggeredWindow: false,
       windowKey: null,
       badgeZh: '等待目标仲裁',
       badgeEn: 'Waiting Arb',
-      detailZh: `下场匹配：${nextMatch.node} · ${mZh}${nextMatch.rating ? ` (${nextMatch.rating})` : ''}${waitTiming.countdownZh ? ` · ${waitTiming.countdownZh}后` : ''}`,
-      detailEn: `Next match: ${nextMatch.node} · ${nextMatch.missionType}${nextMatch.rating ? ` (${nextMatch.rating})` : ''}${waitTiming.countdownEn ? ` in ${waitTiming.countdownEn}` : ''}`,
+      detailZh: `下场匹配：${loc.nodeZh} · ${mZh}${nextMatch.rating ? ` (${nextMatch.rating})` : ''}${waitTiming.countdownZh ? ` · ${waitTiming.countdownZh}后` : ''}`,
+      detailEn: `Next match: ${loc.nodeEn} · ${nextMatch.missionType}${nextMatch.rating ? ` (${nextMatch.rating})` : ''}${waitTiming.countdownEn ? ` in ${waitTiming.countdownEn}` : ''}`,
       ...waitTiming,
     };
   }
 
   const current = activeArbs[0];
   const timing = buildCountdownPair(current?.expiry, nowMs);
+  const currentLoc = current ? resolveNodeLabels(current.nodeId, current.node, current.planet, context) : null;
   return {
     status: 'waiting',
     isTriggeredWindow: false,
     windowKey: null,
     badgeZh: '等待目标仲裁',
     badgeEn: 'Waiting Arb',
-    detailZh: current
-      ? `当前仲裁为 ${current.node}${current.rating ? ` (${current.rating})` : ''}，未满足条件`
+    detailZh: current && currentLoc
+      ? `当前仲裁为 ${currentLoc.nodeZh}${current.rating ? ` (${current.rating})` : ''}，未满足条件`
       : '当前暂无匹配仲裁',
-    detailEn: current
-      ? `Current arbitration is ${current.node}${current.rating ? ` (${current.rating})` : ''}`
+    detailEn: current && currentLoc
+      ? `Current arbitration is ${currentLoc.nodeEn}${current.rating ? ` (${current.rating})` : ''}`
       : 'No matching arbitration active',
     ...timing,
   };
@@ -1001,6 +1163,7 @@ function evaluateFissureTrigger(
   trigger: Extract<TodoTrigger, { kind: 'fissure' }>,
   world: WorldStatus | null | undefined,
   nowMs: number,
+  context?: TodoEvalContext,
 ): TodoEvaluation {
   const fissures = (world?.fissures ?? []).filter(ev => active(ev, nowMs));
   const wantedTier = trigger.tier?.trim().toLowerCase();
@@ -1034,14 +1197,15 @@ function evaluateFissureTrigger(
     const mZh = missionZh[best.missionType] ?? best.missionType;
     const spZh = best.steelPath ? '钢铁 ' : '';
     const spEn = best.steelPath ? 'SP ' : '';
+    const loc = resolveNodeLabels(best.nodeId, best.node, best.planet, context);
     return {
       status: 'ready',
       isTriggeredWindow: true,
       windowKey: `fissure:${best.id}:${best.expiry}`,
       badgeZh: `${spZh}${tierZh}裂缝`,
       badgeEn: `${spEn}${tierEn} Fissure`,
-      detailZh: `${best.node} (${best.planet}) · ${mZh}${matches.length > 1 ? ` 等 ${matches.length} 处` : ''}`,
-      detailEn: `${best.node} (${best.planet}) · ${best.missionType}${matches.length > 1 ? ` (+${matches.length - 1})` : ''}`,
+      detailZh: `${loc.nodeZh} (${loc.planetZh}) · ${mZh}${matches.length > 1 ? ` 等 ${matches.length} 处` : ''}`,
+      detailEn: `${loc.nodeEn} (${loc.planetEn}) · ${best.missionType}${matches.length > 1 ? ` (+${matches.length - 1})` : ''}`,
       ...timing,
     };
   }
@@ -1082,6 +1246,7 @@ function evaluateRewardMissionTrigger(
   trigger: Extract<TodoTrigger, { kind: 'reward_mission' }>,
   world: WorldStatus | null | undefined,
   nowMs: number,
+  context?: TodoEvalContext,
 ): TodoEvaluation {
   const rows: readonly RewardMission[] = (world?.rewardMissions ?? []).filter(r => activeReward(r, nowMs));
   const wantedCategory: TodoRewardCategory = trigger.rewardCategory ?? 'any';
@@ -1089,7 +1254,12 @@ function evaluateRewardMissionTrigger(
 
   type Hit = {
     mission: RewardMission;
-    rewardName: string;
+    rewardZh: string;
+    rewardEn: string;
+    nodeZh: string;
+    nodeEn: string;
+    planetZh: string;
+    planetEn: string;
     priority: number;
   };
 
@@ -1104,18 +1274,44 @@ function evaluateRewardMissionTrigger(
   const hits: Hit[] = [];
   for (const row of rows) {
     const mZh = missionZh[row.missionType] ?? row.missionType;
+    const loc = resolveNodeLabels(row.nodeId, row.node, row.planet, context);
+    let matchedLabels: { zh: string; en: string } | null = null;
     const matchedReward = row.rewards.find(reward => {
       if (wantedCategory !== 'any' && reward.category !== wantedCategory) return false;
       if (wantedCategory === 'any' && !query && reward.category === 'other') return false;
+      const labels = resolveRewardLabels(reward, context);
       if (query) {
-        return searchText(query, reward.name, reward.id, row.node, row.planet, row.missionType, mZh);
+        const matched = searchText(
+          query,
+          reward.name,
+          labels.zh,
+          labels.en,
+          reward.id,
+          row.node,
+          loc.nodeZh,
+          loc.nodeEn,
+          row.planet,
+          loc.planetZh,
+          loc.planetEn,
+          row.missionType,
+          mZh,
+        );
+        if (matched) matchedLabels = labels;
+        return matched;
       }
+      matchedLabels = labels;
       return true;
     });
-    if (!matchedReward) continue;
+    if (!matchedReward || !matchedLabels) continue;
+    const labels: { zh: string; en: string } = matchedLabels;
     hits.push({
       mission: row,
-      rewardName: matchedReward.name,
+      rewardZh: labels.zh,
+      rewardEn: labels.en,
+      nodeZh: loc.nodeZh,
+      nodeEn: loc.nodeEn,
+      planetZh: loc.planetZh,
+      planetEn: loc.planetEn,
       priority: categoryWeight[matchedReward.category] ?? 5,
     });
   }
@@ -1130,8 +1326,8 @@ function evaluateRewardMissionTrigger(
       windowKey: `reward:${best.mission.id}:${best.mission.expiry ?? best.mission.activation}`,
       badgeZh: '奖励任务已刷出',
       badgeEn: 'Reward Live',
-      detailZh: `${best.rewardName} · ${best.mission.node} (${best.mission.planet})`,
-      detailEn: `${best.rewardName} · ${best.mission.node} (${best.mission.planet})`,
+      detailZh: `${best.rewardZh} · ${best.nodeZh} (${best.planetZh})`,
+      detailEn: `${best.rewardEn} · ${best.nodeEn} (${best.planetEn})`,
       ...timing,
     };
   }
@@ -1156,6 +1352,7 @@ export function evaluateTodoAvailability(
   world: WorldStatus | null | undefined,
   nowMs = Date.now(),
   _en = false,
+  context?: TodoEvalContext,
 ): TodoEvaluation {
   const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   if (todo.completed || todo.current >= Math.max(1, todo.target)) {
@@ -1192,11 +1389,11 @@ export function evaluateTodoAvailability(
     case 'bounty_reward':
       return evaluateBountyRewardTrigger(todo.trigger, world, safeNowMs);
     case 'arbitration':
-      return evaluateArbitrationTrigger(todo.trigger, world, safeNowMs);
+      return evaluateArbitrationTrigger(todo.trigger, world, safeNowMs, context);
     case 'fissure':
-      return evaluateFissureTrigger(todo.trigger, world, safeNowMs);
+      return evaluateFissureTrigger(todo.trigger, world, safeNowMs, context);
     case 'reward_mission':
-      return evaluateRewardMissionTrigger(todo.trigger, world, safeNowMs);
+      return evaluateRewardMissionTrigger(todo.trigger, world, safeNowMs, context);
   }
 }
 
@@ -1222,6 +1419,7 @@ export function collectTriggeredTodoNotices(
   seenWindowKeys: ReadonlySet<string>,
   nowMs = Date.now(),
   en = false,
+  context?: TodoEvalContext,
 ): TriggeredTodoNotice[] {
   const notices: TriggeredTodoNotice[] = [];
   const emittedThisBatch = new Set<string>();
@@ -1230,7 +1428,7 @@ export function collectTriggeredTodoNotices(
     if (todo.completed || todo.current >= Math.max(1, todo.target)) continue;
     if (!todo.notifyEnabled) continue;
 
-    const evaluation = evaluateTodoAvailability(todo, world, nowMs, en);
+    const evaluation = evaluateTodoAvailability(todo, world, nowMs, en, context);
     if (!evaluation.isTriggeredWindow || !evaluation.windowKey) continue;
 
     const scopedWindowKey = `${todo.id}:${evaluation.windowKey}`;

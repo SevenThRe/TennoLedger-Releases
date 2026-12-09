@@ -24,7 +24,9 @@ export function exactItemName(id:string,en=false):string|null{
 }
 export function cleanItemLabel(value:string){
  const stripped=value.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
- return stripped.replace(/^(.{2,40}?)\s+\1(?=\s)/,'$1');
+ return stripped
+  .replace(/^(.{2,40}?)\s+\1(?=\s|$)/,'$1')
+  .replace(/^([\u4e00-\u9fa5]{2,})\s+\1(?=[\u4e00-\u9fa5])/,'$1');
 }
 export function isBarePartName(value:string):boolean{
  const cleaned=cleanItemLabel(value);

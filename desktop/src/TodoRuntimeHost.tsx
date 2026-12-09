@@ -10,6 +10,7 @@ import { emitTodoNotice, sanitizeTodoScope } from './todoRuntime';
 import { useRoutineAdvisor } from './useRoutineAdvisor';
 import { useTodos, type TodoSummaryCounts } from './useTodos';
 import { useWorld } from './WorldProvider';
+import { useWorldNodes } from './useArbitrations';
 
 const SEEN_STORAGE_PREFIX = 'tennoledger.todo.seenNotices.v1:';
 const MAX_SEEN_KEYS = 200;
@@ -51,6 +52,7 @@ export default function TodoRuntimeHost({
   const { scope } = useAccounts();
   const safeScope = sanitizeTodoScope(scope);
   const { status: world } = useWorld();
+  const worldNodes = useWorldNodes();
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
 
@@ -117,6 +119,7 @@ export default function TodoRuntimeHost({
       seenSetRef.current,
       todoState.nowMs,
       en,
+      { worldNodes },
     );
     if (notices.length === 0) return;
 
@@ -152,7 +155,7 @@ export default function TodoRuntimeHost({
         }
       }
     }
-  }, [todoState.loaded, todoState.todos, todoState.nowMs, world, safeScope, en]);
+  }, [todoState.loaded, todoState.todos, todoState.nowMs, world, worldNodes, safeScope, en]);
 
   return null;
 }

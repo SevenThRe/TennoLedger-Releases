@@ -22,6 +22,7 @@ import {
   subscribeTodoUpdates,
 } from './todoRuntime';
 import { useWorld } from './WorldProvider';
+import { useWorldNodes } from './useArbitrations';
 
 export type TodoSummaryCounts = {
   totalCount: number;
@@ -73,6 +74,7 @@ const RESET_CHECK_MS = 60_000;
 export function useTodos(rawScope?: string | null): UseTodosResult {
   const scope = sanitizeTodoScope(rawScope);
   const { status: world } = useWorld();
+  const worldNodes = useWorldNodes();
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
 
@@ -310,13 +312,15 @@ export function useTodos(rawScope?: string | null): UseTodosResult {
     [persist],
   );
 
+  const evalContext = useMemo(() => ({ worldNodes }), [worldNodes]);
+
   const evaluatedTodos = useMemo<EvaluatedTodo[]>(
     () =>
       todos.map(todo => ({
         todo,
-        eval: evaluateTodoAvailability(todo, world, nowMs, en),
+        eval: evaluateTodoAvailability(todo, world, nowMs, en, evalContext),
       })),
-    [todos, world, nowMs, en],
+    [todos, world, nowMs, en, evalContext],
   );
 
   const sortedForHud = useMemo(() => sortTodosForHud(evaluatedTodos), [evaluatedTodos]);

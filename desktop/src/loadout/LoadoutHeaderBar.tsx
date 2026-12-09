@@ -6,6 +6,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useState } from 'react';
+import Artwork from '../Artwork.tsx';
 import { MotionNumber, TabPill } from '../MotionProvider.tsx';
 import type { ResolvedBuildLoadout } from '../assistant/loadoutModel.ts';
 import type { LoadoutEditMode } from './LoadoutModCanvas.tsx';
@@ -131,10 +132,9 @@ export default function LoadoutHeaderBar({
             onClick={onOpenEquipmentModal}
             title={L('切换装备', 'Change equipment')}
           >
-            {resolved.equipment.image && (
-              <img
-                src={resolved.equipment.image}
-                alt=""
+            {(resolved.equipment.image || resolved.equipment.imageUrl) && (
+              <Artwork
+                item={resolved.equipment}
                 className="mlbEquipTriggerArt"
                 draggable={false}
               />

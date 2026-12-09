@@ -465,3 +465,69 @@ export function buildFoundryPartAcquisition(input:FoundryPartAcquisitionInput):F
   fallbackHintEn,
  };
 }
+
+export type FoundryTradeCatalogItem={
+ id:string;
+ recipe?:{parts:{itemId:string}[]};
+ displayParts?:{itemId:string}[];
+};
+
+export type FoundryTradePriceRow={
+ slug:string;
+ gameRef?:string;
+ minimumSell?:number|null;
+ unitPrice?:number|null;
+};
+
+export function resolveFoundryTradeData(params:{
+ items:readonly FoundryTradeCatalogItem[];
+ baseSlugs:Readonly<Record<string,string>>;
+ priceRows:readonly FoundryTradePriceRow[];
+ liquidityBySlug?:ReadonlyMap<string,{minR0:number|null}>;
+}):{tradeSlugs:Record<string,string>;prices:Record<string,number>}{
+ const {items,baseSlugs,priceRows,liquidityBySlug}=params;
+ const byId=new Map(items.map(i=>[i.id,i]));
+ const priceBySlug=new Map<string,number>();
+ for(const row of priceRows){
+  const liqPrice=liquidityBySlug?.get(row.slug)?.minR0;
+  const price=liqPrice??row.minimumSell??row.unitPrice??null;
+  if(typeof price==='number'&&Number.isFinite(price)){
+   priceBySlug.set(row.slug,price);
+  }
+ }
+
+ const resolveSlug=(id:string):string|undefined=>{
+  if(Object.hasOwn(baseSlugs,id)&&baseSlugs[id])return baseSlugs[id];
+  if(id.endsWith('Component')){
+   const bpId=id.slice(0,-'Component'.length)+'Blueprint';
+   if(Object.hasOwn(baseSlugs,bpId)&&baseSlugs[bpId])return baseSlugs[bpId];
+  }
+  const item=byId.get(id);
+  for(const part of item?.recipe?.parts??[]){
+   if(part.itemId.endsWith('Blueprint')&&Object.hasOwn(baseSlugs,part.itemId)&&baseSlugs[part.itemId]){
+    return baseSlugs[part.itemId];
+   }
+  }
+  return undefined;
+ };
+
+ const tradeSlugs:Record<string,string>={...baseSlugs};
+ const prices:Record<string,number>={};
+
+ const record=(id:string)=>{
+  const slug=resolveSlug(id);
+  if(!slug)return;
+  tradeSlugs[id]=slug;
+  const price=priceBySlug.get(slug);
+  if(price!=null)prices[id]=price;
+ };
+
+ for(const id of Object.keys(baseSlugs))record(id);
+ for(const item of items){
+  record(item.id);
+  for(const part of item.displayParts??[])record(part.itemId);
+  for(const part of item.recipe?.parts??[])record(part.itemId);
+ }
+
+ return {tradeSlugs,prices};
+}

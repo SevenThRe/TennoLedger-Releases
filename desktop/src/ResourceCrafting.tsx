@@ -18,7 +18,7 @@ import {useResourcePreferences} from './useResourcePreferences';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
 
-import {craftingAction,craftingEmptyState,materialLocationText} from './craftingWorkspaceModel';
+import {craftingAction,craftingEmptyState,formatShoppingListLine,materialLocationText} from './craftingWorkspaceModel';
 import {isNonMasteryGoal} from './resourceUsageModel';
 import ThemeSelect from './ThemeSelect';
 import SearchInput from './SearchInput';
@@ -67,7 +67,7 @@ export default function ResourceCrafting({uiPreferences,onPreferences,catalog,it
  const emptyState=craftingEmptyState(plan.goals,plan.inventoryKnown,plan.requirements,rows.length);
  const filterCount=Number(missingOnly)+Number(!!materialType);
  const clearFilters=()=>{updatePreferences({missingOnly:false,materialType:''});setSearch('');setFocus('');};
- const copyShoppingList=async()=>{if(!rows.length)return;const lines=rows.map(([id,row])=>{const have=row.allocated+row.pending+row.fromBatches;const suffix=row.missing>0?L(`还差 ${row.missing.toLocaleString()}`,`missing ${row.missing.toLocaleString()}`):L('已满足','covered');return `${name(id)}: ${have.toLocaleString()} / ${row.needed.toLocaleString()} (${suffix})`;});try{await navigator.clipboard.writeText(lines.join('\n'));showSuccessToast(L(`已复制 ${lines.length} 项材料清单`,`Copied ${lines.length} materials to clipboard`));}catch(e){showErrorToast(e instanceof Error?e.message:String(e));}};
+ const copyShoppingList=async()=>{if(!rows.length)return;const lines=rows.map(([id,row])=>formatShoppingListLine(name(id),row,catalog.recipes[id]?.output??1,en));try{await navigator.clipboard.writeText(lines.join('\n'));showSuccessToast(L(`已复制 ${lines.length} 项材料清单`,`Copied ${lines.length} materials to clipboard`));}catch(e){showErrorToast(e instanceof Error?e.message:String(e));}};
  useEffect(()=>{if(focus&&!plan.goals.some(g=>g.itemId===focus))setFocus('');if(remove&&!plan.goals.some(g=>g.itemId===remove))setRemove('');},[plan.goals,focus,remove]);
  useEscapeHandler(filtersOpen,()=>{setFiltersOpen(false);filterButton.current?.focus();});
  useEffect(()=>{if(!filtersOpen)return;const outside=(e:PointerEvent)=>{if(!filterRoot.current?.contains(e.target as Node))setFiltersOpen(false);};document.addEventListener('pointerdown',outside);return()=>{document.removeEventListener('pointerdown',outside);};},[filtersOpen]);

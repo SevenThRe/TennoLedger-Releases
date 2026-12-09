@@ -15,6 +15,8 @@ export type WorkflowItemMeta = {
   prime?: boolean;
   maxRank?: number;
   masteryReq?: number;
+  rarity?: string;
+  mod?: { rarity?: string; wikiaThumbnail?: string };
 };
 
 export type WorkflowSnapshot = {
@@ -150,6 +152,7 @@ export type WorkflowGoalNode = {
   pending: number;
   quantity: number;
   missingNeedIds: string[];
+  hiddenMissingCount: number;
   totalParts: number;
   readyParts: number;
   done: boolean;
@@ -683,6 +686,7 @@ const COMPONENT_SUFFIX_RE =
 export function classifyNonDropSource(
   itemId: string,
   kind: 'blueprint' | 'component' | 'resource' | 'mod',
+  meta?: { name?: string; rarity?: string },
 ): WorkflowSourceOption {
   const leaf = itemId.split('/').at(-1) ?? itemId;
 
@@ -872,7 +876,7 @@ export function classifyNonDropSource(
 
   // 7.5 MODs without Star Chart drop tables (Legacy/Flawed, Syndicate Augments, Baro/Primed)
   if (kind === 'mod') {
-    const modVariant = classifyModVariant({ id: itemId });
+    const modVariant = classifyModVariant({ id: itemId, name: meta?.name, rarity: meta?.rarity });
     if (modVariant === 'flawed') {
       return {
         stationKey: 'prep:legacy',
@@ -1165,7 +1169,7 @@ export function buildFarmWorkflow(input: {
   const blueprintIds = new Set(resourceCatalog?.blueprintIds ?? []);
   const resourceIds = new Set(resourceCatalog?.resourceIds ?? resourceCatalog?.ids ?? []);
   const counts = snapshot?.counts ?? {};
-  const invKnown = isInventoryAvailable(snapshot) || Object.keys(counts).length > 0;
+  const invKnown = isInventoryAvailable(snapshot);
 
   const prepared = resourceCatalog
     ? pendingCrafts(
@@ -1321,13 +1325,18 @@ export function buildFarmWorkflow(input: {
 
   // Apply need visibility filter (keeping explicit direct goals visible)
   const directGoalSet = new Set(directGoals.map(g => g.itemId));
+  const hiddenMissingByGoal = new Map<string, number>();
   if (needFilter !== 'all') {
     for (const [id, acc] of [...needMap.entries()]) {
       if (directGoalSet.has(id)) continue;
-      if (needFilter === 'blueprints' && acc.kind === 'resource') {
+      if (
+        (needFilter === 'blueprints' && acc.kind === 'resource') ||
+        (needFilter === 'hide-common' && COMMON_RESOURCE_IDS.has(id))
+      ) {
         needMap.delete(id);
-      } else if (needFilter === 'hide-common' && COMMON_RESOURCE_IDS.has(id)) {
-        needMap.delete(id);
+        for (const gid of acc.usedByGoalIds) {
+          hiddenMissingByGoal.set(gid, (hiddenMissingByGoal.get(gid) ?? 0) + 1);
+        }
       }
     }
   }
@@ -1339,7 +1348,13 @@ export function buildFarmWorkflow(input: {
     if (opts && opts.length > 0) {
       candidatesByNeed.set(acc.itemId, opts);
     } else {
-      candidatesByNeed.set(acc.itemId, [classifyNonDropSource(acc.itemId, acc.kind)]);
+      const itemMeta = items.get(acc.itemId);
+      candidatesByNeed.set(acc.itemId, [
+        classifyNonDropSource(acc.itemId, acc.kind, {
+          name: itemMeta?.name,
+          rarity: itemMeta?.rarity ?? itemMeta?.mod?.rarity,
+        }),
+      ]);
     }
   }
 
@@ -1424,7 +1439,14 @@ export function buildFarmWorkflow(input: {
   const needs: WorkflowNeedNode[] = [];
   for (const acc of needMap.values()) {
     const alternatives = candidatesByNeed.get(acc.itemId) ?? [];
-    const assigned = assignedByNeed.get(acc.itemId) ?? alternatives[0] ?? classifyNonDropSource(acc.itemId, acc.kind);
+    const itemMeta = items.get(acc.itemId);
+    const assigned =
+      assignedByNeed.get(acc.itemId) ??
+      alternatives[0] ??
+      classifyNonDropSource(acc.itemId, acc.kind, {
+        name: itemMeta?.name,
+        rarity: itemMeta?.rarity ?? itemMeta?.mod?.rarity,
+      });
     const isOverridden = Boolean(sourceOverrides[acc.itemId] && sourceOverrides[acc.itemId] === assigned.stationKey);
     needs.push({
       id: `need:${acc.itemId}`,
@@ -1603,6 +1625,7 @@ export function buildFarmWorkflow(input: {
         pending: pg.pending,
         quantity: pg.quantity,
         missingNeedIds,
+        hiddenMissingCount: hiddenMissingByGoal.get(id) ?? 0,
         totalParts,
         readyParts,
         done,
@@ -1620,6 +1643,7 @@ export function buildFarmWorkflow(input: {
         pending: 0,
         quantity: dg.quantity,
         missingNeedIds,
+        hiddenMissingCount: hiddenMissingByGoal.get(id) ?? 0,
         totalParts: 1,
         readyParts: dg.missing === 0 ? 1 : 0,
         done: dg.known && dg.missing === 0,
@@ -1772,4 +1796,56 @@ export function collectConnectedNodeIds(
   }
 
   return { nodes, edges: edgeIds };
+}
+
+export function projectStopsForFocusedGoal(
+  stops: readonly WorkflowStopNode[],
+  needByItemId: ReadonlyMap<string, WorkflowNeedNode>,
+  focusedGoalId: string | null,
+): WorkflowStopNode[] {
+  if (!focusedGoalId) return [...stops];
+  const out: WorkflowStopNode[] = [];
+  for (const stop of stops) {
+    if (!stop.goalIds.includes(focusedGoalId)) continue;
+    const itemIds = stop.itemIds.filter(id => needByItemId.get(id)?.usedByGoalIds.includes(focusedGoalId));
+    if (itemIds.length === 0) continue;
+    const itemSet = new Set(itemIds);
+    const missions = stop.missions
+      .map(m => {
+        const filtered = m.itemIds.filter(id => itemSet.has(id));
+        return filtered.length > 0 ? { ...m, itemIds: filtered } : null;
+      })
+      .filter((m): m is WorkflowStopMission => m !== null);
+    const checkedCount = itemIds.filter(id => needByItemId.get(id)?.checked).length;
+    out.push({
+      ...stop,
+      itemIds,
+      missions,
+      goalIds: [focusedGoalId],
+      checkedCount,
+      allChecked: checkedCount === itemIds.length,
+    });
+  }
+  return out;
+}
+
+export function swapVisibleStopOrder(
+  allFarmKeys: readonly string[],
+  stationKey: string,
+  delta: -1 | 1,
+  visibleKeys?: readonly string[],
+): string[] | null {
+  const keys = [...allFarmKeys];
+  const idx = keys.indexOf(stationKey);
+  if (idx < 0) return null;
+  let swapIdx = idx + delta;
+  if (visibleKeys && visibleKeys.length > 0) {
+    const visIdx = visibleKeys.indexOf(stationKey);
+    const visSwapIdx = visIdx + delta;
+    if (visIdx < 0 || visSwapIdx < 0 || visSwapIdx >= visibleKeys.length) return null;
+    swapIdx = keys.indexOf(visibleKeys[visSwapIdx]);
+  }
+  if (swapIdx < 0 || swapIdx >= keys.length || swapIdx === idx) return null;
+  [keys[idx], keys[swapIdx]] = [keys[swapIdx], keys[idx]];
+  return keys;
 }

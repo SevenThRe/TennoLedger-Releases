@@ -276,7 +276,7 @@ test('resolveProposalToDraft & resolveBuildLoadout compute 3-state inventory rec
   assert.equal(resolved.summary.platinumSufficient, true);
   assert.ok(resolved.summary.totalEndoNeeded > 0);
   const untradableSlot = resolved.slots.find(s => s.status === 'missing_untradable');
-  assert.ok(untradableSlot?.dropHint?.includes('Zariman'));
+  assert.ok(untradableSlot?.dropHint?.includes('扎里曼'));
 });
 
 test('TLB1 share code encodes and decodes losslessly', () => {

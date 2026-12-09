@@ -533,12 +533,7 @@ export function buildFarmRoutes(
       (a.rotation ?? '').localeCompare(b.rotation ?? ''),
   );
 
-  const inventoryKnown = Boolean(
-    inventory &&
-      (inventory.complete === true ||
-        inventory.upgradeCountsByRank != null ||
-        (inventory.counts && Object.keys(inventory.counts).length > 0)),
-  );
+  const inventoryKnown = Boolean(inventory && inventory.complete === true);
 
   const activeTargetIds = activeTargets.map(target => target.id);
   const uncoveredTargetIds = activeTargetIds.filter(id => !coveredIds.has(id));

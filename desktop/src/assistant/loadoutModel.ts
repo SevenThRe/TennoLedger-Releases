@@ -11,6 +11,7 @@
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
 import { describeShard, type ShardFrame } from '../archonModel.ts';
+import { translateStaticDropLocationZh } from '../dropLocation.ts';
 import type { PlannerMod } from '../modPlannerModel.ts';
 import { modRankOwnership, modUpgradeCost } from '../modUpgradePlan.ts';
 import type { Riven } from '../rivenModel.ts';
@@ -131,6 +132,7 @@ export type ResolvedLoadoutSlot = LoadoutSlotDraft & {
   effectiveDrain: number;
   polarityMatch: 'match' | 'mismatch' | 'neutral';
   cardImage?: string;
+  cardImageFallbacks?: readonly string[];
   effectPreview?: string;
   status: LoadoutOwnershipStatus;
   ownedCount: number | null;
@@ -213,6 +215,7 @@ export type ResolvedBuildLoadout = {
     zh?: string;
     category: string;
     image?: string;
+    imageUrl?: string;
     baseStats?: Readonly<Record<string, number>>;
   };
   inventoryKnown: boolean;
@@ -443,6 +446,7 @@ const EXILUS_MOD_NAMES = new Set<string>([
   'air recon',
   "amar's anguish",
   'ammo drum',
+  'anti-grav array',
   'antitoxin',
   'armored acrobatics',
   'arrow mutation',
@@ -452,10 +456,13 @@ const EXILUS_MOD_NAMES = new Set<string>([
   'broad eye',
   'cautious shot',
   'coaction drift',
+  "condition's perfection",
   'controlled slide',
   'cunning drift',
   'diamond skin',
+  "discipline's merit",
   'dispatch overdrive',
+  "dreamer's wrath",
   'eagle eye',
   'eject magazine',
   'endurance drift',
@@ -465,8 +472,11 @@ const EXILUS_MOD_NAMES = new Set<string>([
   'fatal acceleration',
   'firewalker',
   'flame repellent',
+  'focused acceleration',
   'focused defense',
   'fomorian accelerant',
+  'gale kick',
+  'galvanized acceleration',
   'handspring',
   'hawk eye',
   'heavy impact',
@@ -476,17 +486,21 @@ const EXILUS_MOD_NAMES = new Set<string>([
   'insulation',
   'intruder',
   'ironclad flight',
+  "kavat's grace",
   'kinetic diversion',
   'lethal momentum',
   'lightning dash',
   'lightning rod',
   'lock and load',
   'maglev',
+  "master's edge",
   'master thief',
+  "mentor's legacy",
   "mesa's waltz",
   'mobilize',
   'motus signal',
   "nira's anguish",
+  "opportunity's reach",
   'overview',
   'pain threshold',
   'parry',
@@ -519,6 +533,7 @@ const EXILUS_MOD_NAMES = new Set<string>([
   'sniper ammo mutation',
   'soft hands',
   'speed drift',
+  'spring-loaded broadhead',
   'stabilizer',
   'steady hands',
   'stealth drift',
@@ -543,8 +558,9 @@ export function isExilusMod(item: Pick<LoadoutCatalogItem, 'id' | 'name' | 'mod'
   if (item.mod?.isExilus === false) return false;
   const name = (item.name ?? '').trim().toLowerCase().replace(/[’`]/g, "'");
   if (EXILUS_MOD_NAMES.has(name)) return true;
+  if ((item.mod?.compatName ?? '').trim().toLowerCase() === 'tennokai') return true;
   const id = item.id ?? '';
-  if (/Exilus|OrokinChallengeMod|AmmoMutation|ParkourTwoMod/i.test(id)) return true;
+  if (/Exilus|OrokinChallengeMod|AmmoMutation|ParkourTwoMod|EmpoweredHeavyMelee|Tennokai/i.test(id)) return true;
   return false;
 }
 
@@ -599,7 +615,7 @@ const PRIMARY_SNIPER_FAMILIES = new Set<string>([
 ]);
 
 const WEAPON_VARIANT_TOKEN_RE =
-  /(?:^|\s)(?:mk1-|prime|kuva|tenet|prisma|vandal|wraith|coda|incarnon|dex|vaykor|telos|synoid|secura|rakta|sancti|mara|mutalist|carmine|ceti|proboscis)(?=\s|$)/gi;
+  /(?:^|\s)(?:prime|kuva|tenet|prisma|vandal|wraith|coda|incarnon|dex|vaykor|telos|synoid|secura|rakta|sancti|mara|mutalist|carmine|ceti|proboscis)(?=\s|$)/gi;
 
 export function classifyPrimaryWeaponSubtype(
   equipment: Pick<LoadoutCatalogItem, 'name'> & { id?: string },
@@ -607,6 +623,7 @@ export function classifyPrimaryWeaponSubtype(
   const id = equipment.id ?? '';
   const normalizedBase = (equipment.name ?? '')
     .toLowerCase()
+    .replace(/\bmk1-/g, '')
     .replace(WEAPON_VARIANT_TOKEN_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -778,12 +795,17 @@ const EXPLICIT_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
   'umbral fiber': 'fiber',
   'berserker fury': 'fury',
   'precision intensify': 'intensify',
+  'critical delay': 'point_strike',
+  'critical deceleration': 'blunderbuss',
+  'creeping bullseye': 'pistol_gambit',
 };
 
 const BASE_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
   serration: 'serration',
   'split chamber': 'split_chamber',
   'point blank': 'point_blank',
+  'point strike': 'point_strike',
+  blunderbuss: 'blunderbuss',
   "hell's chamber": 'hells_chamber',
   'hells chamber': 'hells_chamber',
   'barrel diffusion': 'barrel_diffusion',
@@ -1113,6 +1135,10 @@ export function sanitizeModEffectText(raw: string | undefined): string | undefin
   return cleaned || undefined;
 }
 
+export function resolveRivenKey(riven: Pick<Riven, 'id'>, fallbackIndex: number): string {
+  return riven.id?.trim() ? riven.id : `riven-${fallbackIndex}`;
+}
+
 export function resolveBuildLoadout(params: {
   draft: LoadoutDraft;
   catalog: readonly LoadoutCatalogItem[];
@@ -1122,6 +1148,7 @@ export function resolveBuildLoadout(params: {
   itemDetails?: Readonly<Record<string, LoadoutItemDetailEntry>>;
   inventory?: LoadoutInventoryInput;
   en?: boolean;
+  translateDropLocation?: (location: string) => string;
 }): ResolvedBuildLoadout {
   const {
     draft,
@@ -1132,12 +1159,18 @@ export function resolveBuildLoadout(params: {
     itemDetails = {},
     inventory,
     en = false,
+    translateDropLocation,
   } = params;
+
+  const formatDropLocation = (loc: string): string => {
+    if (translateDropLocation) return translateDropLocation(loc);
+    return en ? loc : translateStaticDropLocationZh(loc);
+  };
 
   const byId = new Map(catalog.map(item => [item.id, item]));
   const plannerById = new Map(plannerMods.map(m => [m.id, m]));
   const favoriteSet = new Set(inventory?.favorites ?? []);
-  const rivenById = new Map((inventory?.rivens ?? []).map(r => [r.id, r]));
+  const rivenById = new Map((inventory?.rivens ?? []).map((r, idx) => [resolveRivenKey(r, idx), r]));
 
   const eqItem = byId.get(draft.equipmentId);
   const eqName = eqItem?.name ?? draft.equipmentName ?? draft.equipmentId;
@@ -1324,11 +1357,23 @@ export function resolveBuildLoadout(params: {
 
     const firstSource = pMod?.sources?.[0];
     const detailDrop = itemDetails[item.id]?.drops?.[0];
+    const formatRotation = (rot: string) =>
+      en ? rot : rot.replace(/^Rotation\s+([A-Z0-9]+)$/i, '轮次 $1');
     const dropHint = firstSource
-      ? `${firstSource.location}${firstSource.rotation ? ` (${firstSource.rotation})` : ''}${firstSource.chance != null ? ` ${firstSource.chance}%` : ''}`
+      ? `${formatDropLocation(firstSource.location)}${firstSource.rotation ? ` (${formatRotation(firstSource.rotation)})` : ''}${firstSource.chance != null ? ` ${firstSource.chance}%` : ''}`
       : detailDrop
-        ? `${detailDrop.location}${detailDrop.chance != null ? ` ${Number(detailDrop.chance).toFixed(1)}%` : ''}`
+        ? `${formatDropLocation(detailDrop.location)}${detailDrop.chance != null ? ` ${Number(detailDrop.chance).toFixed(1)}%` : ''}`
         : undefined;
+
+    const rawCardCandidates = isArcane
+      ? [item.image, item.imageUrl]
+      : [item.mod?.cardImage, item.mod?.wikiaThumbnail, item.imageUrl, item.image];
+    const cardCandidates: string[] = [];
+    for (const c of rawCardCandidates) {
+      if (typeof c === 'string' && c.trim() && !cardCandidates.includes(c.trim())) {
+        cardCandidates.push(c.trim());
+      }
+    }
 
     return {
       ...slot,
@@ -1342,9 +1387,8 @@ export function resolveBuildLoadout(params: {
       maxRank,
       effectiveDrain: drain.effectiveDrain,
       polarityMatch: drain.match,
-      cardImage: isArcane
-        ? item.image ?? item.imageUrl
-        : item.mod?.cardImage ?? item.mod?.wikiaThumbnail ?? item.imageUrl ?? item.image,
+      cardImage: cardCandidates[0],
+      ...(cardCandidates.length > 1 ? { cardImageFallbacks: cardCandidates.slice(1) } : {}),
       ...(effectPreview ? { effectPreview } : {}),
       status,
       ownedCount,
@@ -1419,6 +1463,7 @@ export function resolveBuildLoadout(params: {
       ...(eqItem?.zh ? { zh: eqItem.zh } : {}),
       category: eqCat,
       image: eqItem?.image ?? eqItem?.imageUrl,
+      ...(eqItem?.imageUrl ? { imageUrl: eqItem.imageUrl } : {}),
       ...(equipmentBaseStats && Object.keys(equipmentBaseStats).length > 0
         ? { baseStats: equipmentBaseStats }
         : {}),
@@ -2548,8 +2593,20 @@ export function decodeLoadoutShareCode(
         if (typeof entry[2] === 'number' && Number.isFinite(entry[2])) {
           targetSlot.targetRank = Math.max(0, Math.min(20, Math.round(entry[2])));
         }
-        if (typeof entry[3] === 'string' && SHORT_TO_POLARITY[entry[3]]) {
-          targetSlot.slotPolarity = SHORT_TO_POLARITY[entry[3]];
+        if (
+          typeof entry[3] === 'string' &&
+          Object.hasOwn(SHORT_TO_POLARITY, entry[3])
+        ) {
+          const decodedPolarity = SHORT_TO_POLARITY[entry[3]];
+          const allowed =
+            targetSlot.slotKind === 'arcane'
+              ? false
+              : targetSlot.slotKind === 'aura'
+                ? true
+                : decodedPolarity !== 'aura';
+          if (allowed) {
+            targetSlot.slotPolarity = decodedPolarity;
+          }
         }
       }
     }

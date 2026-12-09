@@ -81,6 +81,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Cache collector OCR runtime (.venv)
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: collector-ocr-venv-py312-v1
+
+      - name: Install collector OCR runtime into .venv
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ".venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll") -or -not (Test-Path ".venv/Lib/site-packages/rapidocr_onnxruntime/models/ch_PP-OCRv4_det_infer.onnx")) {
+            python -m venv .venv
+            .\.venv\Scripts\python.exe -m pip install --upgrade pip
+            .\.venv\Scripts\python.exe -m pip install onnxruntime rapidocr-onnxruntime
+          }
+
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:

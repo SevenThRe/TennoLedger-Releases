@@ -1316,9 +1316,7 @@ export default function Bounties({
           const hubName=en?syn.hubEn:syn.hubZh;
           const featured=extractHubFeaturedRewards(syn);
           const highlightJobs=pickOverviewJobs(syn);
-          const ayaFastJobs=syn.tag==='CetusSyndicate'
-           ?syn.jobs.filter(job=>findBountyJobRecommendation(job)!==null)
-           :[];
+          const ayaFastJobs=syn.jobs.filter(job=>findBountyJobRecommendation(job)!==null);
           const hubHits=b.activeMatches.filter(m=>m.syndicate.tag===syn.tag).length;
           return (
            <article key={syn.tag} className="bountyHubCard" data-hub={syn.tag}>

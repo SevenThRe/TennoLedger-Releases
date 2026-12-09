@@ -2,6 +2,7 @@ import { Download, Search, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Artwork from '../Artwork.tsx';
 import { MOTION_DURATIONS, MOTION_SPRINGS } from '../motionModel.ts';
 import { useMotion } from '../MotionProvider.tsx';
 import { useEscapeHandler } from '../escapeStack.ts';
@@ -187,7 +188,7 @@ export function LoadoutEquipmentModal({
                       onClick={() => onSelectEquipment(item)}
                     >
                       {(item.image || item.imageUrl) && (
-                        <img src={item.image || item.imageUrl} alt="" loading="lazy" />
+                        <Artwork item={item} />
                       )}
                       <div>
                         <strong>{en ? item.name : item.zh || item.name}</strong>

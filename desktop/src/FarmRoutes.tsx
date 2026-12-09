@@ -11,7 +11,7 @@ import {useMotionTier} from './useMotionTier';
 import {craftingNames,itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
-import {missionZh} from './worldModel';
+import {missionLabelZh} from './worldModel';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
 import {showErrorToast,showSuccessToast} from './appToast';
@@ -27,6 +27,7 @@ import {
   buildWorkflowCatalog,
   buildWorkflowSourceIndex,
   suggestAutoGoalIds,
+  swapVisibleStopOrder,
   type WorkflowItemDetail,
   type WorkflowNeedFilter,
   type WorkflowNeedNode,
@@ -870,13 +871,10 @@ export default function FarmRoutes({
     });
   };
 
-  const moveStopOrder = (stationKey: string, delta: -1 | 1) => {
+  const moveStopOrder = (stationKey: string, delta: -1 | 1, visibleKeys?: readonly string[]) => {
     const keys = workflow.stops.filter(s => s.kind !== 'prep').map(s => s.stationKey);
-    const idx = keys.indexOf(stationKey);
-    const swapIdx = idx + delta;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= keys.length) return;
-    const reordered = [...keys];
-    [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+    const reordered = swapVisibleStopOrder(keys, stationKey, delta, visibleKeys);
+    if (!reordered) return;
     commitState(prev => ({ ...prev, stopOrder: reordered }));
   };
 
@@ -1311,6 +1309,7 @@ export default function FarmRoutes({
             onMoveStop={moveStopOrder}
             onPushStopsToHud={stops => void pushStopsToTodoHud(stops)}
             onJumpToPlanet3D={jumpToPlanet3D}
+            onShowAllMaterials={() => commitState(prev => ({ ...prev, needFilter: 'all' }))}
           />
         </div>
       </section>
@@ -1373,7 +1372,15 @@ export default function FarmRoutes({
                       key={goal.id}
                       type="button"
                       className={'scSquadTile' + (focused ? ' is-focused' : '') + (goal.done ? ' is-done' : '')}
-                      title={`${displayName(goal.itemId)} (${goal.done ? L('已齐备', 'Ready') : goal.waiting ? L('锻造中', 'Crafting') : `${L('缺', 'Need')} ${goal.missingNeedIds.length}`})`}
+                      title={`${displayName(goal.itemId)} (${
+                        goal.waiting
+                          ? L('锻造中', 'Crafting')
+                          : goal.done
+                            ? L('已齐备', 'Ready')
+                            : goal.missingNeedIds.length === 0 && goal.hiddenMissingCount > 0
+                              ? L(`仅缺常见资源 (${goal.hiddenMissingCount})`, `Common mats only (${goal.hiddenMissingCount})`)
+                              : `${L('缺', 'Need')} ${goal.missingNeedIds.length}`
+                      })`}
                       onClick={() => setFocusedGoalId(curr => (curr === goal.itemId ? null : goal.itemId))}
                     >
                       <span className="scSquadThumb">{artFor(goal.itemId)}</span>
@@ -1570,6 +1577,16 @@ export default function FarmRoutes({
           >
             <div className="scDrawerHead">
               <strong>{L('规划目标池', 'Target Pool')}</strong>
+              <button
+                type="button"
+                className="scWfIconBtn"
+                aria-label={L('关闭', 'Close')}
+                onClick={() => setStarChartPickerOpen(false)}
+              >
+                <img src="/reference/ui/close.png" alt="" width="10" height="10" />
+              </button>
+            </div>
+            <div className="scDrawerPresetBar">
               <div className="scPresetRow">
                 <button
                   type="button"
@@ -1595,14 +1612,6 @@ export default function FarmRoutes({
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                className="scWfIconBtn"
-                aria-label={L('关闭', 'Close')}
-                onClick={() => setStarChartPickerOpen(false)}
-              >
-                <img src="/reference/ui/close.png" alt="" width="10" height="10" />
-              </button>
             </div>
             {renderCatalogBody()}
           </m.div>
@@ -1691,6 +1700,7 @@ export default function FarmRoutes({
           if (!rawMissionType.startsWith('MT_')) return rawMissionType;
           const mtMap: Record<string, string> = {
             MT_PVP: 'Relay',
+            MT_PVPVE: 'Faceoff',
             MT_ASSASSINATION: 'Assassination',
             MT_ARENA: 'Arena',
             MT_RAILJACK: 'Skirmish',
@@ -1716,7 +1726,7 @@ export default function FarmRoutes({
             : cleanMissionEn
               ? en
                 ? cleanMissionEn
-                : missionZh[cleanMissionEn] ?? cleanMissionEn
+                : missionLabelZh(cleanMissionEn)
               : L('星图任务', 'Mission');
         const levelText =
           typeof node.minLevel === 'number' && typeof node.maxLevel === 'number'
@@ -1760,19 +1770,21 @@ export default function FarmRoutes({
                 {levelText && <b>{levelText}</b>}
               </div>
 
-              <div className="scWfPopupDamageLine">
-                <span>{L('推荐使用的伤害', 'Recommended Damage')}</span>
-                <div className="scWfPopupDamageIcons">
-                  {profile.recommendedDamage.map(dmg => (
-                    <img
-                      key={dmg.key}
-                      src={dmg.iconUrl}
-                      alt={en ? dmg.en : dmg.zh}
-                      title={en ? dmg.en : dmg.zh}
-                    />
-                  ))}
+              {profile.recommendedDamage.length > 0 && (
+                <div className="scWfPopupDamageLine">
+                  <span>{L('推荐使用的伤害', 'Recommended Damage')}</span>
+                  <div className="scWfPopupDamageIcons">
+                    {profile.recommendedDamage.map(dmg => (
+                      <img
+                        key={dmg.key}
+                        src={dmg.iconUrl}
+                        alt={en ? dmg.en : dmg.zh}
+                        title={en ? dmg.en : dmg.zh}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {node.active && node.itemIds.length > 0 && (
                 <div className="scWfPopupDrops">

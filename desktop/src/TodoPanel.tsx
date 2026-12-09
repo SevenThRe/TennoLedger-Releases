@@ -210,7 +210,7 @@ function triggerToDraft(trigger: TodoTrigger): TriggerDraft {
       return {
         ...base,
         kind: 'arbitration',
-        arbTiers: trigger.tiers?.length ? [...trigger.tiers] : ['S', 'A'],
+        arbTiers: trigger.tiers ? [...trigger.tiers] : [],
         arbNodeQuery: trigger.nodeQuery ?? '',
       };
     case 'fissure':
@@ -429,7 +429,7 @@ function TriggerFieldsEditor({
       {draft.kind === 'arbitration' && (
         <div className="todoParamRow">
           <div className="todoInlineChips">
-            {(['S', 'A', 'B', 'C'] as const).map(tier => {
+            {(['S', 'A', 'B', 'C', 'D'] as const).map(tier => {
               const active = draft.arbTiers.includes(tier);
               return (
                 <button
@@ -448,6 +448,9 @@ function TriggerFieldsEditor({
                 </button>
               );
             })}
+            {draft.arbTiers.length === 0 && (
+              <span className="todoSubChip is-active">{L('任意等级', 'Any tier')}</span>
+            )}
           </div>
           <input
             type="text"

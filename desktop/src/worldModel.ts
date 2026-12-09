@@ -17,8 +17,8 @@ export function matchesReward(reward:WorldReward,p:RewardPreferences){return rew
 export function rewardOwned(counts:Record<string,number>|undefined,complete:boolean|undefined,id:string):number|null{return counts&&Object.hasOwn(counts,id)?counts[id]:complete?0:null;}
 export function rewardDisplayName(reward:Pick<WorldReward,'id'|'name'|'category'>,item:{name:string;zh?:string;category?:string}|undefined,parents:readonly {name:string;zh?:string}[],en=false){
  if(reward.id==='@credits')return en?'Credits':'现金';
- const leaf=reward.id.split('/').at(-1)??'',special:Record<string,[string,string]>={OrokinCatalyst:['奥罗金催化剂','Orokin Catalyst'],OrokinReactor:['奥罗金反应堆','Orokin Reactor'],UtilityUnlocker:['特殊功能槽连接器','Exilus Adapter'],WeaponUtilityUnlocker:['武器特殊功能槽连接器','Exilus Weapon Adapter']};
- const base=leaf.replace(/Blueprint$/,'');if(['catalyst','reactor','exilus'].includes(reward.category)&&special[base])return special[base][en?1:0]+(leaf.endsWith('Blueprint')?(en?' Blueprint':'蓝图'):'');
+ const leaf=reward.id.split('/').at(-1)??'',special:Record<string,[string,string]>={OrokinCatalyst:['奥罗金催化剂','Orokin Catalyst'],OrokinReactor:['奥罗金反应堆','Orokin Reactor'],UtilityUnlocker:['特殊功能槽连接器','Exilus Adapter'],WeaponUtilityUnlocker:['武器特殊功能槽连接器','Exilus Weapon Adapter'],EnergyComponent:['电磁力场装置','Fieldron'],BioComponent:['突变原聚合物','Mutagen Mass'],ChemComponent:['爆燃喷射器','Detonite Injector'],InfestedAladCoordinate:['异融阿拉德 V 导航坐标','Mutalist Alad V Nav Coordinate'],Kuva:['赤毒','Kuva'],Forma:['塑形块','Forma'],UmbraForma:['暗影塑形块','Umbra Forma'],AuraForma:['光环塑形块','Aura Forma'],StanceForma:['架势塑形块','Stance Forma'],Nitain:['泥炭萃取物','Nitain Extract'],Tellurium:['碲','Tellurium']};
+ const base=leaf.replace(/Blueprint$/,'');if(Object.hasOwn(special,base))return special[base][en?1:0]+(leaf.endsWith('Blueprint')?(en?' Blueprint':'蓝图'):'');
  const name=item?itemName({...item,id:reward.id},en):itemName({id:reward.id,name:reward.name},en);
  if(parents.length&&(reward.category==='weapon'||item?.category==='component')){const parent=[...new Set(parents.map(p=>itemName(p,en)))].slice(0,3).filter(p=>!name.toLowerCase().includes(p.toLowerCase()));if(parent.length)return parent.join(' / ')+' '+name;}
  return name;
@@ -57,7 +57,17 @@ export function matchesFissure(event:WorldEvent,rule:FissureRule){return (rule.t
 export const highValue=(event:WorldEvent)=>event.rating==='S'||event.rating==='A';
 export const toggleValue=(values:string[],value:string)=>values.includes(value)?values.filter(x=>x!==value):[...values,value];
 export const FISSURE_RULE_MODES=['Extermination','Capture','Defense','Mirror Defense','Mobile Defense','Survival','Excavation','Interception','Spy','Rescue','Sabotage','Orokin Sabotage','Hive Sabotage','Assassination','Disruption','Alchemy','Skirmish','Volatile','Orphix','Assault','Hijack','Hive','Infested Salvage','Defection','Void Flood','Void Cascade','Void Armageddon'] as const;
-export const missionZh:Record<string,string>={Extermination:'歼灭',Exterminate:'歼灭',Capture:'捕获',Defense:'防御','Mirror Defense':'镜像防御','Mobile Defense':'移动防御','Stage Defense':'舞台防御',Survival:'生存',Excavation:'挖掘',Interception:'拦截',Spy:'间谍',Rescue:'救援',Sabotage:'破坏','Orokin Sabotage':'奥罗金破坏','Hive Sabotage':'清巢破坏',Assassination:'刺杀',Disruption:'中断',Alchemy:'炼金',Skirmish:'前哨战',Volatile:'易变',Orphix:'奥影',Assault:'强袭',Hijack:'劫持',Hive:'清巢','Infested Salvage':'清巢回收',Defection:'叛逃','Void Flood':'虚空洪流','Void Cascade':'虚空覆涌','Void Armageddon':'虚空大决战',Arena:'竞技场',Rush:'追击',Pursuit:'追捕',Caches:'资源储藏箱','Free Roam':'自由漫游',Netracells:'纺络密室','Steel Path':'钢铁之路',Normal:'普通',Hard:'困难','The Perita Rebellion':'佩里塔叛乱','Legacyte Harvest':'传承种收割','Sanctuary Onslaught':'圣殿突袭','Elite Sanctuary Onslaught':'精英圣殿突袭','Deep Archimedea':'深层科研','Temporal Archimedea':'时光科研',Unknown:'未知任务'};
+export const missionZh:Record<string,string>={Extermination:'歼灭',Exterminate:'歼灭',Capture:'捕获',Defense:'防御','Mirror Defense':'镜像防御','Mobile Defense':'移动防御','Stage Defense':'舞台防御',Survival:'生存',Excavation:'挖掘',Interception:'拦截',Spy:'间谍',Rescue:'救援',Sabotage:'破坏','Orokin Sabotage':'奥罗金破坏','Hive Sabotage':'清巢破坏',Assassination:'刺杀',Disruption:'中断',Alchemy:'炼金',Skirmish:'前哨战',Volatile:'易变',Orphix:'奥影',Assault:'强袭',Hijack:'劫持',Hive:'清巢','Infested Salvage':'清巢回收',Defection:'叛逃','Void Flood':'虚空洪流','Void Cascade':'虚空覆涌','Void Armageddon':'虚空大决战',Arena:'竞技场',Rush:'追击',Pursuit:'追捕',Caches:'资源储藏箱','Free Roam':'自由漫游',Netracells:'纺络密室','Steel Path':'钢铁之路',Normal:'普通',Hard:'困难','The Perita Rebellion':'佩里塔叛乱','Legacyte Harvest':'传承种收割','Sanctuary Onslaught':'圣殿突袭','Elite Sanctuary Onslaught':'精英圣殿突袭','Deep Archimedea':'深层科研','Temporal Archimedea':'时光科研',Relay:'中继站','Shrine Defense':'神殿防御',Ascension:'扬升',Junction:'接合点',Descent:'下潜',Conclave:'武形秘仪',Faceoff:'对决','Hell-Scrub':'地狱清扫','Rush (Archwing)':'追击（Archwing）','Mobile Defense (Archwing)':'移动防御（Archwing）','Sabotage (Archwing)':'破坏（Archwing）','Interception (Archwing)':'拦截（Archwing）','Exterminate (Archwing)':'歼灭（Archwing）','Extermination (Archwing)':'歼灭（Archwing）','Pursuit (Archwing)':'追捕（Archwing）','Defense (Archwing)':'防御（Archwing）','Assassination (Archwing)':'刺杀（Archwing）',Unknown:'未知任务'};
+export function missionLabelZh(type:string):string{
+ if(Object.hasOwn(missionZh,type))return missionZh[type];
+ const arch=/^(.+?)\s*\(Archwing\)$/i.exec(type.trim());
+ if(arch){
+  const base=arch[1].trim();
+  const baseZh=Object.hasOwn(missionZh,base)?missionZh[base]:base;
+  return `${baseZh}（Archwing）`;
+ }
+ return type;
+}
 export const stateZh:Record<string,string>={day:'昼',night:'夜',warm:'暖',cold:'冷',fass:'Fass',vome:'Vome',corpus:'Corpus',grineer:'Grineer',fear:'恐惧',joy:'喜悦',anger:'愤怒',envy:'嫉妒',sorrow:'悲伤'};
 
 export const DEFAULT_NOTICE_DISPLAY_MS=6500;

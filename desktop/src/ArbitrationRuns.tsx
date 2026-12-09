@@ -83,7 +83,7 @@ export default function ArbitrationRuns({onView,onSettings}:{onView?:(v:Arbitrat
  const triggerFavPop=(id:string)=>{setPopFavId(id);if(popTimer.current!==null)window.clearTimeout(popTimer.current);popTimer.current=window.setTimeout(()=>setPopFavId(''),320);};
  useEffect(()=>{scroll.current?.scrollTo(0,0);},[selected?.id]);
  const prevScope=useRef(a.scope);
- useEffect(()=>{if(prevScope.current===a.scope)return;prevScope.current=a.scope;selection.current++;setSelected(null);setSelectedScope('');setMeta(null);setNodeNote('');setSavedNodeNote('');setDeleteTarget(null);setError('');setSearch('');setFilters({});setLimit(50);},[a.scope]);
+ useEffect(()=>{if(prevScope.current===a.scope)return;prevScope.current=a.scope;selection.current++;setSelected(null);setSelectedScope('');setMeta(null);setNodeNote('');setSavedNodeNote('');setDeleteTarget(null);setError('');setBusy(false);setSearch('');setFilters({});setLimit(50);},[a.scope]);
  useEffect(()=>{setLimit(50);},[search,JSON.stringify(filters),order]);
  useEscapeHandler(filtersOpen&&!busy,()=>{setFiltersOpen(false);});
  useEscapeHandler(Boolean(deleteTarget&&deleteTarget.scope===a.scope&&!busy),()=>{setDeleteTarget(null);});

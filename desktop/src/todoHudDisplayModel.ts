@@ -289,7 +289,7 @@ export function resolveRoutineActionVisual(
   }
 
   if (action.id === 'daily:standing') {
-    const remMatch = /(?:剩余|left\)?\s*)([\d,]+)/i.exec(rawSub) ?? /\(([\d,]+)\s*left/i.exec(rawSub);
+    const remMatch = /(?:剩余|left\)?)\s*([\d,]+)/i.exec(rawSub) ?? /\(([\d,]+)\s*left/i.exec(rawSub);
     const remStanding = remMatch ? Number.parseInt(remMatch[1].replace(/,/g, ''), 10) : null;
     const poolCountMatch = /(\d+)\s*(?:个声望池|pool)/i.exec(rawSub);
     const openPools = poolCountMatch ? Number.parseInt(poolCountMatch[1], 10) : null;

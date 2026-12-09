@@ -2209,6 +2209,16 @@ export function buildTodayRecommendation(options: {
   }
 
   const topFissure = fissures.items[0];
+  const topFissureTierZh = topFissure
+    ? (topFissure.event.tier ? fissureTierLabel(topFissure.event.tier, false) : '裂缝')
+    : '';
+  const topFissureTierEn = topFissure
+    ? (topFissure.event.tier ? fissureTierLabel(topFissure.event.tier, true) : 'Fissure')
+    : '';
+  const topFissureMissionZh = topFissure
+    ? (missionZh[topFissure.event.missionType] ?? topFissure.event.missionType)
+    : '';
+  const topFissureMissionEn = topFissure ? topFissure.event.missionType : '';
   if (topFissure) {
     const fNodeZh = localizeNodeName(topFissure.event.nodeId, topFissure.event.node, worldNodes, false);
     const fNodeEn = localizeNodeName(topFissure.event.nodeId, topFissure.event.node, worldNodes, true);
@@ -2228,18 +2238,18 @@ export function buildTodayRecommendation(options: {
         : 'Normal';
     if (fissures.cryoticExcavationActive && topFissure.reason === 'cryotic_excavation') {
       pushClause(
-        `毕业缺 ${cryotic.deficit.toLocaleString()} 永冻，优先刷${topFissure.tierLabel}${topFissure.missionLabel}（${diffZh}·${fNodeZh}）`,
-        `Farm ${topFissure.tierLabel} ${topFissure.missionLabel} (${diffEn} · ${fNodeEn}) for ${cryotic.deficit.toLocaleString()} Cryotic`,
+        `毕业缺 ${cryotic.deficit.toLocaleString()} 永冻，优先刷${topFissureTierZh}${topFissureMissionZh}（${diffZh}·${fNodeZh}）`,
+        `Farm ${topFissureTierEn} ${topFissureMissionEn} (${diffEn} · ${fNodeEn}) for ${cryotic.deficit.toLocaleString()} Cryotic`,
       );
     } else if (fissures.cryoticExcavationActive && fissures.noExcavationAvailable) {
       pushClause(
-        `缺 ${cryotic.deficit.toLocaleString()} 永冻（暂无挖掘），先开${topFissure.tierLabel}${topFissure.missionLabel}（${diffZh}）`,
-        `No Excavation for ${cryotic.deficit.toLocaleString()} Cryotic — run ${topFissure.tierLabel} ${topFissure.missionLabel} (${diffEn})`,
+        `缺 ${cryotic.deficit.toLocaleString()} 永冻（暂无挖掘），先开${topFissureTierZh}${topFissureMissionZh}（${diffZh}）`,
+        `No Excavation for ${cryotic.deficit.toLocaleString()} Cryotic — run ${topFissureTierEn} ${topFissureMissionEn} (${diffEn})`,
       );
     } else {
       pushClause(
-        `推荐开核桃：${topFissure.tierLabel}${topFissure.missionLabel}（${diffZh}·${fNodeZh}）`,
-        `Crack ${topFissure.tierLabel} ${topFissure.missionLabel} (${diffEn} · ${fNodeEn})`,
+        `推荐开核桃：${topFissureTierZh}${topFissureMissionZh}（${diffZh}·${fNodeZh}）`,
+        `Crack ${topFissureTierEn} ${topFissureMissionEn} (${diffEn} · ${fNodeEn})`,
       );
     }
   }
@@ -2301,8 +2311,8 @@ export function buildTodayRecommendation(options: {
     quickActions.push({
       id: `fissure:${topFissure.event.id}`,
       kind: 'fissure',
-      titleZh: `${topFissure.tierLabel} ${topFissure.missionLabel}（${diffZh}）`,
-      titleEn: `${topFissure.tierLabel} ${topFissure.missionLabel} (${diffEn})`,
+      titleZh: `${topFissureTierZh} ${topFissureMissionZh}（${diffZh}）`,
+      titleEn: `${topFissureTierEn} ${topFissureMissionEn} (${diffEn})`,
       subtitleZh: `${fNodeZh} · ${topFissure.reasonZh}`,
       subtitleEn: `${fNodeEn} · ${topFissure.reasonEn}`,
       badgeZh: topFissure.reason === 'cryotic_excavation' ? '缺永冻优先' : topFissure.matchedSubscription ? '已订阅' : '推荐裂缝',

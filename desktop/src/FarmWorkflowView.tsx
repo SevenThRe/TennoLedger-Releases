@@ -1,8 +1,9 @@
 import type {ReactNode} from 'react';
-import type {
-  WorkflowNeedNode,
-  WorkflowResult,
-  WorkflowStopNode,
+import {
+  projectStopsForFocusedGoal,
+  type WorkflowNeedNode,
+  type WorkflowResult,
+  type WorkflowStopNode,
 } from './farmWorkflowModel';
 import {
   missionIconPath,
@@ -24,9 +25,10 @@ type Props = {
   onToggleChecked: (itemId: string) => void;
   onToggleStopComplete: (stop: WorkflowStopNode) => void;
   onSetSourceOverride: (itemId: string, stationKey: string) => void;
-  onMoveStop: (stationKey: string, delta: -1 | 1) => void;
+  onMoveStop: (stationKey: string, delta: -1 | 1, visibleKeys?: readonly string[]) => void;
   onPushStopsToHud: (stops: readonly WorkflowStopNode[]) => void;
   onJumpToPlanet3D: (planetKey: string) => void;
+  onShowAllMaterials?: () => void;
 };
 
 function compactNumber(n: number): string {
@@ -66,6 +68,7 @@ export default function FarmWorkflowView({
   onMoveStop,
   onPushStopsToHud,
   onJumpToPlanet3D,
+  onShowAllMaterials,
 }: Props) {
   const L = (zh: string, english: string) => (en ? english : zh);
 
@@ -73,12 +76,15 @@ export default function FarmWorkflowView({
     ? workflow.needs.filter(n => n.usedByGoalIds.includes(focusedGoalId))
     : workflow.needs;
 
-  const visibleStops = focusedGoalId
-    ? workflow.stops.filter(s => s.goalIds.includes(focusedGoalId))
-    : workflow.stops;
+  const visibleStops = projectStopsForFocusedGoal(workflow.stops, needByItemId, focusedGoalId);
 
   const farmStops = visibleStops.filter(s => s.kind !== 'prep');
+  const farmStopKeys = farmStops.map(s => s.stationKey);
   const prepStops = visibleStops.filter(s => s.kind === 'prep');
+  const hasHiddenCommonMats = (focusedGoalId
+    ? workflow.goals.filter(g => g.itemId === focusedGoalId)
+    : workflow.goals
+  ).some(g => g.hiddenMissingCount > 0);
 
   if (workflow.goals.length === 0) {
     return (
@@ -140,9 +146,13 @@ export default function FarmWorkflowView({
                   </div>
                   <div className="wfGoalMeta">
                     <span>
-                      {goal.done
-                        ? L('材料已齐备', 'Ready to craft')
-                        : `${L('尚缺', 'Missing')} ${goal.missingNeedIds.length}`}
+                      {goal.waiting
+                        ? L('锻造中', 'Crafting')
+                        : goal.done
+                          ? L('材料已齐备', 'Ready to craft')
+                          : goal.missingNeedIds.length === 0 && goal.hiddenMissingCount > 0
+                            ? L(`仅缺常见资源 (${goal.hiddenMissingCount})`, `Common mats only (${goal.hiddenMissingCount})`)
+                            : `${L('尚缺', 'Missing')} ${goal.missingNeedIds.length}`}
                     </span>
                     <em>
                       {goal.readyParts}/{goal.totalParts}
@@ -169,7 +179,14 @@ export default function FarmWorkflowView({
         </div>
         <div className="wfColList">
           {visibleNeeds.length === 0 ? (
-            <div className="fwSideEmpty">{L('当前筛选下无缺失项', 'No missing items under current filter')}</div>
+            <div className="fwSideEmpty">
+              <span>{L('当前筛选下无缺失项', 'No missing items under current filter')}</span>
+              {hasHiddenCommonMats && onShowAllMaterials && (
+                <button type="button" className="wfColClearBtn" onClick={onShowAllMaterials}>
+                  {L('显示全部材料', 'Show all materials')}
+                </button>
+              )}
+            </div>
           ) : (
             visibleNeeds.map(need => {
               const fallbackGoal = need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
@@ -253,10 +270,11 @@ export default function FarmWorkflowView({
                 <button
                   type="button"
                   className="wfStopAction"
+                  aria-pressed={stop.allChecked}
                   onClick={() => onToggleStopComplete(stop)}
                 >
                   <img src="/reference/ui/tick.png" alt="" />
-                  <span>{stop.allChecked ? L('已完成', 'Done') : L('完成', 'Done')}</span>
+                  <span>{stop.allChecked ? L('已完成', 'Done') : L('完成', 'Mark done')}</span>
                 </button>
               </div>
               <div className="wfStopMissions">
@@ -328,7 +346,7 @@ export default function FarmWorkflowView({
                           className="wfIconMini"
                           disabled={idx === 0}
                           title={L('上移站点', 'Move up')}
-                          onClick={() => onMoveStop(stop.stationKey, -1)}
+                          onClick={() => onMoveStop(stop.stationKey, -1, farmStopKeys)}
                         >
                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="m18 15-6-6-6 6" />
@@ -339,7 +357,7 @@ export default function FarmWorkflowView({
                           className="wfIconMini"
                           disabled={idx === farmStops.length - 1}
                           title={L('下移站点', 'Move down')}
-                          onClick={() => onMoveStop(stop.stationKey, 1)}
+                          onClick={() => onMoveStop(stop.stationKey, 1, farmStopKeys)}
                         >
                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="m6 9 6 6 6-6" />
@@ -361,10 +379,11 @@ export default function FarmWorkflowView({
                     <button
                       type="button"
                       className="wfStopAction"
+                      aria-pressed={stop.allChecked}
                       onClick={() => onToggleStopComplete(stop)}
                     >
                       <img src="/reference/ui/tick.png" alt="" />
-                      <span>{stop.allChecked ? L('已完成', 'Done') : L('完成', 'Done')}</span>
+                      <span>{stop.allChecked ? L('已完成', 'Done') : L('完成', 'Mark done')}</span>
                     </button>
                     <button
                       type="button"

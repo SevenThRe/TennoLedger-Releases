@@ -1360,9 +1360,9 @@ export function resolveBountyRewardIcon(
  if(reward.itemId.includes('OroFusexOrnament')){
   return {src:'/reference/artwork/93070015ad3656b38634e1ca.png',isModCard:false};
  }
- if(reward.category==='mod')return {src:'/reference/ui/mods.png',isModCard:false};
- if(reward.category==='blueprint')return {src:'/reference/ui/build.png',isModCard:false,isBlueprintArt:true};
- if(reward.category==='lore')return {src:'/reference/ui/book.png',isModCard:false};
+ if(effectiveCategory==='mod')return {src:'/reference/ui/mods.png',isModCard:false};
+ if(effectiveCategory==='blueprint')return {src:'/reference/ui/build.png',isModCard:false,isBlueprintArt:true};
+ if(effectiveCategory==='lore')return {src:'/reference/ui/book.png',isModCard:false};
  return {src:'/reference/ui/ingredient.png',isModCard:false};
 }
 
@@ -1984,7 +1984,9 @@ export function listSyndicateTierOptions(
     isNarmer:deck.isNarmer,
     isVault:deck.isVault,
    });
-   if(deck.tierKey==='tier5'&&['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'].includes(syndicateTag)){
+   const spHubs=['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'];
+   const hasSteelPathDeck=deck.tierKey==='tier5'&&(syndicateTag==='all'?deck.applicableSyndicates.some(tag=>spHubs.includes(tag)):spHubs.includes(syndicateTag));
+   if(hasSteelPathDeck){
     addOption({
      tierKey:'steelPath',
      tierIndex:6,

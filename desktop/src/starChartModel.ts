@@ -513,7 +513,19 @@ export type DamageTipIcon = {
 };
 
 export type FactionVisualProfile = {
-  factionKey: 'grineer' | 'corpus' | 'infested' | 'orokin' | 'murmur';
+  factionKey:
+    | 'grineer'
+    | 'corpus'
+    | 'infested'
+    | 'orokin'
+    | 'murmur'
+    | 'tenno'
+    | 'sentient'
+    | 'crossfire'
+    | 'duviri'
+    | 'scaldra'
+    | 'techrot'
+    | 'anarch';
   factionLabel: string;
   emblemUrl: string;
   bannerUrl: string;
@@ -545,6 +557,86 @@ export function factionVisualProfile(
   const p = (planetKey ?? '').toLowerCase();
   const t = (tileset ?? '').toLowerCase();
 
+  if (f.includes('tenno')) {
+    return {
+      factionKey: 'tenno',
+      factionLabel: 'TENNO',
+      emblemUrl: '/reference/ui/tenno.webp',
+      bannerUrl: '/starchart/banners/orokin.webp',
+      recommendedDamage: [],
+    };
+  }
+
+  if (f.includes('murmur') || t.includes('entrati') || t.includes('lab')) {
+    return {
+      factionKey: 'murmur',
+      factionLabel: 'THE MURMUR',
+      emblemUrl: '/starchart/factions/murmur.png',
+      bannerUrl: '/starchart/banners/deimos.webp',
+      recommendedDamage: [DMG_ICON.electricity, DMG_ICON.radiation],
+    };
+  }
+
+  if (f.includes('crossfire')) {
+    return {
+      factionKey: 'crossfire',
+      factionLabel: p === 'zariman' ? 'ZARIMAN · CROSSFIRE' : 'CROSSFIRE',
+      emblemUrl: p === 'zariman' ? '/syndicates/ZarimanSyndicate.png' : '/starchart/factions/orokin.svg',
+      bannerUrl: '/starchart/banners/orokin.webp',
+      recommendedDamage: [DMG_ICON.corrosive, DMG_ICON.magnetic],
+    };
+  }
+
+  if (f.includes('sentient')) {
+    return {
+      factionKey: 'sentient',
+      factionLabel: 'SENTIENT',
+      emblemUrl: '/starchart/factions/orokin.svg',
+      bannerUrl: '/starchart/banners/lua.webp',
+      recommendedDamage: [DMG_ICON.corrosive, DMG_ICON.cold],
+    };
+  }
+
+  if (f.includes('duviri') || (!f && p === 'duviri')) {
+    return {
+      factionKey: 'duviri',
+      factionLabel: 'DUVIRI',
+      emblemUrl: '/reference/ui/duviriExperience.png',
+      bannerUrl: '/starchart/banners/orokin.webp',
+      recommendedDamage: [DMG_ICON.viral, DMG_ICON.slash],
+    };
+  }
+
+  if (f.includes('scaldra')) {
+    return {
+      factionKey: 'scaldra',
+      factionLabel: 'SCALDRA',
+      emblemUrl: '/starchart/factions/grineer.svg',
+      bannerUrl: '/starchart/banners/grineer-forest.webp',
+      recommendedDamage: [DMG_ICON.corrosive, DMG_ICON.gas],
+    };
+  }
+
+  if (f.includes('techrot')) {
+    return {
+      factionKey: 'techrot',
+      factionLabel: 'TECHROT',
+      emblemUrl: '/starchart/factions/infested.svg',
+      bannerUrl: '/starchart/banners/infested.webp',
+      recommendedDamage: [DMG_ICON.gas, DMG_ICON.magnetic],
+    };
+  }
+
+  if (f.includes('anarch')) {
+    return {
+      factionKey: 'anarch',
+      factionLabel: 'ANARCH',
+      emblemUrl: '/starchart/factions/murmur.png',
+      bannerUrl: '/starchart/banners/deimos.webp',
+      recommendedDamage: [DMG_ICON.electricity, DMG_ICON.radiation],
+    };
+  }
+
   if (f.includes('corpus') || (!f && (p === 'venus' || p === 'jupiter' || p === 'europa' || p === 'neptune' || p === 'pluto' || p === 'phobos'))) {
     const bannerUrl = t.includes('ship') || p === 'phobos' || p === 'neptune' || p === 'pluto'
       ? '/starchart/banners/corpus-ship.webp'
@@ -569,16 +661,6 @@ export function factionVisualProfile(
     };
   }
 
-  if (f.includes('murmur') || t.includes('entrati') || t.includes('lab')) {
-    return {
-      factionKey: 'murmur',
-      factionLabel: 'THE MURMUR',
-      emblemUrl: '/starchart/factions/murmur.png',
-      bannerUrl: '/starchart/banners/deimos.webp',
-      recommendedDamage: [DMG_ICON.electricity, DMG_ICON.radiation],
-    };
-  }
-
   if (f.includes('orokin') || f.includes('corrupt') || (!f && (p === 'void' || p === 'lua' || p === 'zariman'))) {
     return {
       factionKey: 'orokin',
@@ -589,7 +671,6 @@ export function factionVisualProfile(
     };
   }
 
-  // Default: Grineer (Earth, Mercury, Mars, Ceres, Saturn, Uranus, Sedna, Kuva Fortress)
   const bannerUrl =
     p === 'kuva fortress' || t.includes('kuva')
       ? '/starchart/banners/kuva.webp'

@@ -10,6 +10,7 @@ import {
 } from '@dnd-kit/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from './AccountProvider.tsx';
+import { useDropLocation } from './useDropLocation.ts';
 import { compressImageFileForAssistant } from './assistant/imageImportRuntime.ts';
 import {
   clearLoadoutDraftSlots,
@@ -280,6 +281,8 @@ export default function ModLoadoutBuilder({
     en,
   ]);
 
+  const translateDropLocation = useDropLocation(en);
+
   const resolved = useMemo(() => {
     if (!draft || !staticData) return null;
     return resolveBuildLoadout({
@@ -291,8 +294,9 @@ export default function ModLoadoutBuilder({
       marketPrices: staticData.marketPrices,
       itemDetails: staticData.itemDetails,
       en,
+      translateDropLocation,
     });
-  }, [draft, staticData, snapshot, plannerMods, en]);
+  }, [draft, staticData, snapshot, plannerMods, en, translateDropLocation]);
 
   const activeEquipment = useMemo<LoadoutCatalogItem | undefined>(() => {
     if (!resolved || !staticData) return undefined;

@@ -13,11 +13,16 @@ import {
   stationIconPath,
 } from './starChartModel';
 
+export type WorkflowSourceFilter = 'all' | 'planet' | 'live' | 'prep';
+
 type Props = {
   en: boolean;
   workflow: WorkflowResult;
   needByItemId: ReadonlyMap<string, WorkflowNeedNode>;
   focusedGoalId: string | null;
+  sourceFilter?: WorkflowSourceFilter;
+  hideChecked?: boolean;
+  hideVaulted?: boolean;
   pushingTodo: boolean;
   displayName: (id: string) => string;
   locationName: (raw: string) => string;
@@ -30,6 +35,7 @@ type Props = {
   onMoveStop: (stationKey: string, delta: -1 | 1) => void;
   onPushStopsToHud: (stops: readonly WorkflowStopNode[]) => void;
   onJumpToPlanet3D: (planetKey: string) => void;
+  onResetFilters?: () => void;
 };
 
 function compactNumber(n: number): string {
@@ -49,6 +55,9 @@ export default function FarmWorkflowView({
   workflow,
   needByItemId,
   focusedGoalId,
+  sourceFilter = 'all',
+  hideChecked = false,
+  hideVaulted = false,
   pushingTodo,
   displayName,
   locationName,
@@ -61,16 +70,47 @@ export default function FarmWorkflowView({
   onMoveStop,
   onPushStopsToHud,
   onJumpToPlanet3D,
+  onResetFilters,
 }: Props) {
   const L = (zh: string, english: string) => (en ? english : zh);
 
-  const visibleNeeds = focusedGoalId
-    ? workflow.needs.filter(n => n.usedByGoalIds.includes(focusedGoalId))
-    : workflow.needs;
+  const matchesSourceNeed = (need: WorkflowNeedNode) => {
+    const src = need.assignedSource;
+    if (hideVaulted && src.stationKind === 'vaulted') return false;
+    if (hideChecked && need.checked) return false;
+    if (sourceFilter === 'planet') return src.stationKind === 'planet';
+    if (sourceFilter === 'live') {
+      return Boolean(src.liveKind) || src.stationKind === 'resurgence' || src.stationKind === 'relic';
+    }
+    if (sourceFilter === 'prep') return src.stationKind === 'prep';
+    return true;
+  };
 
-  const visibleStops = focusedGoalId
-    ? workflow.stops.filter(s => s.goalIds.includes(focusedGoalId))
-    : workflow.stops;
+  const visibleNeeds = workflow.needs.filter(
+    n => (!focusedGoalId || n.usedByGoalIds.includes(focusedGoalId)) && matchesSourceNeed(n),
+  );
+
+  const visibleNeedIdSet = new Set(visibleNeeds.map(n => n.itemId));
+
+  const visibleStops = workflow.stops
+    .filter(s => !focusedGoalId || s.goalIds.includes(focusedGoalId))
+    .filter(s => !hideVaulted || s.kind !== 'vaulted')
+    .filter(s => !hideChecked || !s.allChecked)
+    .filter(s => {
+      if (sourceFilter === 'planet') return s.kind === 'planet';
+      if (sourceFilter === 'live') {
+        return (
+          s.kind === 'resurgence' ||
+          s.kind === 'relic' ||
+          s.missions.some(m => Boolean(m.liveKind))
+        );
+      }
+      if (sourceFilter === 'prep') return s.kind === 'prep';
+      return true;
+    })
+    .filter(s => s.itemIds.some(id => visibleNeedIdSet.has(id)));
+
+  const hasExtraFilters = sourceFilter !== 'all' || hideChecked || hideVaulted;
 
   const farmStops = visibleStops.filter(s => s.kind !== 'prep' && s.kind !== 'vaulted');
   const prepStops = visibleStops.filter(s => s.kind === 'prep');
@@ -81,7 +121,7 @@ export default function FarmWorkflowView({
       <div className="wfEmptyCanvas">
         <img src="/reference/ui/warframe.png" alt="" />
         <strong>{L('尚未选择刷取目标', 'No farming targets selected')}</strong>
-        <span>{L('在左侧目标池勾选战甲、武器或 MOD，或使用顶部快捷预设', 'Pick frames, weapons, or MODs from the left rail or use a quick preset')}</span>
+        <span>{L('在左侧目标池勾选战甲、武器或 MOD 开始规划', 'Pick frames, weapons, or MODs from the target pool to start')}</span>
       </div>
     );
   }
@@ -96,7 +136,7 @@ export default function FarmWorkflowView({
           <em>{workflow.goals.length}</em>
           {focusedGoalId && (
             <button type="button" className="wfColClearBtn" onClick={() => onFocusGoal(null)}>
-              {L('显示全部', 'Show all')}
+              {L('全部', 'All')}
             </button>
           )}
         </div>
@@ -165,7 +205,14 @@ export default function FarmWorkflowView({
         </div>
         <div className="wfColList">
           {visibleNeeds.length === 0 ? (
-            <div className="fwSideEmpty">{L('当前筛选下无缺失项', 'No missing items under current filter')}</div>
+            <div className="fwSideEmpty">
+              <div>{L('当前筛选下无匹配项', 'No items match current filters')}</div>
+              {hasExtraFilters && onResetFilters && (
+                <button type="button" className="wfResetInlineBtn" onClick={onResetFilters}>
+                  {L('重置筛选', 'Reset filters')}
+                </button>
+              )}
+            </div>
           ) : (
             visibleNeeds.map(need => {
               const fallbackGoal = need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
@@ -324,6 +371,8 @@ export default function FarmWorkflowView({
               </div>
               <div className="wfStopMissions">
                 {stop.missions.map(m => {
+                  const visibleIds = m.itemIds.filter(id => visibleNeedIdSet.has(id));
+                  if (!visibleIds.length) return null;
                   const subLabel = en ? m.nodeRaw : m.nodeRawZh ?? m.nodeRaw;
                   const showSubHead =
                     stop.missions.length > 1 ||
@@ -338,7 +387,7 @@ export default function FarmWorkflowView({
                         </div>
                       )}
                       <div className="wfStopItems">
-                        {m.itemIds.map(id => {
+                        {visibleIds.map(id => {
                           const need = needByItemId.get(id);
                           if (!need) return null;
                           const fallbackGoal =
@@ -465,6 +514,8 @@ export default function FarmWorkflowView({
 
                 <div className="wfStopMissions">
                   {stop.missions.map(m => {
+                    const visibleIds = m.itemIds.filter(id => visibleNeedIdSet.has(id));
+                    if (!visibleIds.length) return null;
                     const isFissureMission = stop.kind === 'relic' || m.liveKind === 'fissure';
                     const mIcon = m.ayaPrice
                       ? '/reference/ui/aya.webp'
@@ -531,7 +582,7 @@ export default function FarmWorkflowView({
                           )}
                         </div>
                         <div className="wfStopItems">
-                          {m.itemIds.map(id => {
+                          {visibleIds.map(id => {
                             const need = needByItemId.get(id);
                             if (!need) return null;
                             const fallbackGoal =

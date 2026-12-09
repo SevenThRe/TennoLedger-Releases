@@ -4,10 +4,11 @@ import './farmRoutes.css';
 import {fetchJsonCached} from './staticDataCache';
 import Artwork from './Artwork';
 import SearchInput from './SearchInput';
-import FarmWorkflowView from './FarmWorkflowView';
+import FarmWorkflowView, {type WorkflowSourceFilter} from './FarmWorkflowView';
 import StarChart3DCanvas, {type PlanetBadgeSummary} from './StarChart3DCanvas';
 import {useEscapeHandler} from './escapeStack';
 import {useMotionTier} from './useMotionTier';
+import {popoverMotionProps,useMotion} from './MotionProvider';
 import {craftingNames,itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
@@ -284,6 +285,7 @@ export default function FarmRoutes({
   const storageKey = accountStorageKey(preferencesKey, scope);
   const locationName = useDropLocation(en);
   const motion = useMotionTier();
+  const motionState = useMotion();
 
   const [history, dispatchHistory] = useReducer(
     starChartHistoryReducer,
@@ -294,12 +296,50 @@ export default function FarmRoutes({
 
   const [workflowSidebarOpen, setWorkflowSidebarOpen] = useState(true);
   const [starChartPickerOpen, setStarChartPickerOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<WorkflowSourceFilter>('all');
+  const [hideChecked, setHideChecked] = useState(false);
+  const [hideVaulted, setHideVaulted] = useState(false);
   const [filterTab, setFilterTab] = useState<WorkflowTargetFilter>('normal-frame');
   const [unownedOnly, setUnownedOnly] = useState(true);
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerLimit, setPickerLimit] = useState(80);
   const [focusedGoalId, setFocusedGoalId] = useState<string | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (filterMenuRef.current?.contains(target) || filterTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setFilterMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [filterMenuOpen]);
+
+  const activeFilterCount =
+    (sourceFilter !== 'all' ? 1 : 0) +
+    (hideChecked ? 1 : 0) +
+    (hideVaulted ? 1 : 0) +
+    (state.needFilter !== 'hide-common' ? 1 : 0);
+
+  const resetWorkflowFilters = useCallback(() => {
+    setSourceFilter('all');
+    setHideChecked(false);
+    setHideVaulted(false);
+    dispatchHistory({
+      type: 'commit',
+      updater: prev => (prev.needFilter === 'hide-common' ? prev : { ...prev, needFilter: 'hide-common' }),
+    });
+  }, []);
 
   // 3D Star Chart Navigation State
   const [activePlanetKey, setActivePlanetKey] = useState<string | null>(null);
@@ -380,14 +420,19 @@ export default function FarmRoutes({
     setRightDrawer(curr => (curr === 'planet-resources' ? null : curr));
   }, []);
 
-  // Esc backs out step-by-step: pinned node / drawer -> picker -> zoomed planet -> goal focus
+  // Esc backs out step-by-step: filter popover -> pinned node / drawer -> picker -> zoomed planet -> goal focus
   useEscapeHandler(
-    selectedNodeId !== null ||
+    filterMenuOpen ||
+      selectedNodeId !== null ||
       rightDrawer !== null ||
       starChartPickerOpen ||
       activePlanetKey !== null ||
       focusedGoalId !== null,
     () => {
+      if (filterMenuOpen) {
+        setFilterMenuOpen(false);
+        return;
+      }
       if (selectedNodeId !== null) {
         setSelectedNodeId(null);
         return;
@@ -1383,28 +1428,36 @@ export default function FarmRoutes({
               className={'wfToolBtn' + (workflowSidebarOpen ? ' is-active' : '')}
               onClick={() => setWorkflowSidebarOpen(v => !v)}
             >
-              <img src="/reference/ui/filter.png" alt="" />
+              <img src="/reference/ui/book.png" alt="" />
               <span>{L('目标池', 'Targets')}</span>
               <em>{state.selectedIds.length}</em>
             </button>
             <button
+              ref={filterTriggerRef}
               type="button"
-              className="wfToolBtn"
-              disabled={favoriteCount === 0}
-              onClick={() => applyPreset('favorites')}
+              className={
+                'wfToolBtn' +
+                (filterMenuOpen || activeFilterCount > 0 ? ' is-active' : '')
+              }
+              aria-expanded={filterMenuOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFilterMenuOpen(v => !v)}
             >
-              <img src="/reference/ui/star2.png" alt="" />
-              <span>{L('收藏', 'Favs')}</span>
-              {favoriteCount > 0 && <em>{favoriteCount}</em>}
+              <img src="/reference/ui/filter.png" alt="" />
+              <span>{L('筛选', 'Filters')}</span>
+              {activeFilterCount > 0 && <em>{activeFilterCount}</em>}
             </button>
-            <button type="button" className="wfToolBtn" onClick={() => applyPreset('normal-frames')}>
-              <img src="/reference/ui/warframe.png" alt="" />
-              <span>{L('+普通甲', '+Frames')}</span>
-            </button>
-            <button type="button" className="wfToolBtn" onClick={() => applyPreset('weapons')}>
-              <img src="/reference/ui/primary.png" alt="" />
-              <span>{L('+武器', '+Weapons')}</span>
-            </button>
+            {favoriteCount > 0 && (
+              <button
+                type="button"
+                className="wfToolBtn"
+                onClick={() => applyPreset('favorites')}
+              >
+                <img src="/reference/ui/star2.png" alt="" />
+                <span>{L('导入收藏', 'Favorites')}</span>
+                <em>{favoriteCount}</em>
+              </button>
+            )}
             {state.selectedIds.length > 0 && (
               <button type="button" className="wfToolBtn is-muted" onClick={clearSelection}>
                 <span>{L('清空', 'Clear')}</span>
@@ -1489,6 +1542,147 @@ export default function FarmRoutes({
           </div>
         </div>
 
+        <AnimatePresence>
+          {filterMenuOpen && (
+            <m.div
+              ref={filterMenuRef}
+              key="wf-filter-popover"
+              className="wfFilterPopover"
+              role="dialog"
+              aria-label={L('刷取路线筛选', 'Farm route filters')}
+              {...popoverMotionProps(motionState, 'bottom')}
+            >
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('缺口范围', 'Need Scope')}</span>
+                <div className="wfFilterChips">
+                  {(
+                    [
+                      ['hide-common', L('关键掉落', 'Key drops')],
+                      ['blueprints', L('仅蓝图', 'Blueprints only')],
+                      ['all', L('全部（含常规材料）', 'All (with materials)')],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={'wfFilterChip' + (state.needFilter === mode ? ' is-selected' : '')}
+                      onClick={() => commitState(prev => ({ ...prev, needFilter: mode }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('获取渠道', 'Source Channel')}</span>
+                <div className="wfFilterChips">
+                  {(
+                    [
+                      ['all', L('全部渠道', 'All sources')],
+                      ['planet', L('星图任务', 'Star Chart')],
+                      ['live', L('实时事件 / 裂缝 / 重生', 'Live / Fissures / Aya')],
+                      ['prep', L('商城 / 道场 / 商店', 'Market / Dojo / Vendors')],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={'wfFilterChip' + (sourceFilter === mode ? ' is-selected' : '')}
+                      onClick={() => setSourceFilter(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="wfFilterGroup">
+                <span className="wfFilterGroupLabel">{L('显示选项', 'Display')}</span>
+                <div className="wfFilterToggles">
+                  <label className="fwCheckToggle">
+                    <input
+                      type="checkbox"
+                      checked={hideChecked}
+                      onChange={e => setHideChecked(e.target.checked)}
+                    />
+                    <span className="fwCheckBox" aria-hidden="true" />
+                    <span>{L('隐藏已完成项', 'Hide completed')}</span>
+                  </label>
+                  <label className="fwCheckToggle">
+                    <input
+                      type="checkbox"
+                      checked={hideVaulted}
+                      onChange={e => setHideVaulted(e.target.checked)}
+                    />
+                    <span className="fwCheckBox" aria-hidden="true" />
+                    <span>{L('隐藏已入库 Prime', 'Hide vaulted Primes')}</span>
+                  </label>
+                </div>
+              </div>
+
+              {activeFilterCount > 0 && (
+                <div className="wfFilterFooter">
+                  <button
+                    type="button"
+                    className="wfResetInlineBtn"
+                    onClick={() => {
+                      resetWorkflowFilters();
+                      setFilterMenuOpen(false);
+                    }}
+                  >
+                    {L('重置筛选', 'Reset filters')}
+                  </button>
+                </div>
+              )}
+            </m.div>
+          )}
+        </AnimatePresence>
+
+        {(sourceFilter !== 'all' || hideChecked || hideVaulted) && (
+          <div className="wfActiveFiltersBar">
+            {sourceFilter !== 'all' && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setSourceFilter('all')}
+              >
+                <span>
+                  {sourceFilter === 'planet'
+                    ? L('渠道: 星图任务', 'Source: Star Chart')
+                    : sourceFilter === 'live'
+                      ? L('渠道: 实时事件', 'Source: Live Events')
+                      : L('渠道: 商城与商店', 'Source: Vendors & Dojo')}
+                </span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            {hideChecked && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setHideChecked(false)}
+              >
+                <span>{L('隐藏已完成', 'Hide completed')}</span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            {hideVaulted && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() => setHideVaulted(false)}
+              >
+                <span>{L('隐藏已入库', 'Hide vaulted')}</span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
+            <button type="button" className="wfActiveClear" onClick={resetWorkflowFilters}>
+              {L('清除筛选', 'Clear filters')}
+            </button>
+          </div>
+        )}
+
         <div className="wfBody">
           {workflowSidebarOpen && <div className="wfSidebar">{renderCatalogBody()}</div>}
           <FarmWorkflowView
@@ -1496,6 +1690,9 @@ export default function FarmRoutes({
             workflow={workflow}
             needByItemId={needByItemId}
             focusedGoalId={focusedGoalId}
+            sourceFilter={sourceFilter}
+            hideChecked={hideChecked}
+            hideVaulted={hideVaulted}
             pushingTodo={pushingTodo}
             displayName={displayName}
             locationName={locationName}
@@ -1508,6 +1705,7 @@ export default function FarmRoutes({
             onMoveStop={moveStopOrder}
             onPushStopsToHud={stops => void pushStopsToTodoHud(stops)}
             onJumpToPlanet3D={jumpToPlanet3D}
+            onResetFilters={resetWorkflowFilters}
           />
         </div>
       </section>
@@ -1813,24 +2011,17 @@ export default function FarmRoutes({
             <div className="scDrawerHead">
               <strong>{L('规划目标池', 'Target Pool')}</strong>
               <div className="scPresetRow">
-                <button
-                  type="button"
-                  className="scMiniPreset"
-                  disabled={favoriteCount === 0}
-                  title={L('导入收藏', 'Load favorites')}
-                  onClick={() => applyPreset('favorites')}
-                >
-                  <img src="/reference/ui/star2.png" alt="" />
-                  <span>{L('收藏', 'Fav')}</span>
-                </button>
-                <button type="button" className="scMiniPreset" onClick={() => applyPreset('normal-frames')}>
-                  <img src="/reference/ui/warframe.png" alt="" />
-                  <span>{L('+甲', '+WF')}</span>
-                </button>
-                <button type="button" className="scMiniPreset" onClick={() => applyPreset('weapons')}>
-                  <img src="/reference/ui/primary.png" alt="" />
-                  <span>{L('+武器', '+Wep')}</span>
-                </button>
+                {favoriteCount > 0 && (
+                  <button
+                    type="button"
+                    className="scMiniPreset"
+                    title={L('导入收藏', 'Load favorites')}
+                    onClick={() => applyPreset('favorites')}
+                  >
+                    <img src="/reference/ui/star2.png" alt="" />
+                    <span>{L('收藏', 'Fav')}</span>
+                  </button>
+                )}
                 {state.selectedIds.length > 0 && (
                   <button type="button" className="scMiniPreset is-muted" onClick={clearSelection}>
                     {L('清空', 'Clr')}

@@ -141,7 +141,27 @@ test('circuitWarframeProgress tracks owned, crafting, and partial blueprint/buil
  const partCrafting=circuitWarframeProgress(partCraftSnap,trinity,byId,partCraftIdx,now,false);
  assert.equal(partCrafting.tone,'crafting');
  assert.equal(partCrafting.fillPercent,75);
+ assert.equal(partCrafting.partClaimable,false);
+ assert.equal(partCrafting.partActivelyCrafting,true);
  assert.equal(partCrafting.parts.find(p=>p.kind==='chassis')?.state,'crafting');
+
+ // Part ready to claim in Foundry (Systems finished + Blueprint + Neuroptics built) -> claimable, not actively crafting
+ const partClaimSnap={
+  counts:{
+   '/Lotus/Types/Recipes/WarframeRecipes/TrinityBlueprint':1,
+   '/Lotus/Types/Recipes/WarframeRecipes/TrinityHelmetComponent':1,
+  },
+  pendingRecipeEntries:[
+   {itemType:'/Lotus/Types/Recipes/WarframeRecipes/TrinitySystemsBlueprint',completionAt:'2026-06-01T10:00:00Z'},
+  ],
+ };
+ const partClaimIdx=buildFoundryCraftIndex(catalog,partClaimSnap,now);
+ const partClaimable=circuitWarframeProgress(partClaimSnap,trinity,byId,partClaimIdx,now,false);
+ assert.equal(partClaimable.tone,'claimable');
+ assert.equal(partClaimable.fillPercent,75);
+ assert.equal(partClaimable.partClaimable,true);
+ assert.equal(partClaimable.partActivelyCrafting,false);
+ assert.equal(partClaimable.parts.find(p=>p.kind==='systems')?.state,'claimable');
 
  // Warframe directly crafting in Foundry -> crafting tone with craft percentage
  const frameCraftSnap={
@@ -201,4 +221,15 @@ test('circuitIncarnonProgress distinguishes installed, adapter owned, and host w
 test('WorldCycles maps Zariman to ZarimanSyndicate emblem instead of generic world globe',()=>{
  const src=readFileSync(new URL('../src/WorldCycles.tsx',import.meta.url),'utf8');
  assert.match(src,/zariman:\s*'\/syndicates\/ZarimanSyndicate\.png'/);
+});
+
+test('CircuitPanel uses Duviri/Steel Path icons, distinguishes claimable parts, and avoids prime.png for Incarnon adapters',()=>{
+ const src=readFileSync(new URL('../src/CircuitPanel.tsx',import.meta.url),'utf8');
+ assert.match(src,/\/reference\/ui\/duviriCircuit\.png/);
+ assert.match(src,/\/reference\/ui\/warframe\.png/);
+ assert.match(src,/\/reference\/ui\/expert\.png/);
+ assert.match(src,/部件待领取/);
+ assert.match(src,/Part ready to claim/);
+ assert.match(src,/circuitPartBar/);
+ assert.equal(src.includes('/reference/ui/prime.png'),false);
 });

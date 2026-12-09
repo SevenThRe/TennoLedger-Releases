@@ -1,7 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {groupRailFissures,railTime,worldResetTimes} from '../src/worldRailModel.ts';
+import {
+ WORLD_RAIL_COLLAPSED_KEY,
+ groupRailFissures,
+ railTime,
+ readWorldRailCollapsed,
+ worldResetTimes,
+ writeWorldRailCollapsed,
+} from '../src/worldRailModel.ts';
 import {FISSURE_RULE_MODES,matchesFissure,missionZh,type WorldEvent} from '../src/worldModel.ts';
 test('fissures group by relic tier, retaining mission order and unknown groups',()=>{
  const rows=[['a','Axi'],['b','Lith'],['c','Axi'],['d','Omnia'],['e','unknown']].map(([id,tier])=>({id,tier} as WorldEvent));
@@ -29,4 +36,25 @@ test('sortie follows Eastern noon in both seasons and across DST transition',()=
  assert.equal(railTime('invalid',0),'—');
  assert.equal(railTime(90061000,0),'1d 1h');
  assert.equal(railTime(359000,0),'5m 59s');
+});
+test('WorldRail stays expanded by default on foundry, mastery, inventory, and routine pages',()=>{
+ const store=new Map<string,string>([[WORLD_RAIL_COLLAPSED_KEY,'true']]);
+ const storage={
+  getItem:(k:string)=>store.get(k)??null,
+  setItem:(k:string,v:string)=>{store.set(k,v);},
+  removeItem:(k:string)=>{store.delete(k);},
+ };
+ for(const page of ['foundry','mastery','inventory','routine']){
+  assert.equal(readWorldRailCollapsed(storage,page),false,`${page} must start expanded despite legacy global collapse`);
+  writeWorldRailCollapsed(storage,page,true);
+  assert.equal(readWorldRailCollapsed(storage,page),false,`${page} must not stay collapsed across navigation`);
+ }
+ writeWorldRailCollapsed(storage,'rivens',true);
+ assert.equal(readWorldRailCollapsed(storage,'rivens'),true);
+ assert.equal(readWorldRailCollapsed(storage,'analytics'),false);
+ assert.equal(readWorldRailCollapsed(storage,'foundry'),false);
+ assert.equal(readWorldRailCollapsed(storage,'mastery'),false);
+ writeWorldRailCollapsed(storage,'rivens',false);
+ assert.equal(readWorldRailCollapsed(storage,'rivens'),false);
+ assert.equal(store.has(WORLD_RAIL_COLLAPSED_KEY),false);
 });

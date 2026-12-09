@@ -27,3 +27,49 @@ export function worldResetTimes(now:number){
  for(let i=0;i<3;i++){const part=easternParts(sortie);sortie+=noon-Date.UTC(part.year,part.month-1,part.day,part.hour,part.minute,part.second);}
  return {daily,weekly,sortie};
 }
+
+export const WORLD_RAIL_COLLAPSED_KEY='tennoledger.ui.worldRailCollapsed.v1';
+export const WORLD_RAIL_PAGE_COLLAPSED_KEY='tennoledger.ui.worldRailCollapsed.v2';
+export const WORLD_RAIL_DEFAULT_EXPANDED_PAGES:ReadonlySet<string>=new Set(['foundry','mastery','inventory','routine']);
+
+export function isWorldRailDefaultExpandedPage(page?:string):boolean{
+ return typeof page==='string'&&WORLD_RAIL_DEFAULT_EXPANDED_PAGES.has(page);
+}
+
+function readPageCollapseMap(storage:Pick<Storage,'getItem'>|null|undefined):Record<string,boolean>{
+ if(!storage)return {};
+ try{
+  const raw=storage.getItem(WORLD_RAIL_PAGE_COLLAPSED_KEY);
+  if(!raw)return {};
+  const parsed=JSON.parse(raw);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return {};
+  const out:Record<string,boolean>={};
+  for(const [k,v] of Object.entries(parsed)){
+   if(typeof v==='boolean')out[k]=v;
+  }
+  return out;
+ }catch{
+  return {};
+ }
+}
+
+export function readWorldRailCollapsed(storage:Pick<Storage,'getItem'>|null|undefined,page?:string):boolean{
+ if(isWorldRailDefaultExpandedPage(page))return false;
+ if(!page)return false;
+ return readPageCollapseMap(storage)[page]===true;
+}
+
+export function writeWorldRailCollapsed(
+ storage:Pick<Storage,'getItem'|'setItem'|'removeItem'>|null|undefined,
+ page:string|undefined,
+ collapsed:boolean,
+):void{
+ if(!storage)return;
+ try{
+  if(!collapsed)storage.removeItem(WORLD_RAIL_COLLAPSED_KEY);
+  if(!page||isWorldRailDefaultExpandedPage(page))return;
+  const map=readPageCollapseMap(storage);
+  map[page]=collapsed;
+  storage.setItem(WORLD_RAIL_PAGE_COLLAPSED_KEY,JSON.stringify(map));
+ }catch{}
+}

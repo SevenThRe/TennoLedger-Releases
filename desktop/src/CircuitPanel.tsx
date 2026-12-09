@@ -12,6 +12,7 @@ import {
 } from './circuitStatus';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {buildFoundryCraftIndex} from './pendingFoundryModel';
+import {evaluateCircuitTrackProgress,evaluateRoutineUnlocks} from './routineModel';
 import {fetchJsonCached} from './staticDataCache';
 import {computeTooltipPosition} from './filterModel';
 import {popoverMotionProps,useMotion} from './MotionProvider';
@@ -46,14 +47,52 @@ function warframeSummaryBadge(p:CircuitWarframeProgress,en:boolean):{label:strin
  if(p.mastered)return {label:en?'Mastered':'已精通',tone:'complete'};
  if(p.subsumed)return {label:en?'Subsumed':'已吞噬',tone:'complete'};
  if(p.owned)return {label:en?'Owned':'已拥有',tone:'owned'};
- if(p.craftPhase==='claimable')return {label:en?'Ready to claim':'待领取',tone:'claimable'};
+ if(p.craftPhase==='claimable')return {label:en?'Ready to claim':'本体待领取',tone:'claimable'};
  if(p.craftPhase==='crafting'||p.craftPhase==='unknown'){
   return {label:p.craftRemainingText?(en?`Crafting · ${p.craftRemainingText}`:`锻造中 · ${p.craftRemainingText}`):(en?'Crafting':'锻造中'),tone:'crafting'};
  }
- if(p.partCrafting)return {label:en?`Parts crafting (${p.ownedPartsCount}/${p.totalPartsCount})`:`部件锻造中 (${p.ownedPartsCount}/${p.totalPartsCount})`,tone:'crafting'};
+ if(p.partClaimable&&p.partActivelyCrafting)return {label:en?`Parts ready / crafting (${p.ownedPartsCount}/${p.totalPartsCount})`:`部件待领 / 锻造中 (${p.ownedPartsCount}/${p.totalPartsCount})`,tone:'claimable'};
+ if(p.partClaimable)return {label:en?`Part ready to claim (${p.ownedPartsCount}/${p.totalPartsCount})`:`部件待领取 (${p.ownedPartsCount}/${p.totalPartsCount})`,tone:'claimable'};
+ if(p.partActivelyCrafting)return {label:en?`Parts crafting (${p.ownedPartsCount}/${p.totalPartsCount})`:`部件锻造中 (${p.ownedPartsCount}/${p.totalPartsCount})`,tone:'crafting'};
  if(p.totalPartsCount>0&&p.ownedPartsCount===p.totalPartsCount)return {label:en?`All parts ready (${p.totalPartsCount}/${p.totalPartsCount})`:`部件齐全 (${p.totalPartsCount}/${p.totalPartsCount})`,tone:'ready'};
- if(p.ownedPartsCount>0)return {label:en?`Parts ${p.ownedPartsCount}/${p.totalPartsCount} · ${p.fillPercent}%`:`已有部件 ${p.ownedPartsCount}/${p.totalPartsCount} · ${p.fillPercent}%`,tone:'partial'};
+ if(p.ownedPartsCount>0)return {label:en?`Parts ${p.ownedPartsCount}/${p.totalPartsCount}`:`已有部件 ${p.ownedPartsCount}/${p.totalPartsCount}`,tone:'partial'};
  return {label:en?'Not collected':'未收集',tone:'none'};
+}
+
+function CircuitGlyph({kind,isPart=false}:{kind:'check'|'claimable'|'crafting'|'incarnon';isPart?:boolean}){
+ if(kind==='check'){
+  return (
+   <svg className="circuitGlyphSvg" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M3.6 8.3 6.6 11.3 12.4 5.1" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+   </svg>
+  );
+ }
+ if(kind==='claimable'){
+  return (
+   <svg className="circuitGlyphSvg" viewBox="0 0 22 22" aria-hidden="true">
+    {isPart?(
+     <circle cx="11" cy="11" r="9.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3.2 2.2" opacity="0.82"/>
+    ):(
+     <polygon points="11,1.6 19.4,6.4 19.4,15.6 11,20.4 2.6,15.6 2.6,6.4" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
+    )}
+    <path d="M6.8 11.2 9.7 14.1 15.5 8.1" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"/>
+   </svg>
+  );
+ }
+ if(kind==='crafting'){
+  return (
+   <svg className="circuitGlyphSvg" viewBox="0 0 22 22" aria-hidden="true">
+    <circle cx="11" cy="11" r="8.6" fill="none" stroke="currentColor" strokeWidth="1.5" opacity="0.55" strokeDasharray={isPart?'2.8 2':undefined}/>
+    <path d="M8.1 6.7h5.8M8.1 15.3h5.8M9 6.7v1.7c0 1.1 2 1.8 2 2.6s-2 1.5-2 2.6v1.7M13 6.7v1.7c0 1.1-2 1.8-2 2.6s2 1.5 2 2.6v1.7" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"/>
+   </svg>
+  );
+ }
+ return (
+  <svg className="circuitGlyphSvg" viewBox="0 0 18 18" aria-hidden="true">
+   <polygon points="9,1.8 15.2,9 9,16.2 2.8,9" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
+   <circle cx="9" cy="9" r="2.2" fill="currentColor"/>
+  </svg>
+ );
 }
 
 function incarnonSummaryBadge(p:CircuitIncarnonProgress,en:boolean):{label:string;tone:string}{
@@ -226,6 +265,11 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
 
  const byId=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
  const craftIndex=useMemo(()=>buildFoundryCraftIndex(items,snapshot,now),[items,snapshot,now]);
+ const trackProgress=useMemo(()=>{
+  if(!snapshot?.activity)return null;
+  const unlocks=evaluateRoutineUnlocks(snapshot);
+  return evaluateCircuitTrackProgress(snapshot.activity,unlocks,now);
+ },[snapshot,now]);
 
  const clearHover=useCallback(()=>setHover(null),[]);
  useEffect(()=>{
@@ -244,15 +288,29 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
  return (
   <section className="circuitPanel">
    <header>
-    <b>{en?'The Circuit':'回廊轮换'}</b>
+    <div className="circuitHeaderTitle">
+     <img src="/reference/ui/duviriCircuit.png" alt="" className="circuitHeaderIcon"/>
+     <b>{en?'The Circuit':'回廊轮换'}</b>
+    </div>
     {active&&<time>{countdown(new Date(Number(active.Expiry.$date.$numberLong)).toISOString(),now,en)}</time>}
    </header>
 
    {active?active.CategoryChoices.filter(c=>['EXC_NORMAL','EXC_HARD'].includes(c.Category)).map(c=>{
     const isSteel=c.Category==='EXC_HARD';
+    const track=trackProgress?(isSteel?trackProgress.steelPath:trackProgress.normal):null;
     return (
      <div key={c.Category} className="circuitGroup">
-      <h4>{isSteel?(en?'Steel Path · Incarnon':'钢铁之路 · 灵化武器'):(en?'Normal · Warframes':'普通 · 战甲')}</h4>
+      <div className="circuitGroupHead">
+       <h4>
+        <img src={isSteel?'/reference/ui/expert.png':'/reference/ui/warframe.png'} alt="" className="circuitGroupIcon"/>
+        <span>{isSteel?(en?'Steel Path · Incarnon':'钢铁之路 · 灵化武器'):(en?'Normal · Warframes':'普通 · 战甲')}</span>
+       </h4>
+       {track?.known&&(
+        <span className={'circuitTrackPill'+(track.completed?' is-done':'')}>
+         {track.completedTiers}/{track.tierCount}
+        </span>
+       )}
+      </div>
       <div className={'circuitChoices '+(isSteel?'is-steel':'is-normal')}>
        {c.Choices.map(rawName=>{
         const item=resolveCircuitCatalogItem(items,rawName,isSteel);
@@ -266,6 +324,8 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
         const tone=wf?wf.tone:inc?.tone??'none';
         const isOwned=wf?(wf.owned||wf.complete):Boolean(inc&&(inc.installed||inc.adapterOwned));
         const fillStyle={'--circuit-fill':String(Math.max(0,Math.min(1,fillPercent/100)))} as CSSProperties;
+        const showPartBar=Boolean(wf&&!wf.complete&&!wf.owned&&!wf.craftPhase&&wf.parts.length>0);
+        const showCraftBar=Boolean(wf&&!wf.complete&&!wf.owned&&wf.craftPhase==='crafting'&&wf.craftPercent!==null);
 
         const progressTag=wf&&!wf.complete&&!wf.owned&&!wf.craftPhase&&wf.totalPartsCount>0&&wf.ownedPartsCount>0
          ?`${wf.ownedPartsCount}/${wf.totalPartsCount}`
@@ -295,7 +355,7 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
          <div
           key={rawName}
           tabIndex={0}
-          className={'circuitCard tone-'+tone+(isOwned?' owned':'')+(fillPercent>0&&fillPercent<100?' is-partial-fill':'')}
+          className={'circuitCard tone-'+tone+(isOwned?' owned':'')+(isSteel?' is-incarnon':' is-warframe')}
           style={fillStyle}
           aria-label={ariaParts.join(' · ')}
           onMouseEnter={e=>openHover(e.currentTarget)}
@@ -303,32 +363,36 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
           onFocus={e=>openHover(e.currentTarget)}
           onBlur={clearHover}
          >
-          {fillPercent>0&&<span className="circuitFill" aria-hidden="true"/>}
-
           {progressTag&&<span className="circuitProgressPill">{progressTag}</span>}
 
           <div className="circuitBadges">
            {wf?.mastered&&<img src="/reference/ui/mastered_laurel.png" alt={en?'Mastered':'已精通'}/>}
            {wf?.subsumed&&<img src="/reference/ui/helminth.png" alt={en?'Subsumed':'已吞噬'}/>}
            {wf&&!wf.complete&&wf.owned&&(
-            <span className="circuitStatusBadge is-owned" aria-label={en?'Owned':'已拥有'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+            <span className="circuitStatusBadge is-owned" aria-label={en?'Owned':'已拥有'}><CircuitGlyph kind="check"/></span>
            )}
-           {wf&&!wf.complete&&!wf.owned&&(wf.craftPhase==='claimable'||tone==='claimable')&&(
-            <span className="circuitStatusBadge is-claimable" aria-label={en?'Ready to claim':'待领取'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+           {wf&&!wf.complete&&!wf.owned&&wf.craftPhase==='claimable'&&(
+            <span className="circuitStatusBadge is-claimable" aria-label={en?'Ready to claim':'本体待领取'}><CircuitGlyph kind="claimable"/></span>
            )}
-           {wf&&!wf.complete&&!wf.owned&&(wf.craftPhase==='crafting'||wf.craftPhase==='unknown'||(wf.partCrafting&&tone==='crafting'))&&(
-            <span className="circuitStatusBadge is-crafting" aria-label={en?'Crafting':'锻造中'}><img src="/reference/ui/wrench.png" alt="" className="circuitUiIcon"/></span>
+           {wf&&!wf.complete&&!wf.owned&&(wf.craftPhase==='crafting'||wf.craftPhase==='unknown')&&(
+            <span className="circuitStatusBadge is-crafting" aria-label={en?'Crafting':'本体锻造中'}><CircuitGlyph kind="crafting"/></span>
+           )}
+           {wf&&!wf.complete&&!wf.owned&&!wf.craftPhase&&wf.partClaimable&&(
+            <span className="circuitStatusBadge is-part-claimable" aria-label={en?'Part ready to claim':'部件待领取'}><CircuitGlyph kind="claimable" isPart/></span>
+           )}
+           {wf&&!wf.complete&&!wf.owned&&!wf.craftPhase&&!wf.partClaimable&&wf.partActivelyCrafting&&(
+            <span className="circuitStatusBadge is-part-crafting" aria-label={en?'Parts crafting':'部件锻造中'}><CircuitGlyph kind="crafting" isPart/></span>
            )}
            {inc?.installed&&(
-            <span className="circuitStatusBadge is-complete" aria-label={en?'Incarnon installed':'已安装灵化'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+            <span className="circuitStatusBadge is-complete" aria-label={en?'Incarnon installed':'已安装灵化'}><CircuitGlyph kind="check"/></span>
            )}
            {inc&&!inc.installed&&inc.adapterOwned&&(
-            <span className="circuitStatusBadge is-owned" aria-label={en?'Adapter owned':'拥有灵化之源'}>
-             {inc.adapterCount>1?`×${inc.adapterCount}`:<img src="/reference/ui/prime.png" alt="" className="circuitUiIcon"/>}
+            <span className="circuitStatusBadge is-incarnon-owned" aria-label={en?'Adapter owned':'拥有灵化之源'}>
+             {inc.adapterCount>1?`×${inc.adapterCount}`:<CircuitGlyph kind="incarnon"/>}
             </span>
            )}
            {inc&&!inc.installed&&!inc.adapterOwned&&inc.weaponCrafting&&(
-            <span className="circuitStatusBadge is-crafting" aria-label={en?'Weapon crafting':'武器锻造中'}><img src="/reference/ui/wrench.png" alt="" className="circuitUiIcon"/></span>
+            <span className="circuitStatusBadge is-part-crafting" aria-label={en?'Host weapon crafting':'适用武器锻造中'}><CircuitGlyph kind="crafting" isPart/></span>
            )}
           </div>
 
@@ -336,6 +400,20 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
            <Artwork item={item}/>
           </div>
           <span className="circuitLabel">{displayName}</span>
+
+          {showPartBar&&wf&&(
+           <div className="circuitPartBar" aria-hidden="true">
+            {wf.parts.map(part=>(
+             <i key={part.id} className={'circuitPartSeg is-'+part.state}/>
+            ))}
+           </div>
+          )}
+
+          {showCraftBar&&wf&&wf.craftPercent!==null&&(
+           <div className="circuitCraftBar" aria-hidden="true">
+            <span className="circuitCraftBarFill" style={{transform:`scaleX(${Math.max(0.05,Math.min(1,wf.craftPercent/100))})`}}/>
+           </div>
+          )}
          </div>
         );
        })}

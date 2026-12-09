@@ -16,6 +16,20 @@
   border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
 }
 
+.circuitHeaderTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.circuitHeaderIcon {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  flex: none;
+}
+
 .circuitPanel > header b {
   font-size: 13px;
   font-weight: 600;
@@ -35,12 +49,50 @@
   gap: 6px;
 }
 
+.circuitGroupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .circuitPanel .circuitGroup h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   margin: 0;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.circuitGroupIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+  opacity: 0.9;
+}
+
+.circuitTrackPill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 21, 36, 0.72);
+  color: var(--color-navigation-hover, #b8c4db);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.circuitTrackPill.is-done {
+  border-color: rgba(107, 201, 153, 0.45);
+  background: rgba(51, 158, 107, 0.16);
+  color: #86efac;
 }
 
 .circuitPanel .circuitChoices {
@@ -65,20 +117,25 @@
   gap: 4px;
   min-width: 0;
   min-height: 82px;
-  padding: 10px 5px 7px;
-  border-radius: 9px;
+  padding: 9px 4px 7px;
+  border-radius: 8px;
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
   background: var(--color-bg-1, #101522);
   overflow: hidden;
   cursor: default;
   text-align: center;
   isolation: isolate;
-  transition: border-color var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) ease;
+  transition: border-color var(--motion-t1-fast, 110ms) ease, background-color var(--motion-t1-fast, 110ms) ease;
 }
 
 .circuitPanel .circuitChoices.is-normal .circuitCard {
-  min-height: 88px;
-  padding: 12px 6px 8px;
+  min-height: 90px;
+  padding: 12px 6px 9px;
+}
+
+.circuitPanel .circuitChoices.is-steel .circuitCard {
+  min-height: 78px;
+  padding: 8px 3px 6px;
 }
 
 .circuitPanel .circuitCard:hover,
@@ -91,86 +148,107 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, transparent);
 }
 
-/* Bottom-up percentage fill layer (compositor-only transform) */
-.circuitFill {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  transform-origin: bottom center;
-  transform: scaleY(var(--circuit-fill, 0));
-  transition: transform var(--motion-t1-base, 180ms) var(--ease-out-expo, ease);
-}
-
+/* Foundry-aligned subtle card washes (no mid-portrait water-tank cutline) */
 .circuitCard.tone-complete {
-  border-color: rgba(74, 222, 128, 0.42);
+  border-color: rgba(107, 201, 153, 0.45);
+  background: linear-gradient(180deg, rgba(51, 158, 107, 0.12), rgba(51, 158, 107, 0.2)), var(--color-bg-1, #101522);
 }
 
-.circuitCard.tone-complete .circuitFill {
-  background: linear-gradient(180deg, rgba(34, 197, 94, 0.24), rgba(22, 163, 74, 0.34));
+.circuitCard.is-warframe.tone-owned {
+  border-color: rgba(107, 201, 153, 0.38);
+  background: linear-gradient(180deg, rgba(51, 158, 107, 0.1), rgba(51, 158, 107, 0.17)), var(--color-bg-1, #101522);
 }
 
-.circuitCard.tone-owned {
-  border-color: rgba(45, 212, 191, 0.45);
-}
-
-.circuitCard.tone-owned .circuitFill {
-  background: linear-gradient(180deg, rgba(20, 184, 166, 0.22), rgba(13, 148, 136, 0.34));
+.circuitCard.is-incarnon.tone-owned {
+  border-color: rgba(103, 232, 249, 0.44);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.1), rgba(34, 211, 238, 0.18)), var(--color-bg-1, #101522);
 }
 
 .circuitCard.tone-claimable {
-  border-color: rgba(250, 204, 21, 0.5);
+  border-color: rgba(233, 185, 73, 0.56);
+  background: linear-gradient(180deg, rgba(233, 185, 73, 0.08), rgba(233, 185, 73, 0.16)), var(--color-bg-1, #101522);
 }
 
-.circuitCard.tone-claimable .circuitFill {
-  background: linear-gradient(180deg, rgba(234, 179, 8, 0.24), rgba(202, 138, 4, 0.34));
+.circuitCard.is-warframe.tone-crafting {
+  border-color: rgba(108, 168, 245, 0.5);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), rgba(56, 189, 248, 0.16)), var(--color-bg-1, #101522);
 }
 
-.circuitCard.tone-crafting {
-  border-color: rgba(251, 191, 36, 0.42);
-}
-
-.circuitCard.tone-crafting .circuitFill {
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.36));
+.circuitCard.is-incarnon.tone-crafting {
+  border-color: rgba(108, 168, 245, 0.42);
 }
 
 .circuitCard.tone-ready {
-  border-color: rgba(56, 189, 248, 0.48);
+  border-color: rgba(56, 189, 248, 0.46);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), rgba(56, 189, 248, 0.14)), var(--color-bg-1, #101522);
 }
 
-.circuitCard.tone-ready .circuitFill {
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.22), rgba(14, 165, 233, 0.32));
+.circuitCard.is-warframe.tone-partial {
+  border-color: rgba(129, 140, 248, 0.34);
 }
 
-.circuitCard.tone-partial {
-  border-color: rgba(129, 140, 248, 0.36);
+.circuitCard.is-incarnon.tone-partial {
+  border-color: rgba(148, 163, 184, 0.32);
 }
 
-.circuitCard.tone-partial .circuitFill {
-  background: linear-gradient(180deg, rgba(129, 140, 248, 0.34), rgba(99, 102, 241, 0.24));
-}
-
-.circuitCard.is-partial-fill .circuitFill::before {
-  content: '';
+/* Segmented 4-part Warframe progress bar along bottom edge */
+.circuitPartBar {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  background: currentColor;
-  opacity: 0.72;
+  left: 5px;
+  right: 5px;
+  bottom: 3px;
+  z-index: 2;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  height: 3px;
+  pointer-events: none;
 }
 
-.circuitCard.tone-crafting.is-partial-fill .circuitFill {
-  color: #fbbf24;
+.circuitPartSeg {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
 }
 
-.circuitCard.tone-claimable.is-partial-fill .circuitFill {
-  color: #facc15;
+.circuitPartSeg.is-built {
+  background: #4ade80;
 }
 
-.circuitCard.tone-partial.is-partial-fill .circuitFill {
-  color: #a5b4fc;
+.circuitPartSeg.is-claimable {
+  background: #e9b949;
+}
+
+.circuitPartSeg.is-crafting {
+  background: #38bdf8;
+}
+
+.circuitPartSeg.is-blueprint {
+  background: #60a5fa;
+}
+
+.circuitCraftBar {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 3px;
+  z-index: 2;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(108, 168, 245, 0.22);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.circuitCraftBarFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb, #38bdf8);
+  transform-origin: left center;
 }
 
 /* Corner indicators */
@@ -199,9 +277,14 @@
   border-color: rgba(56, 189, 248, 0.4);
 }
 
+.circuitCard.tone-claimable .circuitProgressPill {
+  color: #f5d57a;
+  border-color: rgba(233, 185, 73, 0.48);
+}
+
 .circuitCard.tone-crafting .circuitProgressPill {
-  color: #fde68a;
-  border-color: rgba(251, 191, 36, 0.4);
+  color: #a9d0ff;
+  border-color: rgba(108, 168, 245, 0.45);
 }
 
 .circuitPanel .circuitBadges {
@@ -226,10 +309,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: 5px;
+  border: 1px solid transparent;
   font-size: 9.5px;
   font-weight: 700;
   line-height: 1;
@@ -238,19 +322,42 @@
 }
 
 .circuitStatusBadge.is-complete {
-  background: #16a34a;
+  background: rgba(22, 101, 52, 0.92);
+  border-color: rgba(107, 201, 153, 0.65);
+  color: #86efac;
 }
 
 .circuitStatusBadge.is-owned {
-  background: #0d9488;
+  background: rgba(22, 101, 52, 0.86);
+  border-color: rgba(107, 201, 153, 0.55);
+  color: #86efac;
 }
 
-.circuitStatusBadge.is-crafting {
-  background: #d97706;
+.circuitStatusBadge.is-incarnon-owned {
+  background: rgba(14, 58, 78, 0.92);
+  border-color: rgba(103, 232, 249, 0.65);
+  color: #67e8f9;
 }
 
-.circuitStatusBadge.is-claimable {
-  background: #ca8a04;
+.circuitStatusBadge.is-crafting,
+.circuitStatusBadge.is-part-crafting {
+  background: rgba(24, 54, 92, 0.92);
+  border-color: rgba(108, 168, 245, 0.65);
+  color: #a9d0ff;
+}
+
+.circuitStatusBadge.is-claimable,
+.circuitStatusBadge.is-part-claimable {
+  background: rgba(62, 46, 14, 0.94);
+  border-color: rgba(233, 185, 73, 0.72);
+  color: #f5d57a;
+}
+
+.circuitGlyphSvg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex: none;
 }
 
 .circuitPanel .circuitBadges .circuitStatusBadge img.circuitUiIcon,
@@ -298,15 +405,16 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   width: 100%;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.2;
   color: var(--color-text, #eef2ff);
   word-break: break-word;
 }
 
 .circuitPanel .circuitChoices.is-normal .circuitLabel {
   font-size: 11.5px;
+  line-height: 1.25;
 }
 
 .circuitEmpty {
@@ -403,13 +511,13 @@
 }
 
 .circuitTooltipPill.is-claimable {
-  background: rgba(234, 179, 8, 0.2);
-  color: #fde047;
+  background: rgba(233, 185, 73, 0.2);
+  color: #f5d57a;
 }
 
 .circuitTooltipPill.is-crafting {
-  background: rgba(245, 158, 11, 0.2);
-  color: #fcd34d;
+  background: rgba(108, 168, 245, 0.2);
+  color: #a9d0ff;
 }
 
 .circuitTooltipPill.is-ready {
@@ -483,15 +591,15 @@
 
 .circuitTooltipCraft.is-crafting,
 .circuitTooltipCraft.is-unknown {
-  background: rgba(245, 158, 11, 0.15);
-  border: 1px solid rgba(245, 158, 11, 0.34);
-  color: #fde68a;
+  background: rgba(108, 168, 245, 0.16);
+  border: 1px solid rgba(108, 168, 245, 0.38);
+  color: #a9d0ff;
 }
 
 .circuitTooltipCraft.is-claimable {
-  background: rgba(234, 179, 8, 0.18);
-  border: 1px solid rgba(234, 179, 8, 0.4);
-  color: #fef08a;
+  background: rgba(233, 185, 73, 0.18);
+  border: 1px solid rgba(233, 185, 73, 0.44);
+  color: #f5d57a;
 }
 
 .circuitTooltipSection {
@@ -543,11 +651,11 @@
 }
 
 .circuitPartRow.is-claimable .circuitPartDot {
-  background: #facc15;
+  background: #e9b949;
 }
 
 .circuitPartRow.is-crafting .circuitPartDot {
-  background: #f59e0b;
+  background: #38bdf8;
 }
 
 .circuitPartRow.is-blueprint .circuitPartDot {
@@ -583,11 +691,11 @@
 }
 
 .circuitPartRow.is-claimable .circuitPartState {
-  color: #fde047;
+  color: #f5d57a;
 }
 
 .circuitPartRow.is-crafting .circuitPartState {
-  color: #fcd34d;
+  color: #a9d0ff;
 }
 
 .circuitPartRow.is-blueprint .circuitPartState {
@@ -622,11 +730,11 @@
 }
 
 .circuitTooltipBarFill.is-claimable {
-  background: #facc15;
+  background: #e9b949;
 }
 
 .circuitTooltipBarFill.is-crafting {
-  background: #f59e0b;
+  background: #38bdf8;
 }
 
 .circuitTooltipBarFill.is-ready {
@@ -640,4 +748,41 @@
 html[data-custom-theme='true'] .circuitPanel svg,
 html[data-custom-theme='true'] .circuitTooltip svg {
   color: inherit;
+}
+
+html[data-theme-scheme='light'] .circuitTrackPill {
+  background: var(--color-bg-1);
+  border-color: var(--ui-line);
+  color: var(--color-navigation-hover);
+}
+
+html[data-theme-scheme='light'] .circuitTrackPill.is-done {
+  background: color-mix(in srgb, var(--ui-ink-success, #0f663e) 14%, var(--color-bg-1));
+  border-color: color-mix(in srgb, var(--ui-ink-success, #0f663e) 42%, var(--ui-line));
+  color: var(--ui-ink-success, #0f663e);
+}
+
+html[data-theme-scheme='light'] .circuitProgressPill {
+  background: color-mix(in srgb, var(--color-bg-2) 92%, transparent);
+  border-color: var(--ui-line-strong);
+  color: var(--color-text);
+}
+
+html[data-theme-scheme='light'] .circuitPartRow.is-claimable .circuitPartState,
+html[data-theme-scheme='light'] .circuitTooltipPill.is-claimable {
+  color: var(--ui-ink-warning, #7d4a00);
+}
+
+html[data-theme-scheme='light'] .circuitPartRow.is-crafting .circuitPartState,
+html[data-theme-scheme='light'] .circuitTooltipPill.is-crafting {
+  color: #1d4ed8;
+}
+
+html[data-theme-scheme='light'] .circuitPartRow.is-built .circuitPartState,
+html[data-theme-scheme='light'] .circuitTooltipPill.is-complete {
+  color: var(--ui-ink-success, #0f663e);
+}
+
+html[data-theme-scheme='light'] .circuitPartRow.is-blueprint .circuitPartState {
+  color: #1e40af;
 }

@@ -53,6 +53,8 @@ export type CircuitWarframeProgress = {
  craftRemainingText: string | null;
  craftCompletionMs: number | null;
  craftPercent: number | null;
+ partClaimable: boolean;
+ partActivelyCrafting: boolean;
  partCrafting: boolean;
  parts: CircuitPartDetail[];
  ownedPartsCount: number;
@@ -323,6 +325,8 @@ export function circuitWarframeProgress(
   craftRemainingText,
   craftCompletionMs,
   craftPercent: directCraftEst && !directCraftEst.isPart ? directCraftEst.percent : null,
+  partClaimable: anyPartClaimable,
+  partActivelyCrafting: anyPartCrafting,
   partCrafting,
   parts,
   ownedPartsCount,

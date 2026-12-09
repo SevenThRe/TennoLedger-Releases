@@ -4,7 +4,15 @@ import {AnimatePresence,m} from 'motion/react';
 import {popoverMotionProps,useMotion} from './MotionProvider';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import PanelIcon from './PanelIcon';
-import {groupRailFissures,railTime,worldResetTimes} from './worldRailModel';
+import {
+ WORLD_RAIL_COLLAPSED_KEY,
+ WORLD_RAIL_PAGE_COLLAPSED_KEY,
+ groupRailFissures,
+ railTime,
+ readWorldRailCollapsed,
+ worldResetTimes,
+ writeWorldRailCollapsed,
+} from './worldRailModel';
 import {useTranslation} from 'react-i18next';
 import {ArrowRightIcon,ChevronLeftIcon,ChevronRightIcon,OpenInNewWindowIcon} from '@radix-ui/react-icons';
 import {useArbitrations,useWorldNodes} from './useArbitrations';
@@ -38,10 +46,9 @@ import CircuitPanel from './CircuitPanel';
 import WorldCycles from './WorldCycles';
 import WorldRewardSummary from './WorldRewardSummary';
 import './worldRail.css';
-const WORLD_RAIL_COLLAPSED_KEY='tennoledger.ui.worldRailCollapsed.v1';
 const WORLD_RAIL_COLLAPSE_EVENT='tennoledger-world-rail-toggle';
-function readRailCollapsed():boolean{
- try{return localStorage.getItem(WORLD_RAIL_COLLAPSED_KEY)==='true';}catch{return false;}
+function safeStorage():Storage|null{
+ try{return typeof localStorage==='undefined'?null:localStorage;}catch{return null;}
 }
 export type WorldRailProps={view?:'timers'|'fissures';onNavigate?:(page:string)=>void};
 const WORLD_RAIL_NARROW_QUERY='(max-width: 850px)';
@@ -49,12 +56,17 @@ function readIsNarrow():boolean{
  if(typeof window==='undefined'||typeof window.matchMedia!=='function')return false;
  return window.matchMedia(WORLD_RAIL_NARROW_QUERY).matches;
 }
-export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void}){
+export function WorldRailSidebar({page,onNavigate}:{page?:string;onNavigate?:(page:string)=>void}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
- const [collapsed,setCollapsed]=useState<boolean>(readRailCollapsed);
+ const [collapsed,setCollapsed]=useState<boolean>(()=>readWorldRailCollapsed(safeStorage(),page));
  const [isNarrow,setIsNarrow]=useState<boolean>(readIsNarrow);
  const [narrowOpen,setNarrowOpen]=useState<boolean>(()=>readIsNarrow()&&hasPendingInventoryTrade());
  const railRef=useRef<HTMLElement>(null);
+ const pageRef=useRef(page);
+ pageRef.current=page;
+ useEffect(()=>{
+  setCollapsed(readWorldRailCollapsed(safeStorage(),page));
+ },[page]);
  const closeNarrow=()=>{
   setNarrowOpen(false);
   const layout=railRef.current?.closest('.collectionWorldLayout');
@@ -68,8 +80,8 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
   }
   setCollapsed(prev=>{
    const next=!prev;
-   try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,String(next));}catch{}
-   window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:next}}));
+   writeWorldRailCollapsed(safeStorage(),pageRef.current,next);
+   window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:next,page:pageRef.current}}));
    return next;
   });
  };
@@ -91,7 +103,8 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
  },[]);
  useEffect(()=>{
   const onSync=(e:Event)=>{
-   const detail=(e as CustomEvent<{collapsed?:boolean}>).detail;
+   const detail=(e as CustomEvent<{collapsed?:boolean;page?:string}>).detail;
+   if(detail?.page&&detail.page!==pageRef.current)return;
    if(readIsNarrow()){
     if(typeof detail?.collapsed==='boolean')setNarrowOpen(!detail.collapsed);
     else setNarrowOpen(prev=>!prev);
@@ -100,12 +113,14 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
    if(typeof detail?.collapsed==='boolean')setCollapsed(detail.collapsed);
    else setCollapsed(prev=>{
     const next=!prev;
-    try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,String(next));}catch{}
+    writeWorldRailCollapsed(safeStorage(),pageRef.current,next);
     return next;
    });
   };
   const onStorage=(e:StorageEvent)=>{
-   if(e.key===WORLD_RAIL_COLLAPSED_KEY||e.key===null)setCollapsed(readRailCollapsed());
+   if(e.key===WORLD_RAIL_PAGE_COLLAPSED_KEY||e.key===WORLD_RAIL_COLLAPSED_KEY||e.key===null){
+    setCollapsed(readWorldRailCollapsed(safeStorage(),pageRef.current));
+   }
   };
   const onTrade=(e:Event)=>{
    if(!inventoryTradeTarget((e as CustomEvent).detail))return;
@@ -117,8 +132,8 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
    }
    setCollapsed(prev=>{
     if(!prev)return prev;
-    try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,'false');}catch{}
-    window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:false}}));
+    writeWorldRailCollapsed(safeStorage(),pageRef.current,false);
+    window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:false,page:pageRef.current}}));
     return false;
    });
   };

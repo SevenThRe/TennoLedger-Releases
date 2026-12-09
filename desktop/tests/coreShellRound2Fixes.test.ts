@@ -400,6 +400,9 @@ test('R2-UI-03, R2-UI-05, R2-UI-08 & R2-RELIC-09: Light Theme overrides, fissure
   // R2-UI-03 cross-surface Light Theme coverage
   assert.doesNotMatch(rivenCss, /\.rivenPage\{color:#f1f0f9\}/);
   assert.match(rivenCss, /html\[data-theme-scheme=light\] \.rivenPage \.rivenTitle/);
+  assert.match(themeCss, /html\[data-custom-theme=true\] :is\(\.plannerTabs,\.resourceViews,\.shardNavigation,\.rivenTabs\) button:is\(\[aria-selected=true\],\[aria-pressed=true\],\.active,\.selected\)\{background-color:transparent;color:var\(--color-text-bg\)\}/);
+  assert.match(themeCss, /html\[data-theme-scheme=light\] \.resourceViewPill\{background:var\(--color-tab-active\);border-color:var\(--color-tab-hover\)\}/);
+  assert.match(themeCss, /html\[data-theme-scheme=light\] :is\([^\r\n]*\.plannerTabs button\[aria-selected=true\][^\r\n]*\.resourceViews button\[aria-pressed=true\][^\r\n]*\.shardNavigation button\[aria-pressed=true\][^\r\n]*\.rivenTabs button:is\(\.active,\[aria-selected=true\],\[aria-pressed=true\]\)[^\r\n]*\) img:is\(\[src\*="\/reference\/ui\/"\],\[src\*="\/reference\/bounties\/"\]\)\{filter:none\}/);
   assert.match(themeCss, /html\[data-theme-scheme=light\] \.windowContent \.navigationV3 \.accountCard\.cached/);
   assert.match(themeCss, /html\[data-theme-scheme=light\] \.worldPanel \.worldMission\{/);
   assert.match(themeCss, /\.worldTabs small\{color:var\(--color-text-bg,#fff\)/);

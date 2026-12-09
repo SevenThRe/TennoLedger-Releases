@@ -11,7 +11,10 @@ import {useMotionTier} from './useMotionTier';
 import {craftingNames,itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
-import {missionZh} from './worldModel';
+import {active as isWorldEventActive,activeReward,fissureTierLabel,missionZh} from './worldModel';
+import {useWorld} from './WorldProvider';
+import {activeResurgence,resurgenceOffers} from './resurgenceModel';
+import {vendorId} from './vendorCatalogModel';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
 import {showErrorToast,showSuccessToast} from './appToast';
@@ -28,7 +31,10 @@ import {
   buildWorkflowCatalog,
   buildWorkflowSourceIndex,
   suggestAutoGoalIds,
+  type WorkflowBountyCatalogLike,
   type WorkflowItemDetail,
+  type WorkflowLiveBountyReward,
+  type WorkflowLiveWorldInput,
   type WorkflowNeedFilter,
   type WorkflowNeedNode,
   type WorkflowStopNode,
@@ -46,8 +52,10 @@ import {
   missionIconPath,
   normalizeStarChartPlanetKey,
   planetLevelRange,
+  relicEraIconPath,
   STAR_CHART_EXTERNAL_REALMS,
   STAR_CHART_PLANET_BY_KEY,
+  type PlanetLiveFissureInput,
   type PlanetMapNode3D,
 } from './starChartModel';
 
@@ -91,6 +99,7 @@ type ExtraData = {
   itemDetails: Record<string, WorkflowItemDetail>;
   relics: Relic[];
   worldNodes: LocationData | null;
+  bountyCatalog: WorkflowBountyCatalogLike | null;
 };
 
 const EMPTY_EXTRA: ExtraData = {
@@ -99,6 +108,7 @@ const EMPTY_EXTRA: ExtraData = {
   itemDetails: {},
   relics: [],
   worldNodes: null,
+  bountyCatalog: null,
 };
 
 type RightDrawerMode =
@@ -270,6 +280,7 @@ export default function FarmRoutes({
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { scope } = useAccounts();
+  const world = useWorld();
   const storageKey = accountStorageKey(preferencesKey, scope);
   const locationName = useDropLocation(en);
   const motion = useMotionTier();
@@ -516,7 +527,8 @@ export default function FarmRoutes({
       loadJson<{ items?: Record<string, WorkflowItemDetail> }>('/item-details.json'),
       loadJson<{ items?: Relic[] }>('/relic-catalog.json'),
       loadJson<LocationData>('/world-nodes.json'),
-    ]).then(([resourceIndex, details, relics, worldNodes]) => {
+      loadJson<WorkflowBountyCatalogLike>('/bounty-catalog.json'),
+    ]).then(([resourceIndex, details, relics, worldNodes, bountyCatalog]) => {
       if (!live) return;
       setExtra({
         resourceCatalog: resourceIndex,
@@ -524,6 +536,7 @@ export default function FarmRoutes({
         itemDetails: details?.items ?? {},
         relics: Array.isArray(relics?.items) ? relics.items : [],
         worldNodes,
+        bountyCatalog,
       });
       setLoadingExtra(false);
     });
@@ -558,6 +571,103 @@ export default function FarmRoutes({
     [describeItem, allItems, en],
   );
 
+  const liveWorldInput = useMemo<WorkflowLiveWorldInput>(() => {
+    const status = world.status;
+    const now = duviriNow;
+
+    const resurgenceRelicPrices = new Map<string, number>();
+    const activeTrader = activeResurgence(status.primeVaultTraders ?? [], now);
+    if (activeTrader) {
+      const relicById = new Map(extra.relics.map(r => [r.id, r]));
+      for (const offer of resurgenceOffers(activeTrader)) {
+        const price = offer.RegularPrice;
+        if (typeof price === 'number' && price > 0) {
+          resurgenceRelicPrices.set(offer.id, price);
+          const matchedRelic = relicById.get(offer.id);
+          if (matchedRelic) {
+            const baseKey = matchedRelic.base.toLowerCase();
+            const prev = resurgenceRelicPrices.get(baseKey);
+            if (prev === undefined || price < prev) resurgenceRelicPrices.set(baseKey, price);
+          }
+        }
+      }
+    }
+
+    const activeFissures = (status.fissures ?? [])
+      .filter(ev => isWorldEventActive(ev, now) && Boolean(ev.tier))
+      .map(ev => ({
+        node: ev.node,
+        planet: ev.planet,
+        missionType: ev.missionType,
+        tier: ev.tier ?? '',
+        steelPath: ev.steelPath,
+        voidStorm: ev.voidStorm,
+        expiry: ev.expiry,
+      }));
+
+    const activeInvasions = (status.rewardMissions ?? [])
+      .filter(rm => rm.kind === 'invasion' && activeReward(rm, now))
+      .map(rm => ({
+        node: rm.node,
+        planet: rm.planet,
+        missionType: rm.missionType,
+        faction: rm.faction,
+        progressPercent: rm.progressPercent,
+        rewardItemIds: rm.rewards.map(r => r.id).filter(id => id && id !== '@credits'),
+      }))
+      .filter(inv => inv.rewardItemIds.length > 0);
+
+    const syndicatePlanet: Record<string, string> = {
+      CetusSyndicate: 'Earth',
+      SolarisSyndicate: 'Venus',
+      EntratiSyndicate: 'Deimos',
+      ZarimanSyndicate: 'Zariman',
+      EntratiLabSyndicate: 'Entrati Labs',
+      HexSyndicate: 'Hollvania',
+    };
+    const activeBountyRewards = new Map<string, WorkflowLiveBountyReward[]>();
+    for (const syn of status.bounties ?? []) {
+      const planetKey = syndicatePlanet[syn.tag];
+      if (!planetKey) continue;
+      for (const job of syn.jobs ?? []) {
+        const expMs = Date.parse(job.expiry || syn.expiry);
+        if (Number.isFinite(expMs) && expMs <= now) continue;
+        for (const rw of job.rewards ?? []) {
+          if (!rw.itemId) continue;
+          const list = activeBountyRewards.get(rw.itemId) ?? [];
+          list.push({
+            syndicate: syn.tag,
+            planetKey,
+            tierLabelEn: job.tierLabelEn || job.titleEn,
+            tierLabelZh: job.tierLabelZh || job.titleZh,
+            rotation: job.rotation ?? syn.rotation ?? null,
+            expiry: job.expiry || syn.expiry,
+          });
+          activeBountyRewards.set(rw.itemId, list);
+        }
+      }
+    }
+
+    const baroManifestItemIds = new Set<string>();
+    for (const vt of status.voidTraders ?? []) {
+      const act = Number(vt.Activation?.$date?.$numberLong);
+      const exp = Number(vt.Expiry?.$date?.$numberLong);
+      if (Number.isFinite(act) && Number.isFinite(exp) && act <= now && exp > now) {
+        for (const item of vt.Manifest ?? []) {
+          baroManifestItemIds.add(vendorId(item.ItemType));
+        }
+      }
+    }
+
+    return {
+      resurgenceRelicPrices,
+      activeFissures,
+      activeInvasions,
+      activeBountyRewards,
+      baroManifestItemIds,
+    };
+  }, [world.status, extra.relics, duviriNow]);
+
   const sourceIndex = useMemo(
     () =>
       buildWorkflowSourceIndex({
@@ -566,9 +676,11 @@ export default function FarmRoutes({
         mods: catalog,
         relics: extra.relics,
         snapshot,
+        bountyCatalog: extra.bountyCatalog,
+        liveWorld: liveWorldInput,
         translateLocation: locationName,
       }),
-    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot, locationName],
+    [extra.resourceCatalog, extra.itemDetails, catalog, extra.relics, snapshot, extra.bountyCatalog, liveWorldInput, locationName],
   );
 
   const workflowCatalog = useMemo(
@@ -666,12 +778,52 @@ export default function FarmRoutes({
     [stopsByOriginPlanet],
   );
 
+  const matchedLiveFissures = useMemo<PlanetLiveFissureInput[]>(() => {
+    const ownedByEra = new Map<string, { itemIds: Set<string>; relicNames: Set<string> }>();
+    for (const need of workflow.needs) {
+      if (need.checked) continue;
+      if (focusedGoalId && !need.usedByGoalIds.includes(focusedGoalId)) continue;
+      if (need.assignedSource.stationKind === 'relic' && need.assignedSource.relicEra) {
+        const eraKey = need.assignedSource.relicEra.toLowerCase();
+        let entry = ownedByEra.get(eraKey);
+        if (!entry) {
+          entry = { itemIds: new Set(), relicNames: new Set() };
+          ownedByEra.set(eraKey, entry);
+        }
+        entry.itemIds.add(need.itemId);
+        if (need.assignedSource.relicName) entry.relicNames.add(need.assignedSource.relicName);
+      }
+    }
+    if (ownedByEra.size === 0) return [];
+    const out: PlanetLiveFissureInput[] = [];
+    for (const f of liveWorldInput.activeFissures ?? []) {
+      if (f.voidStorm) continue;
+      const hit = ownedByEra.get(f.tier.toLowerCase());
+      if (!hit) continue;
+      const normPlanet = normalizeStarChartPlanetKey(f.planet);
+      if (!normPlanet || !STAR_CHART_PLANET_BY_KEY.has(normPlanet)) continue;
+      out.push({
+        node: f.node,
+        planet: normPlanet,
+        missionType: f.missionType,
+        tier: f.tier,
+        steelPath: f.steelPath,
+        expiry: f.expiry,
+        relicNames: [...hit.relicNames],
+        itemIds: [...hit.itemIds],
+      });
+    }
+    return out;
+  }, [workflow.needs, focusedGoalId, liveWorldInput.activeFissures]);
+
   const planetBadges = useMemo(() => {
     const out = new Map<string, PlanetBadgeSummary>();
     for (const [k, stops] of stopsByOriginPlanet) {
       const ids = new Set<string>();
+      let hasLiveInvasion = false;
       for (const s of stops) {
         for (const id of s.itemIds) ids.add(id);
+        if (s.missions.some(m => m.liveKind === 'invasion')) hasLiveInvasion = true;
       }
       let checked = 0;
       for (const id of ids) {
@@ -681,10 +833,25 @@ export default function FarmRoutes({
         total: ids.size,
         remaining: ids.size - checked,
         allChecked: ids.size > 0 && checked === ids.size,
+        hasLiveInvasion,
       });
     }
+    for (const f of matchedLiveFissures) {
+      const prev = out.get(f.planet);
+      if (prev) {
+        out.set(f.planet, { ...prev, hasLiveFissure: true });
+      } else {
+        const rem = f.itemIds.filter(id => !checkedSet.has(id)).length;
+        out.set(f.planet, {
+          total: f.itemIds.length,
+          remaining: rem,
+          allChecked: rem === 0,
+          hasLiveFissure: rem > 0,
+        });
+      }
+    }
     return out;
-  }, [stopsByOriginPlanet, checkedSet]);
+  }, [stopsByOriginPlanet, checkedSet, matchedLiveFissures]);
 
   const externalRealmStops = useMemo(() => {
     const byRealm: Record<'Duviri' | 'Veil' | 'Hollvania', WorkflowStopNode[]> = {
@@ -716,7 +883,10 @@ export default function FarmRoutes({
   );
 
   const allActiveStops = useMemo(
-    () => workflow.stops.filter(s => s.kind !== 'prep' && (!focusedGoalId || s.goalIds.includes(focusedGoalId))),
+    () =>
+      workflow.stops.filter(
+        s => s.kind !== 'prep' && s.kind !== 'vaulted' && (!focusedGoalId || s.goalIds.includes(focusedGoalId)),
+      ),
     [workflow.stops, focusedGoalId],
   );
 
@@ -734,8 +904,9 @@ export default function FarmRoutes({
       stops: activePlanetStops,
       worldNodes: extra.worldNodes,
       checkedSet,
+      liveFissures: matchedLiveFissures,
     });
-  }, [activePlanetKey, activePlanetStops, extra.worldNodes, checkedSet]);
+  }, [activePlanetKey, activePlanetStops, extra.worldNodes, checkedSet, matchedLiveFissures]);
 
   const selectedPlanetNode = useMemo(
     () => planetNodeMap?.nodes.find(n => n.id === selectedNodeId) ?? null,
@@ -1539,18 +1710,21 @@ export default function FarmRoutes({
             </button>
           )}
 
-          {!activePlanetDef && specialCount > 0 && (
-            <button
-              type="button"
-              className={'scWfBarCell' + (rightDrawer === 'special' ? ' is-active' : '')}
-              title={L('遗物 / 特殊来源', 'Relics / Special')}
-              onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
-            >
-              <img src="/reference/ui/prime.png" alt="" />
-              <span>{L('遗物', 'RELICS')}</span>
-              <b>{specialCount}</b>
-            </button>
-          )}
+          {!activePlanetDef && specialCount > 0 && (() => {
+            const hasAya = specialStops.some(s => s.kind === 'resurgence');
+            return (
+              <button
+                type="button"
+                className={'scWfBarCell' + (rightDrawer === 'special' ? ' is-active' : '')}
+                title={L('遗物 / 阿耶重生 / 入库', 'Relics / Aya / Vaulted')}
+                onClick={() => setRightDrawer(curr => (curr === 'special' ? null : 'special'))}
+              >
+                <img src={hasAya ? '/reference/ui/aya.webp' : '/reference/ui/prime.png'} alt="" />
+                <span>{hasAya ? L('遗物 / 阿耶', 'RELICS · AYA') : L('遗物', 'RELICS')}</span>
+                <b>{specialCount}</b>
+              </button>
+            );
+          })()}
 
           {!activePlanetDef && (() => {
             const hexRealm = STAR_CHART_EXTERNAL_REALMS.find(r => r.key === 'Hollvania');
@@ -1924,7 +2098,11 @@ export default function FarmRoutes({
 
             <div className="scWfPopupBody">
               <div className="scWfPopupMissionLine">
-                <strong>{missionLabel}</strong>
+                <strong>
+                  {node.liveFissure
+                    ? `${fissureTierLabel(node.liveFissure.tier, en)}${en ? ' Fissure' : '裂缝'} · ${missionLabel}`
+                    : missionLabel}
+                </strong>
                 {node.active && (
                   <span className={'scWfPopupTargetBadge' + (node.allChecked ? ' is-done' : '')}>
                     {node.allChecked
@@ -1933,6 +2111,17 @@ export default function FarmRoutes({
                   </span>
                 )}
               </div>
+
+              {node.relicNames && node.relicNames.length > 0 && (
+                <div className="scWfPopupRelicStrip">
+                  {node.relicNames.slice(0, 3).map(rn => (
+                    <span key={rn} className="fwRelicTag">
+                      <img src={relicEraIconPath(rn)} alt="" />
+                      <span>{locationName(rn)}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="scWfPopupFactionLine">
                 <span>{profile.factionLabel}</span>
@@ -2191,14 +2380,29 @@ export default function FarmRoutes({
                                 ? en
                                   ? `${stop.nameEn} · ${need.assignedSource.nodeRaw}`
                                   : `${stop.nameZh} · ${need.assignedSource.nodeRawZh ?? need.assignedSource.nodeRaw}`
-                                : en
-                                  ? locationName(need.assignedSource.nodeRaw)
-                                  : need.assignedSource.nodeRawZh ??
-                                    (need.assignedSource.nodeRaw === 'Duviri'
-                                      ? '双衍王境'
-                                      : locationName(need.assignedSource.nodeRaw))}
+                                : need.assignedSource.stationKind === 'resurgence'
+                                  ? en
+                                    ? `Varzia · ${need.assignedSource.nodeRaw}`
+                                    : `瓦奇娅 · ${need.assignedSource.nodeRawZh ?? locationName(need.assignedSource.nodeRaw)}`
+                                  : en
+                                    ? locationName(need.assignedSource.nodeRaw)
+                                    : need.assignedSource.nodeRawZh ??
+                                      (need.assignedSource.nodeRaw === 'Duviri'
+                                        ? '双衍王境'
+                                        : locationName(need.assignedSource.nodeRaw))}
                             </small>
                           </div>
+                          {need.assignedSource.ayaPrice ? (
+                            <span className="fwAyaTag">
+                              <img src="/reference/ui/aya.webp" alt="" />
+                              <span>{need.assignedSource.ayaPrice}</span>
+                            </span>
+                          ) : need.assignedSource.relicName && rightDrawer === 'special' ? (
+                            <span className="fwRelicTag">
+                              <img src={relicEraIconPath(need.assignedSource.relicEra ?? need.assignedSource.relicName)} alt="" />
+                              <span>{locationName(need.assignedSource.relicName)}</span>
+                            </span>
+                          ) : null}
                           {isSpiralLocked && gateStatus && (
                             <span className="scDuviriLockPill">
                               {`${formatSpiralDuration(gateStatus.waitMs, en)} · ${nextMoodLabel}`}

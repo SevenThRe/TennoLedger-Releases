@@ -20,6 +20,8 @@ export type PlanetBadgeSummary = {
   remaining: number;
   total: number;
   allChecked: boolean;
+  hasLiveFissure?: boolean;
+  hasLiveInvasion?: boolean;
 };
 
 type Props = {
@@ -1293,7 +1295,13 @@ export default function StarChart3DCanvas({
               >
                 <span className="sc3dPlanetName">{title}</span>
                 {hasTargets && (
-                  <span className={'sc3dTargetDiamond' + (badge!.allChecked ? ' is-done' : '')}>
+                  <span
+                    className={
+                      'sc3dTargetDiamond' +
+                      (badge!.allChecked ? ' is-done' : '') +
+                      (badge!.hasLiveFissure && !badge!.allChecked ? ' is-fissure' : '')
+                    }
+                  >
                     <i>{badge!.allChecked ? '✓' : badge!.remaining}</i>
                   </span>
                 )}
@@ -1372,8 +1380,20 @@ export default function StarChart3DCanvas({
                 );
               }
 
-              // Active Farming Target Node (Warframe uncompleted breathing cyan-blue diamond -> completed crisp white diamond!)
               const rem = node.itemIds.length - node.checkedCount;
+              const isLiveFissure = Boolean(node.liveFissure && !node.allChecked);
+              const isLiveInvasion = Boolean(node.liveInvasion && !node.allChecked);
+              const fissureTierLabel = (() => {
+                const t = (node.liveFissure?.tier ?? '').toLowerCase();
+                if (en) return t ? `${t.toUpperCase()} FISSURE` : 'FISSURE';
+                if (t === 'lith') return '古纪裂缝';
+                if (t === 'meso') return '前纪裂缝';
+                if (t === 'neo') return '中纪裂缝';
+                if (t === 'axi') return '后纪裂缝';
+                if (t === 'requiem') return '安魂裂缝';
+                if (t === 'omnia') return '全能裂缝';
+                return '虚空裂缝';
+              })();
               return (
                 <button
                   key={node.id}
@@ -1382,10 +1402,13 @@ export default function StarChart3DCanvas({
                     else nodeLabelRefs.current.delete(node.id);
                   }}
                   type="button"
+                  data-live-fissure={isLiveFissure ? 'true' : undefined}
                   className={
                     'sc3dNodeBtn is-active' +
                     (rightSide ? ' is-right' : ' is-left') +
                     (isSelected ? ' is-selected' : '') +
+                    (isLiveFissure ? ' is-fissure-live' : '') +
+                    (isLiveInvasion ? ' is-invasion-live' : '') +
                     (node.allChecked ? ' is-done' : ' is-uncompleted')
                   }
                   onClick={e => {
@@ -1403,6 +1426,11 @@ export default function StarChart3DCanvas({
                     ) : (
                       <span className="sc3dWhiteDiamond is-cleared" aria-hidden="true" />
                     )
+                  ) : isLiveFissure ? (
+                    <span className="sc3dFissureBadge" aria-hidden="true">
+                      <span className="sc3dFissureGlow" />
+                      <img src="/starchart/nodes/fissure.png" alt="" className="sc3dNodeIcon is-fissure" />
+                    </span>
                   ) : (
                     <span className="sc3dBlueDiamond" aria-hidden="true">
                       <span className="sc3dBlueDiamondGlow" />
@@ -1422,9 +1450,17 @@ export default function StarChart3DCanvas({
                         ? en
                           ? 'DONE'
                           : '已完成'
-                        : `${rem} ${en ? (rem === 1 ? 'DROP' : 'DROPS') : '项掉落'}${
-                            node.rotations.length > 0 ? ` · ${node.rotations.join('/')}` : ''
-                          }`}
+                        : isLiveFissure
+                          ? `${fissureTierLabel}${node.liveFissure?.steelPath ? (en ? ' · SP' : ' · 钢铁') : ''}`
+                          : isLiveInvasion
+                            ? `${en ? 'INVASION' : '入侵'}${
+                                typeof node.liveInvasion?.progressPercent === 'number'
+                                  ? ` · ${Math.round(node.liveInvasion.progressPercent)}%`
+                                  : ''
+                              }`
+                            : `${rem} ${en ? (rem === 1 ? 'DROP' : 'DROPS') : '项掉落'}${
+                                node.rotations.length > 0 ? ` · ${node.rotations.join('/')}` : ''
+                              }`}
                     </em>
                   </span>
                 </button>

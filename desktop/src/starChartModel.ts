@@ -577,6 +577,20 @@ export type NodeMissionDetail = {
   itemIds: string[];
 };
 
+export type PlanetLiveFissureMeta = {
+  tier: string;
+  missionType: string;
+  steelPath: boolean;
+  expiry: string;
+  relicNames: string[];
+  itemIds: string[];
+};
+
+export type PlanetLiveInvasionMeta = {
+  faction: string;
+  progressPercent: number | null;
+};
+
 export type PlanetMapNode3D = {
   id: string;
   solId?: string;
@@ -599,6 +613,9 @@ export type PlanetMapNode3D = {
   itemIds: string[];
   checkedCount: number;
   allChecked: boolean;
+  relicNames?: string[];
+  liveFissure?: PlanetLiveFissureMeta | null;
+  liveInvasion?: PlanetLiveInvasionMeta | null;
 };
 
 export type DamageTipIcon = {
@@ -914,6 +931,64 @@ export type PlanetNodeMap3D = {
   planetPoolItemIds: string[];
 };
 
+const PLANET_ICON_BY_KEY: Record<string, string> = {
+  Mercury: '/starchart/planets/mercury.webp',
+  Venus: '/starchart/planets/venus.webp',
+  Earth: '/starchart/planets/earth.webp',
+  Lua: '/starchart/planets/lua.webp',
+  Mars: '/starchart/planets/mars.webp',
+  Phobos: '/starchart/planets/phobos.webp',
+  Deimos: '/starchart/planets/deimos.webp',
+  'Entrati Labs': '/starchart/planets/deimos.webp',
+  Ceres: '/starchart/planets/ceres.webp',
+  Jupiter: '/starchart/planets/jupiter.webp',
+  Europa: '/starchart/planets/europa.webp',
+  Saturn: '/starchart/planets/saturn.webp',
+  Uranus: '/starchart/planets/uranus.webp',
+  Neptune: '/starchart/planets/neptune.webp',
+  Pluto: '/starchart/planets/pluto.webp',
+  Sedna: '/starchart/planets/sedna.webp',
+  Eris: '/starchart/planets/eris.webp',
+  Void: '/starchart/planets/void.webp',
+  'Kuva Fortress': '/starchart/planets/kuva-fortress.webp',
+  Zariman: '/starchart/planets/zariman.webp',
+  Duviri: '/starchart/planets/duviri.webp',
+  Veil: '/starchart/planets/veil.webp',
+  Hollvania: '/syndicates/HexSyndicate.png',
+};
+
+export function planetIconPath(planetKey: string | null | undefined): string | null {
+  if (!planetKey) return null;
+  return PLANET_ICON_BY_KEY[planetKey] ?? null;
+}
+
+export function relicEraIconPath(eraOrName: string | null | undefined): string {
+  const lower = (eraOrName ?? '').toLowerCase();
+  if (lower.startsWith('lith')) return '/reference/relics/RelicLithA.png';
+  if (lower.startsWith('meso')) return '/reference/relics/RelicMesoA.png';
+  if (lower.startsWith('neo')) return '/reference/relics/RelicNeoA.png';
+  if (lower.startsWith('axi')) return '/reference/relics/RelicAxiA.png';
+  if (lower.startsWith('requiem') || lower.startsWith('vanguard')) return '/reference/relics/RelicImmortalA.png';
+  return '/reference/ui/fissure.webp';
+}
+
+export function stationIconPath(stationKey: string, liveKind?: string | null): string {
+  if (stationKey === 'resurgence:aya' || liveKind === 'resurgence') return '/reference/ui/aya.webp';
+  if (stationKey === 'relic:owned' || liveKind === 'fissure') return '/starchart/nodes/fissure.png';
+  if (stationKey === 'vaulted:prime') return '/reference/ui/prime.png';
+  if (stationKey === 'prep:invasion' || liveKind === 'invasion') return '/reference/ui/warning.png';
+  if (liveKind === 'bounty') return '/reference/bounties/bounty.png';
+  if (stationKey === 'prep:market' || stationKey === 'prep:weapon-bp') return '/reference/ui/market.png';
+  if (stationKey === 'prep:dojo') return '/reference/ui/build.png';
+  if (stationKey === 'prep:arbitration') return '/reference/ui/SteelEssence.webp';
+  if (stationKey === 'prep:baro' || liveKind === 'baro') return '/reference/ui/ducats.png';
+  if (stationKey === 'prep:syndicate' || stationKey === 'prep:vendor') return '/reference/ui/standing.svg';
+  if (stationKey === 'prep:quest') return '/reference/ui/book.png';
+  if (stationKey === 'prep:companion') return '/reference/ui/companion.png';
+  if (stationKey === 'prep:pvp') return '/reference/ui/miscGame.png';
+  return '/reference/ui/miscGame.png';
+}
+
 export function missionIconPath(kind: PlanetNodeKind, rawOrType: string): string | null {
   if (kind === 'relic') return '/reference/ui/fissure.webp';
   if (kind === 'assassination') return '/reference/bounties/mission-assassination.png';
@@ -1017,13 +1092,25 @@ const SURFACE_SLOTS: readonly (readonly [number, number])[] = [
   [-8, -28],   // inner-left face
 ];
 
+export type PlanetLiveFissureInput = {
+  node: string;
+  planet: string;
+  missionType: string;
+  tier: string;
+  steelPath: boolean;
+  expiry: string;
+  relicNames: string[];
+  itemIds: string[];
+};
+
 export function buildPlanetNodeMap3D(input: {
   planetKey: string;
   stops: readonly WorkflowStopNode[];
   worldNodes: LocationData | null;
   checkedSet: ReadonlySet<string>;
+  liveFissures?: readonly PlanetLiveFissureInput[];
 }): PlanetNodeMap3D {
-  const { planetKey, stops, worldNodes, checkedSet } = input;
+  const { planetKey, stops, worldNodes, checkedSet, liveFissures = [] } = input;
   const planetDef = STAR_CHART_PLANET_BY_KEY.get(planetKey);
 
   const nodes: PlanetMapNode3D[] = [];
@@ -1051,8 +1138,10 @@ export function buildPlanetNodeMap3D(input: {
       isRelic: boolean;
       subMissions: NodeMissionDetail[];
       itemIdSet: Set<string>;
+      relicNameSet: Set<string>;
       rotations: Set<string>;
       bestChance: number | null;
+      liveInvasion: PlanetLiveInvasionMeta | null;
     }
   >();
 
@@ -1066,8 +1155,10 @@ export function buildPlanetNodeMap3D(input: {
         isRelic: Boolean(m.relicName),
         subMissions: [],
         itemIdSet: new Set<string>(),
+        relicNameSet: new Set<string>(),
         rotations: new Set<string>(),
         bestChance: m.bestChance,
+        liveInvasion: null,
       };
       mergedByBase.set(baseLower, grp);
     }
@@ -1079,9 +1170,16 @@ export function buildPlanetNodeMap3D(input: {
       itemIds: m.itemIds,
     });
     for (const id of m.itemIds) grp.itemIdSet.add(id);
+    if (m.relicName) grp.relicNameSet.add(m.relicName);
     if (m.rotation) grp.rotations.add(m.rotation);
     if (m.bestChance !== null && (grp.bestChance === null || m.bestChance > grp.bestChance)) {
       grp.bestChance = m.bestChance;
+    }
+    if (m.liveKind === 'invasion' && !grp.liveInvasion) {
+      grp.liveInvasion = {
+        faction: m.liveMeta?.faction ?? '',
+        progressPercent: m.liveMeta?.progressPercent ?? null,
+      };
     }
   }
 
@@ -1148,6 +1246,7 @@ export function buildPlanetNodeMap3D(input: {
 
   // Place deduplicated active farming nodes onto real surface slots
   const activeLowers = new Set<string>();
+  const activeNodeByLower = new Map<string, PlanetMapNode3D>();
   for (const grp of mergedByBase.values()) {
     activeLowers.add(grp.baseLower);
     if (grp.baseLower === 'cetus') activeLowers.add('plains of eidolon');
@@ -1157,7 +1256,7 @@ export function buildPlanetNodeMap3D(input: {
     const pos = allocSlot(grp.baseLower);
     const itemIds = [...grp.itemIdSet];
     const checkedCount = itemIds.filter(id => checkedSet.has(id)).length;
-    nodes.push({
+    const node: PlanetMapNode3D = {
       id: `m:${grp.baseLower}`,
       solId: solMatch?.id,
       ...pos,
@@ -1175,7 +1274,66 @@ export function buildPlanetNodeMap3D(input: {
       itemIds,
       checkedCount,
       allChecked: itemIds.length > 0 && checkedCount === itemIds.length,
-    });
+      relicNames: [...grp.relicNameSet],
+      liveInvasion: grp.liveInvasion,
+    };
+    nodes.push(node);
+    activeNodeByLower.set(grp.baseLower, node);
+  }
+
+  // Overlay live matching Void Fissures onto this planet so fissure nodes switch to official fissure icon & highlight!
+  for (const fissure of liveFissures) {
+    if (normalizeStarChartPlanetKey(fissure.planet) !== planetKey) continue;
+    const fLower = fissure.node.trim().toLowerCase();
+    if (!fLower) continue;
+    const existing = activeNodeByLower.get(fLower);
+    const liveMeta: PlanetLiveFissureMeta = {
+      tier: fissure.tier,
+      missionType: fissure.missionType,
+      steelPath: fissure.steelPath,
+      expiry: fissure.expiry,
+      relicNames: fissure.relicNames,
+      itemIds: fissure.itemIds,
+    };
+    if (existing) {
+      existing.kind = 'relic';
+      existing.liveFissure = liveMeta;
+      const mergedItems = new Set([...existing.itemIds, ...fissure.itemIds]);
+      existing.itemIds = [...mergedItems];
+      existing.checkedCount = existing.itemIds.filter(id => checkedSet.has(id)).length;
+      existing.allChecked = existing.itemIds.length > 0 && existing.checkedCount === existing.itemIds.length;
+      const mergedRelics = new Set([...(existing.relicNames ?? []), ...fissure.relicNames]);
+      existing.relicNames = [...mergedRelics];
+    } else {
+      activeLowers.add(fLower);
+      const solMatch = solByLower.get(fLower);
+      const pos = allocSlot(`fissure:${fLower}`);
+      const itemIds = [...new Set(fissure.itemIds)];
+      const checkedCount = itemIds.filter(id => checkedSet.has(id)).length;
+      const fNode: PlanetMapNode3D = {
+        id: `fissure:${fLower}`,
+        solId: solMatch?.id,
+        ...pos,
+        active: true,
+        kind: 'relic',
+        nameRaw: `${fissure.planet}/${fissure.node} (${fissure.missionType})`,
+        missionType: fissure.missionType || solMatch?.missionType,
+        faction: solMatch?.faction,
+        minLevel: solMatch?.minLevel,
+        maxLevel: solMatch?.maxLevel,
+        tileset: solMatch?.tileset,
+        subMissions: [],
+        bestChance: null,
+        rotations: [],
+        itemIds,
+        checkedCount,
+        allChecked: itemIds.length > 0 && checkedCount === itemIds.length,
+        relicNames: fissure.relicNames,
+        liveFissure: liveMeta,
+      };
+      nodes.push(fNode);
+      activeNodeByLower.set(fLower, fNode);
+    }
   }
 
   // Place real ambient Star Chart nodes (up to 12 total surface nodes so the globe matches StarChartEarthU32.jpg!)

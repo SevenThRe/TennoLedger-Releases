@@ -7,7 +7,10 @@ import type {
 import {
   missionIconPath,
   normalizeStarChartPlanetKey,
+  planetIconPath,
+  relicEraIconPath,
   STAR_CHART_PLANET_BY_KEY,
+  stationIconPath,
 } from './starChartModel';
 
 type Props = {
@@ -35,14 +38,6 @@ function compactNumber(n: number): string {
   return n.toLocaleString();
 }
 
-function prepStopIcon(stationKey: string): string {
-  if (stationKey === 'prep:market' || stationKey === 'prep:weapon-bp') return '/reference/ui/market.png';
-  if (stationKey === 'prep:dojo') return '/reference/ui/build.png';
-  if (stationKey === 'prep:vendor') return '/reference/ui/standing.svg';
-  if (stationKey === 'prep:quest') return '/reference/ui/book.png';
-  if (stationKey === 'prep:arbitration') return '/reference/ui/SteelEssence.webp';
-  return '/reference/ui/miscGame.png';
-}
 function formatChance(chance: number | null | undefined): string {
   if (chance === null || chance === undefined) return '';
   if (chance < 0.01) return '<0.01%';
@@ -77,8 +72,9 @@ export default function FarmWorkflowView({
     ? workflow.stops.filter(s => s.goalIds.includes(focusedGoalId))
     : workflow.stops;
 
-  const farmStops = visibleStops.filter(s => s.kind !== 'prep');
+  const farmStops = visibleStops.filter(s => s.kind !== 'prep' && s.kind !== 'vaulted');
   const prepStops = visibleStops.filter(s => s.kind === 'prep');
+  const vaultedStops = visibleStops.filter(s => s.kind === 'vaulted');
 
   if (workflow.goals.length === 0) {
     return (
@@ -173,14 +169,33 @@ export default function FarmWorkflowView({
           ) : (
             visibleNeeds.map(need => {
               const fallbackGoal = need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
-              const srcStation =
-                need.assignedSource.stationKind === 'prep'
-                  ? en
-                    ? need.assignedSource.nodeRaw
-                    : need.assignedSource.nodeRawZh ?? need.assignedSource.stationNameZh
+              const src = need.assignedSource;
+              const isFissureSrc = src.stationKind === 'relic' || src.liveKind === 'fissure';
+              const pIcon = planetIconPath(src.planetKey);
+              const srcIcon = isFissureSrc
+                ? '/starchart/nodes/fissure.png'
+                : pIcon ?? stationIconPath(src.stationKey, src.liveKind);
+              const srcLabel = isFissureSrc
+                ? src.liveMeta?.nodeRaw
+                  ? locationName(src.liveMeta.nodeRaw)
                   : en
-                    ? need.assignedSource.stationNameEn
-                    : need.assignedSource.stationNameZh;
+                    ? 'Void Fissure'
+                    : '虚空裂缝'
+                : src.planetKey
+                  ? src.isPlanetPool
+                    ? en
+                      ? src.stationNameEn
+                      : src.stationNameZh
+                    : en
+                      ? locationName(src.nodeRaw)
+                      : src.nodeRawZh ?? locationName(src.nodeRaw)
+                  : src.stationKind === 'prep'
+                    ? en
+                      ? src.nodeRaw
+                      : src.nodeRawZh ?? src.stationNameZh
+                    : en
+                      ? src.stationNameEn
+                      : src.stationNameZh;
               return (
                 <div
                   key={need.id}
@@ -197,10 +212,53 @@ export default function FarmWorkflowView({
                     <span className="fwDropThumb">{artFor(need.itemId, fallbackGoal)}</span>
                     <div className="wfNeedMeta">
                       <strong title={displayName(need.itemId)}>{displayName(need.itemId)}</strong>
-                      <small>
-                        {compactNumber(need.owned)}/{compactNumber(need.needed)} · {srcStation}
-                        {need.assignedSource.rotation ? ` (${need.assignedSource.rotation})` : ''}
-                        {formatChance(need.assignedSource.chance) ? ` ${formatChance(need.assignedSource.chance)}` : ''}
+                      <small className="wfNeedSourceLine">
+                        <span className="wfNeedRatio">
+                          {compactNumber(need.owned)}/{compactNumber(need.needed)}
+                        </span>
+                        <span
+                          className={'wfSourceChip' + (isFissureSrc ? ' is-fissure' : '')}
+                          title={srcLabel}
+                        >
+                          <img src={srcIcon} alt="" />
+                          <span>{srcLabel}</span>
+                          {src.rotation ? <em>{src.rotation}</em> : null}
+                          {formatChance(src.chance) ? <em>{formatChance(src.chance)}</em> : null}
+                        </span>
+                        {src.ayaPrice ? (
+                          <span className="fwAyaTag">
+                            <img src="/reference/ui/aya.webp" alt="" />
+                            <span>{src.ayaPrice}</span>
+                          </span>
+                        ) : src.relicName ? (
+                          <span className="fwRelicTag">
+                            <img src={relicEraIconPath(src.relicEra ?? src.relicName)} alt="" />
+                            <span>{locationName(src.relicName)}</span>
+                          </span>
+                        ) : null}
+                        {src.liveKind === 'invasion' && (
+                          <span className="fwLiveTag is-invasion">
+                            <img src="/reference/ui/warning.png" alt="" />
+                            <span>
+                              {L('入侵', 'Invasion')}
+                              {typeof src.liveMeta?.progressPercent === 'number'
+                                ? ` ${Math.round(src.liveMeta.progressPercent)}%`
+                                : ''}
+                            </span>
+                          </span>
+                        )}
+                        {src.liveKind === 'bounty' && (
+                          <span className="fwLiveTag is-bounty">
+                            <img src="/reference/bounties/bounty.png" alt="" />
+                            <span>{L('当期赏金', 'Live Bounty')}</span>
+                          </span>
+                        )}
+                        {src.liveKind === 'baro' && (
+                          <span className="fwLiveTag is-baro">
+                            <img src="/reference/ui/ducats.png" alt="" />
+                            <span>{L('当期在售', 'In Stock')}</span>
+                          </span>
+                        )}
                       </small>
                     </div>
                     <span className="fwShortageVal">−{compactNumber(need.missing)}</span>
@@ -209,7 +267,11 @@ export default function FarmWorkflowView({
                   {need.alternatives.length > 1 && (
                     <div className="wfAltRow">
                       {need.alternatives.slice(0, 5).map(alt => {
-                        const picked = alt.stationKey === need.assignedSource.stationKey;
+                        const picked = alt.stationKey === src.stationKey;
+                        const altIcon =
+                          alt.stationKind === 'relic' || alt.liveKind === 'fissure'
+                            ? '/starchart/nodes/fissure.png'
+                            : planetIconPath(alt.planetKey) ?? stationIconPath(alt.stationKey, alt.liveKind);
                         return (
                           <button
                             key={alt.stationKey}
@@ -217,7 +279,8 @@ export default function FarmWorkflowView({
                             className={'fwAltChip' + (picked ? ' is-selected' : '')}
                             onClick={() => onSetSourceOverride(need.itemId, alt.stationKey)}
                           >
-                            {en ? alt.stationNameEn : alt.stationNameZh}
+                            <img src={altIcon} alt="" />
+                            <span>{en ? alt.stationNameEn : alt.stationNameZh}</span>
                           </button>
                         );
                       })}
@@ -242,7 +305,7 @@ export default function FarmWorkflowView({
           {prepStops.map(stop => (
             <div key={stop.id} className={'wfStopCard is-prep' + (stop.allChecked ? ' is-done' : '')}>
               <div className="wfStopHead">
-                <img src={prepStopIcon(stop.stationKey)} alt="" className="wfStopIcon" />
+                <img src={stationIconPath(stop.stationKey, stop.missions[0]?.liveKind)} alt="" className="wfStopIcon" />
                 <div className="wfStopTitle">
                   <strong>{en ? stop.nameEn : stop.nameZh}</strong>
                   <small>
@@ -305,14 +368,36 @@ export default function FarmWorkflowView({
             </div>
           ))}
 
-          {/* Planet & Special Farming Stops */}
+          {/* Planet, Aya Resurgence, Owned Relic Fissure & Special Farming Stops */}
           {farmStops.map((stop, idx) => {
             const normPlanetKey = normalizeStarChartPlanetKey(stop.planetKey);
             const has3DPlanet = Boolean(normPlanetKey && STAR_CHART_PLANET_BY_KEY.has(normPlanetKey));
+            const isAyaStop = stop.kind === 'resurgence';
+            const isRelicStop = stop.kind === 'relic';
+            const stopPlanetIcon = planetIconPath(stop.planetKey);
+            const headIcon = isAyaStop || isRelicStop
+              ? stationIconPath(stop.stationKey, stop.missions[0]?.liveKind)
+              : stopPlanetIcon;
             return (
-              <div key={stop.id} className={'wfStopCard' + (stop.allChecked ? ' is-done' : '')}>
+              <div
+                key={stop.id}
+                className={
+                  'wfStopCard' +
+                  (isAyaStop ? ' is-aya' : '') +
+                  (isRelicStop ? ' is-relic' : '') +
+                  (stop.allChecked ? ' is-done' : '')
+                }
+              >
                 <div className="wfStopHead">
-                  <span className="wfStopOrder">{String(idx + 1).padStart(2, '0')}</span>
+                  {headIcon ? (
+                    <img
+                      src={headIcon}
+                      alt=""
+                      className={stopPlanetIcon && !isRelicStop && !isAyaStop ? 'wfStopPlanetThumb' : 'wfStopIcon'}
+                    />
+                  ) : (
+                    <span className="wfStopOrder">{String(idx + 1).padStart(2, '0')}</span>
+                  )}
                   <div className="wfStopTitle">
                     <strong>{en ? stop.nameEn : stop.nameZh}</strong>
                     <small>
@@ -380,12 +465,27 @@ export default function FarmWorkflowView({
 
                 <div className="wfStopMissions">
                   {stop.missions.map(m => {
-                    const mIcon = m.isPlanetPool
-                      ? '/reference/ui/sugar-cubes.png'
-                      : missionIconPath(m.relicName ? 'relic' : 'mission', m.nodeRaw);
+                    const isFissureMission = stop.kind === 'relic' || m.liveKind === 'fissure';
+                    const mIcon = m.ayaPrice
+                      ? '/reference/ui/aya.webp'
+                      : isFissureMission
+                        ? '/starchart/nodes/fissure.png'
+                        : m.liveKind === 'invasion'
+                          ? '/reference/ui/warning.png'
+                          : m.liveKind === 'bounty'
+                            ? '/reference/bounties/bounty.png'
+                            : m.isPlanetPool
+                              ? stopPlanetIcon ?? '/reference/ui/sugar-cubes.png'
+                              : missionIconPath('mission', m.nodeRaw) ?? stopPlanetIcon;
                     const mLabel = m.isPlanetPool
-                      ? L('星球常规资源掉落', 'Planet resource pool')
-                      : locationName(m.nodeRaw);
+                      ? en
+                        ? stop.nameEn
+                        : stop.nameZh
+                      : isFissureMission && m.liveMeta?.nodeRaw
+                        ? locationName(m.liveMeta.nodeRaw)
+                        : en
+                          ? locationName(m.nodeRaw)
+                          : m.nodeRawZh ?? locationName(m.nodeRaw);
                     return (
                       <div key={m.key} className="wfMissionBlock">
                         <div className="wfMissionLine">
@@ -393,6 +493,32 @@ export default function FarmWorkflowView({
                           <span className="wfMissionName" title={mLabel}>
                             {mLabel}
                           </span>
+                          {m.ayaPrice ? (
+                            <span className="fwAyaTag">
+                              <img src="/reference/ui/aya.webp" alt="" />
+                              <span>{m.ayaPrice}</span>
+                            </span>
+                          ) : m.relicName && (stop.kind === 'planet' || (isFissureMission && m.liveMeta?.nodeRaw)) ? (
+                            <span className="fwRelicTag">
+                              <img src={relicEraIconPath(m.relicEra ?? m.relicName)} alt="" />
+                              <span>{locationName(m.relicName)}</span>
+                            </span>
+                          ) : null}
+                          {m.liveKind === 'invasion' && (
+                            <span className="fwLiveTag is-invasion">
+                              <span>
+                                {L('入侵', 'Invasion')}
+                                {typeof m.liveMeta?.progressPercent === 'number'
+                                  ? ` ${Math.round(m.liveMeta.progressPercent)}%`
+                                  : ''}
+                              </span>
+                            </span>
+                          )}
+                          {m.liveKind === 'bounty' && (
+                            <span className="fwLiveTag is-bounty">
+                              <span>{L('当期赏金', 'Live')}</span>
+                            </span>
+                          )}
                           {(m.rotation || m.bestChance !== null) && (
                             <em>
                               {[
@@ -435,6 +561,68 @@ export default function FarmWorkflowView({
               </div>
             );
           })}
+          {/* Vaulted Prime Stops (honest trade / waiting for Resurgence bucket) */}
+          {vaultedStops.map(stop => (
+            <div key={stop.id} className={'wfStopCard is-vaulted' + (stop.allChecked ? ' is-done' : '')}>
+              <div className="wfStopHead">
+                <img src={stationIconPath(stop.stationKey)} alt="" className="wfStopIcon" />
+                <div className="wfStopTitle">
+                  <strong>{en ? stop.nameEn : stop.nameZh}</strong>
+                  <small>
+                    {stop.checkedCount}/{stop.itemIds.length} ·{' '}
+                    {stop.goalIds.slice(0, 3).map(displayName).join(' / ')}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="wfStopAction"
+                  onClick={() => onToggleStopComplete(stop)}
+                >
+                  <img src="/reference/ui/tick.png" alt="" />
+                  <span>{stop.allChecked ? L('已完成', 'Done') : L('完成', 'Done')}</span>
+                </button>
+              </div>
+              <div className="wfStopMissions">
+                {stop.missions.map(m => (
+                  <div key={m.key} className="wfMissionBlock">
+                    <div className="wfMissionLine">
+                      <span className="wfMissionName">{en ? m.nodeRaw : m.nodeRawZh ?? m.nodeRaw}</span>
+                      {m.relicName && (
+                        <span className="fwRelicTag">
+                          <img src={relicEraIconPath(m.relicEra ?? m.relicName)} alt="" />
+                          <span>{locationName(m.relicName)}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="wfStopItems">
+                      {m.itemIds.map(id => {
+                        const need = needByItemId.get(id);
+                        if (!need) return null;
+                        const fallbackGoal =
+                          need.usedByGoalIds.length === 1 ? need.usedByGoalIds[0] : undefined;
+                        return (
+                          <div key={id} className={'wfStopItemRow' + (need.checked ? ' is-checked' : '')}>
+                            <button
+                              type="button"
+                              className="fwRowCheckBtn"
+                              onClick={() => onToggleChecked(id)}
+                            >
+                              <span className={'fwCheckBox' + (need.checked ? ' is-checked' : '')} />
+                            </button>
+                            <span className="wfMiniThumb">{artFor(id, fallbackGoal)}</span>
+                            <span className="wfStopItemName" title={displayName(id)}>
+                              {displayName(id)}
+                            </span>
+                            <span className="wfStopItemMiss">−{compactNumber(need.missing)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

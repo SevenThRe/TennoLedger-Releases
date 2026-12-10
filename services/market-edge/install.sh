@@ -368,7 +368,7 @@ generate_ip_tls_certs() {
   local san_value="IP:${target_ip},IP:127.0.0.1"
   cat > "${tls_dir}/ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
-keyUsage=critical,digitalSignature,keyEncipherment
+keyUsage=critical,digitalSignature
 extendedKeyUsage=serverAuth
 subjectAltName=${san_value}
 EOF
@@ -863,18 +863,65 @@ check_autostart_state() {
   fi
 }
 
+probe_local_pqc_endpoint() {
+  local port="$1"
+  local pub_ip="${2:-}"
+  local ca_file="${INSTALL_DIR}/tls/ca.crt"
+
+  if [ -n "$pub_ip" ] && [ -f "$ca_file" ]; then
+    local node_probe=""
+    if [ -x "${INSTALL_DIR}/runtime/bin/node" ]; then
+      node_probe="${INSTALL_DIR}/runtime/bin/node"
+    elif command -v node >/dev/null 2>&1 && node_supports_pqc "$(command -v node)"; then
+      node_probe="$(command -v node)"
+    fi
+    if [ -n "$node_probe" ]; then
+      "$node_probe" - "$port" "$ca_file" <<'NODE_EOF' 2>/dev/null
+const fs = require('node:fs');
+const https = require('node:https');
+const [port, caPath] = process.argv.slice(2);
+const req = https.get(
+  {
+    hostname: '127.0.0.1',
+    port: Number(port),
+    path: '/api/v1/feed/pqc-keys',
+    ca: fs.readFileSync(caPath),
+    timeout: 2500,
+  },
+  res => {
+    if (res.statusCode !== 200) process.exit(1);
+    let body = '';
+    res.setEncoding('utf8');
+    res.on('data', c => { body += c; });
+    res.on('end', () => { process.stdout.write(body); process.exit(0); });
+  },
+);
+req.on('error', () => process.exit(1));
+req.on('timeout', () => { req.destroy(); process.exit(1); });
+NODE_EOF
+      return $?
+    fi
+    if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -Fxq "$APP_NAME"; then
+      docker exec "$APP_NAME" node -e "const fs=require('node:fs'),https=require('node:https');https.get({hostname:'127.0.0.1',port:8791,path:'/api/v1/feed/pqc-keys',ca:fs.readFileSync('/tls/ca.crt'),timeout:2500},r=>{if(r.statusCode!==200)process.exit(1);let d='';r.setEncoding('utf8');r.on('data',c=>d+=c);r.on('end',()=>{process.stdout.write(d);process.exit(0);});}).on('error',()=>process.exit(1));" 2>/dev/null
+      return $?
+    fi
+    curl -fsSL --max-time 2 --cacert "$ca_file" "https://127.0.0.1:${port}/api/v1/feed/pqc-keys" 2>/dev/null
+    return $?
+  fi
+
+  curl -fsSL --max-time 2 "http://127.0.0.1:${port}/api/v1/feed/pqc-keys" 2>/dev/null
+}
+
 wait_for_health_and_pqc() {
   local attempts=25
   local pqc_json=""
   local pub_ip
   pub_ip="$(read_env_val PUBLIC_IP)"
   while [ "$attempts" -gt 0 ]; do
-    if [ -n "$pub_ip" ] && [ -f "${INSTALL_DIR}/tls/ca.crt" ]; then
-      if pqc_json="$(curl -fsSL --max-time 2 --cacert "${INSTALL_DIR}/tls/ca.crt" "https://127.0.0.1:${PORT}/api/v1/feed/pqc-keys" 2>/dev/null)"; then
+    if pqc_json="$(probe_local_pqc_endpoint "$PORT" "$pub_ip")"; then
+      if [ -n "$pqc_json" ]; then
         break
       fi
-    elif pqc_json="$(curl -fsSL --max-time 2 "http://127.0.0.1:${PORT}/api/v1/feed/pqc-keys" 2>/dev/null)"; then
-      break
     fi
     sleep 1
     attempts=$((attempts - 1))
@@ -903,11 +950,7 @@ cmd_status() {
   info "Deployment mode : ${mode:-unknown}"
   info "Boot Auto-Start : $(check_autostart_state "${mode:-docker}")"
   info "Endpoint        : $(resolve_client_url "$domain" "$pub_ip" "$port")"
-  if [ -n "$pub_ip" ] && [ -f "${INSTALL_DIR}/tls/ca.crt" ]; then
-    curl -fsSL --cacert "${INSTALL_DIR}/tls/ca.crt" "https://127.0.0.1:${port}/api/v1/feed/pqc-keys" && printf '\n'
-  else
-    curl -fsSL "http://127.0.0.1:${port}/api/v1/feed/pqc-keys" && printf '\n'
-  fi
+  probe_local_pqc_endpoint "$port" "$pub_ip" && printf '\n'
 }
 
 cmd_pairing() {

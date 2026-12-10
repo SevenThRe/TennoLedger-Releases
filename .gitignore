@@ -4,13 +4,15 @@ TennoLedger-debug-*.json
 *.dpapi.new
 .planning/
 research/
-docs/
+docs/*
 screenshots/
 .rea/
 .rea-lab/
 .agents/
 *.md
 !/README.md
+!docs/SELF_HOSTED_MARKET_EDGE.md
+!services/market-edge/README.md
 !desktop/tests/MARKET-REGRESSION.md
 *.log
 *.har

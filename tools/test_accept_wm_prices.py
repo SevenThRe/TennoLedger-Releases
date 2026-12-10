@@ -24,4 +24,16 @@ class AcceptanceTests(unittest.TestCase):
   db.execute('INSERT INTO price_quotes VALUES(?,?,?,?,?)',('part','pc',700,json.dumps(q),None))
   for t in (100,700):db.execute('INSERT INTO price_observations VALUES(?,?,?,?,?,?,?)',('part','pc',t,30,3,None,ALGORITHM))
   self.assertTrue(audit(db,{'items':[{'rewards':[{'id':'part-id','marketSlug':'part'}]}]},800)['passed'])
+ def test_high_value_tight_cluster_bait_and_no_arbitrage_cap_pass_audit(self):
+  db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
+  db.executescript('CREATE TABLE price_quotes(slug,platform,fetched,quote,error); CREATE TABLE price_observations(slug,platform,attempted,price,sample_count,error,algorithm);')
+  q={'price':220,'sampleCount':4,'algorithm':ALGORITHM,'samples':[
+   {'sellerId':'bait','unitPrice':175,'platinum':175,'perTrade':1,'quantity':1,'trades':1,'status':'ingame'},
+   {'sellerId':'s1','unitPrice':215,'platinum':215,'perTrade':1,'quantity':1,'trades':1,'status':'ingame'},
+   {'sellerId':'s2','unitPrice':220,'platinum':220,'perTrade':1,'quantity':2,'trades':2,'status':'ingame'},
+   {'sellerId':'s3','unitPrice':225,'platinum':225,'perTrade':1,'quantity':1,'trades':1,'status':'ingame'},
+  ]}
+  db.execute('INSERT INTO price_quotes VALUES(?,?,?,?,?)',('arcane','pc',700,json.dumps(q),None))
+  for t in (100,700):db.execute('INSERT INTO price_observations VALUES(?,?,?,?,?,?,?)',('arcane','pc',t,220,4,None,ALGORITHM))
+  self.assertTrue(audit(db,{'items':[{'rewards':[{'id':'a-id','marketSlug':'arcane'}]}]},800)['passed'])
 if __name__=='__main__':unittest.main()

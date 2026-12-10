@@ -4,10 +4,10 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
     },
     time::{Duration, Instant},
 };
@@ -153,6 +153,44 @@ fn is_single_seller_lowball_bait(p0: f64, p1: f64) -> bool {
     (p0 <= p1 * 0.65 && p1 - p0 >= 4.0) || (p0 <= p1 * 0.50 && p1 - p0 >= 3.0)
 }
 
+fn is_isolated_lowball_bait(sorted: &[(f64, u64)]) -> bool {
+    if sorted.len() < 3 {
+        return false;
+    }
+    let (p0, t0) = sorted[0];
+    let (p1, _) = sorted[1];
+    let (p2, _) = sorted[2];
+    if is_single_seller_lowball_bait(p0, p1) {
+        return true;
+    }
+    if t0 < SUPPLY_WALL_MIN_TRADES && p2 <= p1 * 1.08 + 2.0 {
+        if (p1 >= 45.0 && p1 - p0 >= 10.0 && p0 <= p1 * 0.84)
+            || (p1 >= 140.0 && p1 - p0 >= 22.0 && p0 <= p1 * 0.88)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn credible_top_bid(mut buys: Vec<f64>, clearing_ask: Option<f64>) -> Option<f64> {
+    if buys.is_empty() {
+        return None;
+    }
+    buys.sort_by(|a, b| b.total_cmp(a));
+    if let Some(ask) = clearing_ask {
+        let non_inverted: Vec<f64> = buys.iter().copied().filter(|b| *b <= ask * 1.05 + 1.0).collect();
+        if !non_inverted.is_empty() {
+            buys = non_inverted;
+        }
+    }
+    if buys.len() >= 3 && buys[0] >= buys[1] * 1.45 && buys[0] - buys[1] >= 4.0 {
+        Some(round_price(buys[1]))
+    } else {
+        Some(round_price(buys[0]))
+    }
+}
+
 fn clearing_price_pairs(sorted: &[(f64, u64)]) -> Option<f64> {
     clearing_price_pairs_with_anchor(sorted, None)
 }
@@ -165,7 +203,7 @@ fn clearing_price_pairs_with_anchor(
         .is_some_and(|m| sorted.first().is_some_and(|s| s.0 >= m * 0.75));
     let effective = if sorted.len() >= 3
         && !anchored_honest
-        && is_single_seller_lowball_bait(sorted[0].0, sorted[1].0)
+        && is_isolated_lowball_bait(sorted)
     {
         &sorted[1..]
     } else {
@@ -368,9 +406,177 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
     let count = values.len();
     let pairs: Vec<(f64, u64)> = values.iter().map(|v| (v.unit_price, v.trades)).collect();
     let price = clearing_price_pairs_with_anchor(&pairs, verified_offline_anchor);
+    let effective_prices: Vec<f64> = if pairs.len() >= 3
+        && !verified_offline_anchor.is_some_and(|m| pairs[0].0 >= m * 0.75)
+        && is_isolated_lowball_bait(&pairs)
+    {
+        pairs[1..].iter().map(|p| p.0).collect()
+    } else {
+        pairs.iter().map(|p| p.0).collect()
+    };
+    let fair_price = median_f64(&effective_prices).or(price).map(round_price);
+    let max_buy = buy.iter().copied().max_by(f64::total_cmp);
+    let top_bid = credible_top_bid(buy, price);
+    let min_sell = values.first().map(|v| v.unit_price);
+    let supply_depth: u64 = if let Some(anchor) = effective_prices.first().copied() {
+        let cap = anchor * 1.15 + 3.0;
+        values
+            .iter()
+            .filter(|v| v.unit_price >= anchor - 1e-9 && v.unit_price <= cap)
+            .map(|v| v.trades)
+            .fold(0u64, u64::saturating_add)
+    } else {
+        0
+    };
+    let confidence = if count >= 4
+        && effective_prices
+            .last()
+            .zip(effective_prices.first())
+            .is_some_and(|(hi, lo)| *lo > 0. && (*hi - *lo) / *lo <= 0.45)
+    {
+        "high"
+    } else if count >= 2 {
+        "medium"
+    } else {
+        "low"
+    };
     Ok(
-        json!({"price":price.map(round_price),"minimumSell":values.first().map(|v|v.unit_price),"maximumBuy":buy.into_iter().max_by(f64::total_cmp),"sampleCount":count,"samples":values.iter().map(|v|v.evidence.clone()).collect::<Vec<_>>(),"algorithm":ALGORITHM,"source":SOURCE}),
+        json!({
+            "price":price.map(round_price),
+            "fairPrice":fair_price,
+            "minimumSell":min_sell,
+            "maximumBuy":max_buy,
+            "credibleTopBid":top_bid,
+            "sampleCount":count,
+            "supplyDepth":supply_depth,
+            "confidence":confidence,
+            "samples":values.iter().map(|v|v.evidence.clone()).collect::<Vec<_>>(),
+            "algorithm":ALGORITHM,
+            "source":SOURCE
+        }),
     )
+}
+
+pub fn normalize_top_orders_payload(top: &Value) -> Result<Value, String> {
+    let obj = top.as_object().ok_or("Invalid WM top orders payload")?;
+    let sell = obj
+        .get("sell")
+        .and_then(Value::as_array)
+        .ok_or("Missing WM top sell orders array")?;
+    let buy = obj
+        .get("buy")
+        .and_then(Value::as_array)
+        .ok_or("Missing WM top buy orders array")?;
+    let mut combined = Vec::with_capacity(sell.len() + buy.len());
+    for (side, rows) in [("sell", sell), ("buy", buy)] {
+        for row in rows {
+            let Some(mut map) = row.as_object().cloned() else {
+                continue;
+            };
+            map.entry("type".to_string())
+                .or_insert_with(|| Value::String(side.to_string()));
+            map.entry("visible".to_string())
+                .or_insert(Value::Bool(true));
+            combined.push(Value::Object(map));
+        }
+    }
+    Ok(Value::Array(combined))
+}
+
+pub fn calculate_top_orders(top: &Value) -> Result<Value, String> {
+    let normalized = normalize_top_orders_payload(top)?;
+    calculate(&normalized)
+}
+
+fn part_to_parent_sets() -> &'static HashMap<String, Vec<(String, u64)>> {
+    static MAP: std::sync::OnceLock<HashMap<String, Vec<(String, u64)>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut out: HashMap<String, Vec<(String, u64)>> = HashMap::new();
+        let Ok(parsed) = serde_json::from_str::<Value>(SEED_INVENTORY_SETS) else {
+            return out;
+        };
+        let Some(sets) = parsed.get("sets").and_then(Value::as_array) else {
+            return out;
+        };
+        for set in sets {
+            let Some(set_slug) = set.get("slug").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(parts) = set.get("parts").and_then(Value::as_array) else {
+                continue;
+            };
+            for part in parts {
+                let Some(part_slug) = part.get("slug").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let qty = part.get("quantity").and_then(Value::as_u64).unwrap_or(1).max(1);
+                out.entry(part_slug.to_string())
+                    .or_default()
+                    .push((set_slug.to_string(), qty));
+            }
+        }
+        out
+    })
+}
+
+fn apply_set_parts_no_arbitrage_cap(
+    db: &rusqlite::Transaction<'_>,
+    slug: &str,
+    platform: &str,
+    mut q: Value,
+    at: i64,
+) -> Value {
+    let Some(raw_price) = q["price"].as_f64().filter(|p| p.is_finite() && *p > 0.) else {
+        return q;
+    };
+    let sample_count = q["sampleCount"].as_u64().unwrap_or(0);
+    if sample_count > 2 {
+        return q;
+    }
+    let Some(parents) = part_to_parent_sets().get(slug) else {
+        return q;
+    };
+    let mut best_cap: Option<f64> = None;
+    for (set_slug, part_qty) in parents {
+        let Ok(Some((Some(set_fetched), Some(set_quote_str)))) = db
+            .query_row(
+                "SELECT fetched,quote FROM price_quotes WHERE slug=?1 AND platform=?2",
+                params![set_slug, platform],
+                |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+        else {
+            continue;
+        };
+        let age = at - set_fetched;
+        if !(0..=86400).contains(&age) {
+            continue;
+        }
+        let Ok(set_q) = serde_json::from_str::<Value>(&set_quote_str) else {
+            continue;
+        };
+        let set_samples = set_q["sampleCount"].as_u64().unwrap_or(0);
+        let Some(set_price) = set_q["price"].as_f64().filter(|p| p.is_finite() && *p > 0.) else {
+            continue;
+        };
+        if set_samples < 3 {
+            continue;
+        }
+        let cap = round_price((set_price / (*part_qty as f64)) * 1.15 + 4.0);
+        if cap > 0. {
+            best_cap = Some(best_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+    }
+    if let Some(cap) = best_cap {
+        if raw_price > cap && raw_price - cap >= 5.0 {
+            q["uncappedPrice"] = json!(round_price(raw_price));
+            q["price"] = json!(cap);
+            q["fairPrice"] = json!(cap);
+            q["noArbitrageCapped"] = json!(true);
+        }
+    }
+    q
 }
 
 #[cfg(test)]
@@ -1689,6 +1895,8 @@ pub struct PriceEngine {
     pending_notify: AtomicBool,
     notify_timer_armed: AtomicBool,
     self_weak: Mutex<Option<Weak<Self>>>,
+    app_dir: Option<PathBuf>,
+    feed_wake: Arc<(Mutex<u64>, Condvar)>,
 }
 impl PriceEngine {
     pub fn set_notifier(&self, callback: impl Fn() + Send + Sync + 'static) {
@@ -1964,6 +2172,7 @@ impl PriceEngine {
             .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
             .build()
             .map_err(err)?;
+        let app_dir = path.parent().map(Path::to_path_buf);
         let engine = Arc::new(Self {
             db: Mutex::new(db),
             active: Mutex::new(HashSet::new()),
@@ -1976,6 +2185,8 @@ impl PriceEngine {
             pending_notify: AtomicBool::new(false),
             notify_timer_armed: AtomicBool::new(false),
             self_weak: Mutex::new(None),
+            app_dir,
+            feed_wake: Arc::new((Mutex::new(0), Condvar::new())),
         });
         if let Ok(mut slot) = engine.self_weak.lock() {
             *slot = Some(Arc::downgrade(&engine));
@@ -2054,9 +2265,26 @@ impl PriceEngine {
     fn job(&self) -> Result<Option<(String, String)>, String> {
         let mut active = self.active.lock().map_err(err)?;
         let db = self.db.lock().map_err(err)?;
-        let mut statement=db.prepare("SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64").map_err(err)?;
+        let current = now();
+        let feed_fresh = db
+            .query_row(
+                "SELECT value FROM price_meta WHERE key='feed_last_synced_at'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|ts| (0..=7200).contains(&(current - ts)));
+        let sql = if feed_fresh {
+            "SELECT slug,platform FROM price_quotes WHERE priority>0 AND next_due<=?1 ORDER BY priority DESC,COALESCE(fetched,0),next_due LIMIT 64"
+        } else {
+            "SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64"
+        };
+        let mut statement = db.prepare(sql).map_err(err)?;
         let rows = statement
-            .query_map([now()], |r| {
+            .query_map([current], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .map_err(err)?;
@@ -2206,6 +2434,8 @@ impl PriceEngine {
                 if let Some(stabilized) =
                     Self::stabilize_quote_with_history(&db, slug, platform, q, at, &history)?
                 {
+                    let stabilized =
+                        apply_set_parts_no_arbitrage_cap(&db, slug, platform, stabilized, at);
                     db.execute(
                         "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
                         params![
@@ -2282,16 +2512,13 @@ impl PriceEngine {
         })
         .unwrap_or_else(|_| self.client.clone())
     }
-    fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
-        if !valid_catalog_slug(slug) {
-            return Err("Invalid market slug".into());
-        }
+    fn fetch_wfm_json(&self, url: String, platform: &str) -> Result<Value, String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
             return Err("Price engine stopped".into());
         }
         let response = self
             .http_client()
-            .get(format!("https://api.warframe.market/v2/orders/item/{slug}"))
+            .get(url)
             .header("Platform", platform)
             .header("Language", "en")
             .send()
@@ -2311,7 +2538,420 @@ impl PriceEngine {
         if body.get("error").is_some_and(|v| !v.is_null()) {
             return Err("WM error response".into());
         }
-        calculate(&body["data"])
+        Ok(body)
+    }
+    fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
+        if !valid_catalog_slug(slug) {
+            return Err("Invalid market slug".into());
+        }
+        let top_url = format!("https://api.warframe.market/v2/orders/item/{slug}/top");
+        if let Ok(top_body) = self.fetch_wfm_json(top_url, platform) {
+            if let Ok(top_quote) = calculate_top_orders(&top_body["data"]) {
+                if top_quote["sampleCount"].as_u64().unwrap_or(0) >= 3 {
+                    crate::price_feed::enqueue_public_refresh_hint(slug, platform);
+                    return Ok(top_quote);
+                }
+            }
+        }
+        let full_url = format!("https://api.warframe.market/v2/orders/item/{slug}");
+        let body = self.fetch_wfm_json(full_url, platform)?;
+        let computed = calculate(&body["data"])?;
+        crate::price_feed::enqueue_public_refresh_hint(slug, platform);
+        Ok(computed)
+    }
+    pub fn app_dir(&self) -> Option<&Path> {
+        self.app_dir.as_deref()
+    }
+    pub fn feed_status(&self) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+        Ok(crate::price_feed::read_status(&db, self.app_dir()))
+    }
+    pub fn wake_feed_sync(&self) {
+        let (lock, cvar) = &*self.feed_wake;
+        if let Ok(mut seq) = lock.lock() {
+            *seq = seq.wrapping_add(1);
+            cvar.notify_all();
+        }
+    }
+    pub fn configure_feed(
+        &self,
+        config: crate::price_feed::PriceFeedConfig,
+    ) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        let status = {
+            let mut db = self
+                .db
+                .lock()
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            crate::price_feed::write_config_with_dir(&mut db, &config, self.app_dir())?;
+            crate::price_feed::read_status(&db, self.app_dir())
+        };
+        self.wake_feed_sync();
+        Ok(status)
+    }
+    pub fn apply_feed_pairing(
+        &self,
+        pairing_code: &str,
+        contribute_enabled: bool,
+        fallback_dir: &Path,
+    ) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        let dir = self.app_dir().unwrap_or(fallback_dir);
+        let status = {
+            let mut db = self
+                .db
+                .lock()
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            crate::price_feed::apply_pairing_code(&mut db, dir, pairing_code, contribute_enabled)?
+        };
+        self.wake_feed_sync();
+        Ok(status)
+    }
+    fn verify_and_recompute_remote_quote(entry: &Value) -> Option<Value> {
+        let q_obj = entry.get("quote").filter(|v| v.is_object())?;
+        let raw_samples = q_obj.get("samples").and_then(Value::as_array)?;
+        if raw_samples.is_empty() || raw_samples.len() > 5 {
+            return None;
+        }
+        let mut seen_sellers = HashSet::new();
+        let mut sanitized_samples: Vec<(f64, u64, Value)> = Vec::with_capacity(raw_samples.len());
+        for s in raw_samples {
+            let seller_id = s
+                .get("sellerId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_graphic()))?;
+            if !seen_sellers.insert(seller_id.to_string()) {
+                return None;
+            }
+            let status = s.get("status").and_then(Value::as_str)?;
+            if !matches!(status, "ingame" | "online") {
+                return None;
+            }
+            let plat = s
+                .get("platinum")
+                .and_then(Value::as_f64)
+                .filter(|p| p.is_finite() && *p > 0. && *p <= 900_000.)?;
+            let per_trade = s
+                .get("perTrade")
+                .and_then(Value::as_u64)
+                .filter(|n| (1..=6).contains(n))?;
+            let qty = s
+                .get("quantity")
+                .and_then(Value::as_u64)
+                .filter(|q| *q >= per_trade && *q <= 99_999)?;
+            let unit_price = s
+                .get("unitPrice")
+                .and_then(Value::as_f64)
+                .filter(|u| u.is_finite() && *u > 0. && *u <= 900_000.)?;
+            if (unit_price - (plat / per_trade as f64)).abs() > 1e-4 {
+                return None;
+            }
+            let trades = (qty / per_trade).max(1);
+            sanitized_samples.push((
+                unit_price,
+                trades,
+                json!({
+                    "sellerId": seller_id,
+                    "unitPrice": unit_price,
+                    "platinum": plat,
+                    "perTrade": per_trade,
+                    "quantity": qty,
+                    "trades": trades,
+                    "status": status,
+                }),
+            ));
+        }
+        sanitized_samples.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let pairs: Vec<(f64, u64)> = sanitized_samples.iter().map(|s| (s.0, s.1)).collect();
+        let computed_price = clearing_price_pairs(&pairs).map(round_price)?;
+        // Reject tampered feeds where reported price contradicts the attached orderbook samples.
+        if let Some(claimed_price) = q_obj.get("price").and_then(Value::as_f64) {
+            if !claimed_price.is_finite() || (claimed_price - computed_price).abs() > 0.02 {
+                return None;
+            }
+        }
+        let effective_prices: Vec<f64> = if pairs.len() >= 3 && is_isolated_lowball_bait(&pairs) {
+            pairs[1..].iter().map(|p| p.0).collect()
+        } else {
+            pairs.iter().map(|p| p.0).collect()
+        };
+        let fair_price = median_f64(&effective_prices)
+            .map(round_price)
+            .unwrap_or(computed_price);
+        let min_sell = sanitized_samples.first().map(|s| round_price(s.0));
+        let max_buy = q_obj
+            .get("maximumBuy")
+            .and_then(Value::as_f64)
+            .filter(|b| b.is_finite() && *b > 0. && *b <= computed_price * 1.25 + 5.0)
+            .map(round_price);
+        let top_bid = q_obj
+            .get("credibleTopBid")
+            .and_then(Value::as_f64)
+            .filter(|b| b.is_finite() && *b > 0. && *b <= computed_price * 1.15 + 3.0)
+            .map(round_price)
+            .or(max_buy);
+        let count = sanitized_samples.len();
+        let supply_depth: u64 = if let Some(anchor) = effective_prices.first().copied() {
+            let cap = anchor * 1.15 + 3.0;
+            sanitized_samples
+                .iter()
+                .filter(|s| s.0 >= anchor - 1e-9 && s.0 <= cap)
+                .map(|s| s.1)
+                .fold(0u64, u64::saturating_add)
+        } else {
+            0
+        };
+        let confidence = if count >= 4
+            && effective_prices
+                .last()
+                .zip(effective_prices.first())
+                .is_some_and(|(hi, lo)| *lo > 0. && (*hi - *lo) / *lo <= 0.45)
+        {
+            "high"
+        } else if count >= 2 {
+            "medium"
+        } else {
+            "low"
+        };
+        Some(json!({
+            "price": computed_price,
+            "fairPrice": fair_price,
+            "minimumSell": min_sell,
+            "maximumBuy": max_buy,
+            "credibleTopBid": top_bid,
+            "sampleCount": count,
+            "supplyDepth": supply_depth,
+            "confidence": confidence,
+            "samples": sanitized_samples.into_iter().map(|s| s.2).collect::<Vec<_>>(),
+            "algorithm": ALGORITHM,
+            "source": SOURCE,
+        }))
+    }
+    pub fn ingest_feed_payload(
+        &self,
+        body: &Value,
+        platform: &str,
+        source_label: &str,
+        etag_pair: Option<(&str, &str)>,
+        custom_rev_pair: Option<(&str, u64)>,
+        warning: Option<&str>,
+        at: i64,
+    ) -> Result<u64, String> {
+        let items_obj = body
+            .get("items")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                crate::i18n_error::with_detail("PRICE_FEED_RESPONSE_INVALID", "missing items")
+            })?;
+        let revision = body.get("revision").and_then(Value::as_u64);
+        let mut prepared_rows: Vec<(String, i64, Value)> = Vec::with_capacity(items_obj.len());
+        for (slug, entry) in items_obj {
+            if !valid_catalog_slug(slug) {
+                continue;
+            }
+            let item_ts = entry
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp().clamp(at - 86400, at))
+                .unwrap_or(at);
+            let Some(quote) = Self::verify_and_recompute_remote_quote(entry) else {
+                continue;
+            };
+            prepared_rows.push((slug.clone(), item_ts, quote));
+        }
+
+        let mut conn = self
+            .db
+            .lock()
+            .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+        let mut applied: u64 = 0;
+        let mut thin_parts: Vec<(String, i64, Value)> = Vec::new();
+        {
+            let mut check_cat = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)")
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            let mut upsert_quote = tx
+                .prepare_cached(
+                    "INSERT INTO price_quotes(slug,platform,fetched,attempted,next_due,quote,error,failures) \
+                     VALUES(?1,?2,?3,?3,?4,?5,NULL,0) \
+                     ON CONFLICT(slug,platform) DO UPDATE SET \
+                       fetched=excluded.fetched, \
+                       attempted=excluded.attempted, \
+                       next_due=MAX(price_quotes.next_due, excluded.next_due), \
+                       quote=excluded.quote, \
+                       error=NULL, \
+                       failures=0 \
+                     WHERE price_quotes.fetched IS NULL OR price_quotes.fetched <= excluded.fetched",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            let mut insert_obs = tx
+                .prepare_cached("INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,NULL,?6)")
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+
+            for (slug, item_ts, quote) in prepared_rows {
+                let in_cat: bool = check_cat
+                    .query_row([slug.as_str()], |r| r.get(0))
+                    .unwrap_or(false);
+                if !in_cat {
+                    continue;
+                }
+                let changed = upsert_quote
+                    .execute(params![
+                        slug.as_str(),
+                        platform,
+                        item_ts,
+                        item_ts + 3600,
+                        quote.to_string()
+                    ])
+                    .unwrap_or(0);
+                if changed > 0 {
+                    applied += 1;
+                    let _ = insert_obs.execute(params![
+                        slug.as_str(),
+                        platform,
+                        item_ts,
+                        quote["price"].as_f64(),
+                        quote["sampleCount"].as_i64(),
+                        ALGORITHM
+                    ]);
+                    if quote["sampleCount"].as_u64().unwrap_or(0) <= 2
+                        && part_to_parent_sets().contains_key(&slug)
+                    {
+                        thin_parts.push((slug, item_ts, quote));
+                    }
+                }
+            }
+        }
+        for (slug, item_ts, quote) in thin_parts {
+            let capped = apply_set_parts_no_arbitrage_cap(&tx, &slug, platform, quote, item_ts);
+            if capped.get("noArbitrageCapped").and_then(Value::as_bool) == Some(true) {
+                let _ = tx.execute(
+                    "UPDATE price_quotes SET quote=?3 WHERE slug=?1 AND platform=?2 AND fetched=?4",
+                    params![slug.as_str(), platform, capped.to_string(), item_ts],
+                );
+            }
+        }
+        let total_priced: u64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM price_quotes WHERE platform=?1 AND quote IS NOT NULL",
+                [platform],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u64)
+            .unwrap_or(applied);
+        crate::price_feed::record_sync_meta(
+            &tx,
+            source_label,
+            revision,
+            Some(total_priced),
+            etag_pair,
+            custom_rev_pair,
+            warning,
+            at,
+        )?;
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+        drop(conn);
+        if applied > 0 {
+            self.bump_revision();
+        }
+        Ok(applied)
+    }
+    pub fn sync_feed_once(&self, platform: &str) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        let (cfg, custom_since_rev, etags) = {
+            let db = self
+                .db
+                .lock()
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            let cfg = crate::price_feed::read_config(&db);
+            let rev_key = format!("feed_custom_rev:{platform}");
+            let custom_since_rev = db
+                .query_row("SELECT value FROM price_meta WHERE key=?1", [&rev_key], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let mut etags = BTreeMap::new();
+            if let Ok(mut stmt) = db.prepare("SELECT key,value FROM price_meta WHERE key LIKE 'feed_etag:%'") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                    for pair in rows.flatten() {
+                        etags.insert(pair.0, pair.1);
+                    }
+                }
+            }
+            (cfg, custom_since_rev, etags)
+        };
+
+        let at = now();
+        match crate::price_feed::fetch_best_available_feed(
+            &cfg,
+            platform,
+            custom_since_rev,
+            &etags,
+            self.app_dir(),
+        ) {
+            Ok((crate::price_feed::FetchedFeedPayload::NotModified { source_label }, warning)) => {
+                let db = self
+                    .db
+                    .lock()
+                    .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+                crate::price_feed::record_sync_meta(
+                    &db,
+                    &source_label,
+                    None,
+                    None,
+                    None,
+                    None,
+                    warning.as_deref(),
+                    at,
+                )?;
+                Ok(crate::price_feed::read_status(&db, self.app_dir()))
+            }
+            Ok((
+                crate::price_feed::FetchedFeedPayload::Payload {
+                    source_label,
+                    etag,
+                    etag_meta_key,
+                    custom_rev_key,
+                    body,
+                },
+                warning,
+            )) => {
+                let rev = body.get("revision").and_then(Value::as_u64).unwrap_or(0);
+                let etag_pair = match (etag_meta_key.as_deref(), etag.as_deref()) {
+                    (Some(k), Some(v)) => Some((k, v)),
+                    _ => None,
+                };
+                let rev_pair = custom_rev_key.as_deref().map(|k| (k, rev));
+                self.ingest_feed_payload(
+                    &body,
+                    platform,
+                    &source_label,
+                    etag_pair,
+                    rev_pair,
+                    warning.as_deref(),
+                    at,
+                )?;
+                self.feed_status()
+            }
+            Err(error) => {
+                if let Ok(db) = self.db.lock() {
+                    let _ = db.execute(
+                        "INSERT OR REPLACE INTO price_meta VALUES('feed_last_error',?1)",
+                        [&error],
+                    );
+                }
+                Err(error)
+            }
+        }
     }
     fn run_job(&self, slug: &str, platform: &str) {
         let result = self.fetch(slug, platform);
@@ -2383,6 +3023,51 @@ impl PriceEngine {
                 }
             }
         });
+        let service = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("price-feed-sync".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                let mut last_sync = Instant::now() - Duration::from_secs(3600);
+                let mut last_hint_flush = Instant::now();
+                let mut seen_seq = 0u64;
+                while !service.stop.load(Ordering::Relaxed) {
+                    let cfg = service
+                        .db
+                        .lock()
+                        .map(|db| crate::price_feed::read_config(&db))
+                        .unwrap_or_default();
+                    if last_hint_flush.elapsed() >= Duration::from_secs(45) {
+                        crate::price_feed::flush_public_refresh_hints(&cfg, service.app_dir());
+                        last_hint_flush = Instant::now();
+                    }
+                    let interval = if cfg.mode == "custom" {
+                        Duration::from_secs(180)
+                    } else {
+                        Duration::from_secs(1800)
+                    };
+                    let woke = {
+                        let (lock, _) = &*service.feed_wake;
+                        lock.lock().map(|s| *s != seen_seq).unwrap_or(false)
+                    };
+                    if woke || last_sync.elapsed() >= interval {
+                        if let Ok(s) = service.feed_wake.0.lock() {
+                            seen_seq = *s;
+                        }
+                        let _ = service.sync_feed_once("pc");
+                        last_sync = Instant::now();
+                    }
+                    let (lock, cvar) = &*service.feed_wake;
+                    if let Ok(guard) = lock.lock() {
+                        if *guard == seen_seq && !service.stop.load(Ordering::Relaxed) {
+                            let _ = cvar.wait_timeout(guard, Duration::from_secs(5));
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_secs(5));
+                    }
+                }
+            })
+            .ok();
     }
     fn refresh_catalog(&self) -> Result<(), String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
@@ -2520,7 +3205,17 @@ impl PriceEngine {
             row["lastError"] = json!(error);
             row["algorithm"] = json!(ALGORITHM);
             row["source"] = json!(SOURCE);
-            for k in ["sampleCount", "minimumSell", "maximumBuy", "samples"] {
+            for k in [
+                "sampleCount",
+                "minimumSell",
+                "maximumBuy",
+                "samples",
+                "fairPrice",
+                "credibleTopBid",
+                "supplyDepth",
+                "confidence",
+                "noArbitrageCapped",
+            ] {
                 row[k] = if valid { q[k].clone() } else { Value::Null };
             }
             row["stale"] = json!(!age.is_some_and(|a| (0..=900).contains(&a)));
@@ -2568,7 +3263,17 @@ impl PriceEngine {
         let valid = age.is_some_and(|a| (0..=86400).contains(&a));
         if !valid {
             q["price"] = Value::Null;
-            for k in ["sampleCount", "minimumSell", "maximumBuy", "samples"] {
+            for k in [
+                "sampleCount",
+                "minimumSell",
+                "maximumBuy",
+                "samples",
+                "fairPrice",
+                "credibleTopBid",
+                "supplyDepth",
+                "confidence",
+                "noArbitrageCapped",
+            ] {
                 q[k] = Value::Null;
             }
         }
@@ -2626,6 +3331,122 @@ mod catalog_validation_tests {
         assert!(valid_catalog_row(&json!({"slug": "serration", "i18n": {"en": {}}})).is_some());
         assert!(valid_catalog_row(&json!({"slug": "serration"})).is_none());
         assert!(valid_catalog_row(&json!({"slug": "../evil", "i18n": {}})).is_none());
+        drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn high_value_tight_cluster_bait_and_top_orders_payload_normalize_cleanly() {
+        let top = json!({
+            "sell": [
+                {"id": "b0", "platinum": 170.0, "quantity": 1, "perTrade": 1, "user": {"id": "bait", "status": "ingame"}},
+                {"id": "s1", "platinum": 215.0, "quantity": 1, "perTrade": 1, "user": {"id": "u1", "status": "ingame"}},
+                {"id": "s2", "platinum": 220.0, "quantity": 2, "perTrade": 1, "user": {"id": "u2", "status": "ingame"}},
+                {"id": "s3", "platinum": 225.0, "quantity": 1, "perTrade": 1, "user": {"id": "u3", "status": "ingame"}},
+            ],
+            "buy": [
+                {"id": "buy1", "platinum": 200.0, "quantity": 1, "perTrade": 1, "user": {"id": "bu1", "status": "ingame"}}
+            ]
+        });
+        let q = calculate_top_orders(&top).unwrap();
+        assert_eq!(q["price"], 220.0);
+        assert_eq!(q["credibleTopBid"], 200.0);
+        assert_eq!(q["confidence"], "high");
+    }
+
+    #[test]
+    fn snapshot_feed_ingest_applies_set_no_arbitrage_cap_and_pauses_background_relic_crawl() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-feed-ingest-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("prices.sqlite3");
+        let service = PriceEngine::open(&db_path).unwrap();
+        let at = now();
+        let iso = stamp(at);
+
+        let feed = json!({
+            "schemaVersion": 2,
+            "revision": 42,
+            "items": {
+                "frost_prime_set": {
+                    "updatedAt": iso,
+                    "quote": {
+                        "price": 30.0,
+                        "fairPrice": 30.0,
+                        "minimumSell": 30.0,
+                        "maximumBuy": 25.0,
+                        "sampleCount": 3,
+                        "samples": [
+                            {"sellerId": "s_1", "unitPrice": 30.0, "platinum": 30.0, "perTrade": 1, "quantity": 3, "trades": 3, "status": "ingame"},
+                            {"sellerId": "s_2", "unitPrice": 30.0, "platinum": 30.0, "perTrade": 1, "quantity": 2, "trades": 2, "status": "ingame"},
+                            {"sellerId": "s_3", "unitPrice": 31.0, "platinum": 31.0, "perTrade": 1, "quantity": 1, "trades": 1, "status": "ingame"}
+                        ]
+                    }
+                },
+                "frost_prime_blueprint": {
+                    "updatedAt": iso,
+                    "quote": {
+                        "price": 95.0,
+                        "fairPrice": 95.0,
+                        "minimumSell": 95.0,
+                        "maximumBuy": 10.0,
+                        "sampleCount": 1,
+                        "samples": [
+                            {"sellerId": "s_bot", "unitPrice": 95.0, "platinum": 95.0, "perTrade": 1, "quantity": 1, "trades": 1, "status": "ingame"}
+                        ]
+                    }
+                },
+                "arcane_energize": {
+                    "updatedAt": iso,
+                    "quote": {
+                        "price": 1.0,
+                        "sampleCount": 3,
+                        "samples": [
+                            {"sellerId": "s_a", "unitPrice": 215.0, "platinum": 215.0, "perTrade": 1, "quantity": 1, "trades": 1, "status": "ingame"},
+                            {"sellerId": "s_b", "unitPrice": 220.0, "platinum": 220.0, "perTrade": 1, "quantity": 2, "trades": 2, "status": "ingame"},
+                            {"sellerId": "s_c", "unitPrice": 225.0, "platinum": 225.0, "perTrade": 1, "quantity": 1, "trades": 1, "status": "ingame"}
+                        ]
+                    }
+                }
+            }
+        });
+
+        let applied = service
+            .ingest_feed_payload(&feed, "pc", "official-gitlab", None, None, None, at)
+            .unwrap();
+        // Tampered arcane_energize (claimed 1p vs 220p samples) must be rejected; only 2 valid rows ingested
+        assert_eq!(applied, 2);
+
+        // Inflated 95p single-bot part is capped by liquid 30p parent set (30 * 1.15 + 4 = 38.5)
+        let bp_q = service.quote("frost_prime_blueprint", "pc").unwrap();
+        assert_eq!(bp_q["price"], 38.5);
+        assert_eq!(bp_q["noArbitrageCapped"], true);
+
+        // Background required=1 crawl is paused while feed is fresh, except explicit priority=1 requests!
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("UPDATE price_quotes SET priority=0, next_due=0", [])
+                .unwrap();
+        }
+        assert!(service.job().unwrap().is_none());
+
+        service.request("frost_prime_set", "pc").unwrap();
+        {
+            let db = service.db.lock().unwrap();
+            db.execute(
+                "UPDATE price_quotes SET next_due=0 WHERE slug='frost_prime_set'",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            service.job().unwrap(),
+            Some(("frost_prime_set".to_string(), "pc".to_string()))
+        );
+
         drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }

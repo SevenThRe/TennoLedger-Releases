@@ -1,0 +1,41 @@
+services:
+  market-edge:
+    # 优先使用 GitHub Container Registry 预构建的多架构镜像（支持 linux/amd64 与 linux/arm64）
+    # 如需本地从源码构建，请取消注释 build: . 并注释掉 image 行
+    image: ghcr.io/seventhre/tennoledger-market-edge:latest
+    # build: .
+    container_name: tennoledger-market-edge
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:${PORT:-8791}:8791"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8791"
+      MARKET_DB_PATH: "/data/market-edge.sqlite"
+      # 显式开启自适应低负载后台轮询（无客户端拉取 30 分钟后自动休眠，防僵尸容器占用 WFM 资源）
+      ENABLE_WFM_POLLER: "${ENABLE_WFM_POLLER:-true}"
+      WFM_POLL_INTERVAL_MS: "${WFM_POLL_INTERVAL_MS:-600}"
+      # 优先刷新提示接口密钥（留空时容器首次启动会自动在 /data/market-edge.key 生成 256 位随机密钥并持久化；
+      # 可通过 docker exec tennoledger-market-edge node server.mjs --print-key 查看，或直接填入客户端一键生成的密钥）
+      MARKET_CONTRIBUTE_TOKEN: "${MARKET_CONTRIBUTE_TOKEN:-}"
+      # 可选：快照私有读取密钥（若配置必须 >= 32 位随机字符；留空则允许免密只读拉取）
+      MARKET_READ_TOKEN: "${MARKET_READ_TOKEN:-}"
+      # 可选：管理接口（/api/v1/ingest/*）密钥
+      MARKET_ADMIN_TOKEN: "${MARKET_ADMIN_TOKEN:-}"
+      # 部署在 Nginx / Caddy / Cloudflare 等反向代理后设为 true
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+      TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-1}"
+      RATE_LIMIT_PER_MIN: "${RATE_LIMIT_PER_MIN:-180}"
+    volumes:
+      - market_edge_data:/data
+
+volumes:
+  market_edge_data:

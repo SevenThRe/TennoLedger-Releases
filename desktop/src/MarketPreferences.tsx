@@ -2,7 +2,9 @@ import {useEffect,useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import ThemeSelect from './ThemeSelect';
 import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
+import {localizeBackendError} from './backendErrorModel';
 import {useAppPreferences} from './useAppPreferences';
 import {useMarketSession,sessionChanged} from './MarketAccount';
 import {
@@ -36,9 +38,305 @@ export function useMarketPreferences(){
  return {preferences,update,error};
 }
 
+type PriceFeedStatusDto={
+ mode:string;
+ customUrl:string;
+ contributeEnabled:boolean;
+ hasAuthKey:boolean;
+ hasPinnedTlsCa?:boolean;
+ pqcEnabled?:boolean;
+ pqcKeyId?:string|null;
+ activeSource:string;
+ lastSyncedAt:string|null;
+ lastRevision:number;
+ syncedItemCount:number;
+ lastError:string|null;
+};
+
+type PriceFeedProbeDto={
+ ok:boolean;
+ latencyMs:number;
+ service:string;
+ revision:number;
+ itemCount:number;
+ freshCount:number;
+ readAuthRequired:boolean;
+ contributeAuthRequired:boolean;
+ canContribute:boolean;
+ pollerEnabled:boolean;
+ pqcEnabled?:boolean;
+ pqcKeyId?:string|null;
+};
+
+type GeneratedFeedKeyDto={
+ generatedKey:string;
+ savedToVault:boolean;
+ status:PriceFeedStatusDto;
+};
+
+function generateBrowserCsprngFeedKey():string{
+ const bytes=new Uint8Array(32);
+ globalThis.crypto.getRandomValues(bytes);
+ let bin='';
+ for(let i=0;i<bytes.length;i+=1)bin+=String.fromCharCode(bytes[i]);
+ const b64url=btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ return `tlk_${b64url}`;
+}
+
+function buildMarketEdgeDockerCmd(key:string):string{
+ return [
+  'docker run -d \\',
+  '  --name tennoledger-market-edge \\',
+  '  --restart unless-stopped \\',
+  '  --read-only --cap-drop ALL --security-opt no-new-privileges:true \\',
+  '  --tmpfs /tmp --memory 128m \\',
+  '  -p 127.0.0.1:8791:8791 \\',
+  '  -e ENABLE_WFM_POLLER=true -e WFM_POLL_INTERVAL_MS=600 \\',
+  `  -e MARKET_CONTRIBUTE_TOKEN=${key} \\`,
+  '  -v market_edge_data:/data \\',
+  '  ghcr.io/seventhre/tennoledger-market-edge:latest',
+ ].join('\n');
+}
+
 export default function MarketPreferences(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
  const {preferences:p,update,error}=useMarketPreferences(),[app,setApp,appError,ready]=useAppPreferences(),session=useMarketSession(),[busy,setBusy]=useState(false),[actionError,setActionError]=useState('');
+ const [feedStatus,setFeedStatus]=useState<PriceFeedStatusDto|null>(null);
+ const [feedMode,setFeedMode]=useState<'official'|'custom'>('official');
+ const [customUrlDraft,setCustomUrlDraft]=useState('');
+ const [authKeyDraft,setAuthKeyDraft]=useState('');
+ const [generatedKey,setGeneratedKey]=useState('');
+ const [contributeDraft,setContributeDraft]=useState(false);
+ const [feedBusy,setFeedBusy]=useState(false);
+ const [feedMessage,setFeedMessage]=useState('');
+ const [feedError,setFeedError]=useState('');
+
+ useEffect(()=>{
+  if(!native)return;
+  let active=true;
+  const loadStatus=()=>invoke<PriceFeedStatusDto>('market_price_feed_status')
+   .then(st=>{
+    if(!active)return;
+    setFeedStatus(st);
+   })
+   .catch(()=>{});
+  void invoke<PriceFeedStatusDto>('market_price_feed_status')
+   .then(st=>{
+    if(!active)return;
+    setFeedStatus(st);
+    setFeedMode(st.mode==='custom'?'custom':'official');
+    setCustomUrlDraft(st.customUrl||'');
+    setContributeDraft(st.contributeEnabled===true);
+   })
+   .catch(()=>{});
+  const unlisten=listen('market-prices-updated',()=>{void loadStatus();});
+  return()=>{
+   active=false;
+   void unlisten.then(fn=>fn()).catch(()=>{});
+  };
+ },[]);
+
+ const formatErr=(e:unknown)=>localizeBackendError(e,en?'en':'zh');
+
+ const handleModeSelect=async(nextMode:'official'|'custom')=>{
+  setFeedMode(nextMode);
+  setFeedError('');
+  setFeedMessage('');
+  if(nextMode==='official'&&native){
+   setFeedBusy(true);
+   try{
+    const st=await invoke<PriceFeedStatusDto>('market_price_feed_configure',{
+     mode:'official',
+     customUrl:customUrlDraft.trim(),
+     contributeEnabled:contributeDraft,
+    });
+    setFeedStatus(st);
+   }catch(e){
+    setFeedError(formatErr(e));
+   }finally{
+    setFeedBusy(false);
+   }
+  }
+ };
+
+ const saveCustomFeed=async()=>{
+  if(!native)return;
+  setFeedBusy(true);
+  setFeedError('');
+  setFeedMessage('');
+  try{
+   const raw=customUrlDraft.trim();
+   if(raw.startsWith('tlpair1_')){
+    const st=await invoke<PriceFeedStatusDto>('market_price_feed_apply_pairing',{
+     pairingCode:raw,
+     contributeEnabled:contributeDraft,
+    });
+    setFeedStatus(st);
+    setFeedMode('custom');
+    setCustomUrlDraft(st.customUrl||'');
+    setAuthKeyDraft('');
+    setGeneratedKey('');
+    setFeedMessage(L('配对码已应用（地址、密钥与专属 CA 已绑定）','Pairing applied (URL, key & dedicated CA pinned)'));
+    return;
+   }
+   if(authKeyDraft.trim()){
+    await invoke<PriceFeedStatusDto>('market_price_feed_save_key',{
+     url:raw,
+     authKey:authKeyDraft.trim(),
+    });
+    setAuthKeyDraft('');
+    setGeneratedKey('');
+   }
+   const st=await invoke<PriceFeedStatusDto>('market_price_feed_configure',{
+    mode:feedMode,
+    customUrl:raw,
+    contributeEnabled:contributeDraft,
+   });
+   setFeedStatus(st);
+   setCustomUrlDraft(st.customUrl||raw);
+   setFeedMessage(L('已保存','Saved'));
+  }catch(e){
+   setFeedError(formatErr(e));
+  }finally{
+   setFeedBusy(false);
+  }
+ };
+
+ const clearFeedKey=async()=>{
+  if(!native)return;
+  setFeedBusy(true);
+  setFeedError('');
+  setFeedMessage('');
+  try{
+   const st=await invoke<PriceFeedStatusDto>('market_price_feed_clear_key',{
+    url:customUrlDraft.trim()||null,
+   });
+   setFeedStatus(st);
+   setAuthKeyDraft('');
+   setGeneratedKey('');
+   setFeedMessage(L('密钥已清除','Key cleared'));
+  }catch(e){
+   setFeedError(formatErr(e));
+  }finally{
+   setFeedBusy(false);
+  }
+ };
+
+ const generateOneClickKey=async()=>{
+  setFeedBusy(true);
+  setFeedError('');
+  setFeedMessage('');
+  try{
+   if(native){
+    const res=await invoke<GeneratedFeedKeyDto>('market_price_feed_generate_key',{
+     url:customUrlDraft.trim()||null,
+    });
+    setGeneratedKey(res.generatedKey);
+    setFeedStatus(res.status);
+    if(res.savedToVault){
+     setAuthKeyDraft('');
+     setFeedMessage(L('已生成并加密保存','Generated & saved'));
+    }else{
+     setAuthKeyDraft(res.generatedKey);
+     setFeedMessage(L('已生成 256 位随机密钥','256-bit key generated'));
+    }
+   }else{
+    const fresh=generateBrowserCsprngFeedKey();
+    setGeneratedKey(fresh);
+    setAuthKeyDraft(fresh);
+    setFeedMessage(L('已生成 256 位随机密钥','256-bit key generated'));
+   }
+  }catch(e){
+   setFeedError(formatErr(e));
+  }finally{
+   setFeedBusy(false);
+  }
+ };
+
+ const copyToClipboard=async(text:string,doneZh:string,doneEn:string)=>{
+  try{
+   await navigator.clipboard.writeText(text);
+   setFeedMessage(L(doneZh,doneEn));
+  }catch{
+   setFeedError(L('剪贴板写入失败','Clipboard copy failed'));
+  }
+ };
+
+ const probeCustomFeed=async()=>{
+  if(!native)return;
+  setFeedBusy(true);
+  setFeedError('');
+  setFeedMessage('');
+  try{
+   let targetUrl=customUrlDraft.trim();
+   let inlineKey:string|null=authKeyDraft.trim()||null;
+   if(targetUrl.startsWith('tlpair1_')){
+    const st=await invoke<PriceFeedStatusDto>('market_price_feed_apply_pairing',{
+     pairingCode:targetUrl,
+     contributeEnabled:contributeDraft,
+    });
+    setFeedStatus(st);
+    setFeedMode('custom');
+    targetUrl=st.customUrl;
+    setCustomUrlDraft(st.customUrl);
+    setAuthKeyDraft('');
+    setGeneratedKey('');
+    inlineKey=null;
+   }
+   const res=await invoke<PriceFeedProbeDto>('market_price_feed_test',{
+    url:targetUrl,
+    authKey:inlineKey,
+   });
+   const writeTag=res.canContribute
+    ?L('刷新提示已授权','Refresh hints OK')
+    :L('只读同步','Read-only');
+   const pqcTag=res.pqcEnabled?' · PQC':'';
+   setFeedMessage(
+    en
+     ?`${res.latencyMs} ms · ${res.itemCount.toLocaleString()} items · ${writeTag}${pqcTag}`
+     :`${res.latencyMs} ms · ${res.itemCount.toLocaleString()} 项 · ${writeTag}${pqcTag}`,
+   );
+  }catch(e){
+   setFeedError(formatErr(e));
+  }finally{
+   setFeedBusy(false);
+  }
+ };
+
+ const syncFeedNow=async()=>{
+  if(!native)return;
+  setFeedBusy(true);
+  setFeedError('');
+  setFeedMessage('');
+  try{
+   const st=await invoke<PriceFeedStatusDto>('market_price_feed_sync_now',{
+    platform:session.platform??'pc',
+   });
+   setFeedStatus(st);
+   setFeedMessage(
+    en
+     ?`Synced · ${st.syncedItemCount.toLocaleString()} items`
+     :`已同步 · ${st.syncedItemCount.toLocaleString()} 项`,
+   );
+  }catch(e){
+   setFeedError(formatErr(e));
+  }finally{
+   setFeedBusy(false);
+  }
+ };
+
+ const feedBadgeText=(()=>{
+  const src=feedStatus?.activeSource??'seed';
+  const srcLabel=src.startsWith('custom')
+   ?L('自建服','Custom')
+   :src.startsWith('official')
+    ?L('官方快照','Official')
+    :L('本地种子','Seed');
+  const count=feedStatus?.syncedItemCount??0;
+  return count>0
+   ?(en?`${srcLabel} · ${count.toLocaleString()} items`:`${srcLabel} · ${count.toLocaleString()} 项`)
+   :srcLabel;
+ })();
  const logout=async()=>{setBusy(true);setActionError('');try{await invoke('market_logout');sessionChanged();}catch(e){setActionError(String(e));}finally{setBusy(false);}};
  const updateReprice=(patch:Partial<MarketRepriceStrategy>)=>update({reprice:{...p.reprice,...patch}});
  const delayOptions=AUTO_TRADE_DELAY_OPTIONS.map(sec=>[
@@ -73,8 +371,162 @@ export default function MarketPreferences(){
     {session.connected&&<button className="settingsLogout" disabled={!native||busy} onClick={()=>void logout()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 4H4v16h5M10 12h10m-4-4 4 4-4 4"/></svg>{L('退出登录','Log out')}</button>}
    </div>
    <label className="settingRow"><span>{L('市场“缺少物品”检查计入 MOD 等级',"Take mod rank into account for the WFM 'missing items' check")}</span><input type="checkbox" role="switch" disabled={!ready} checked={app.takeRankIntoAccount} onChange={e=>void setApp({...app,takeRankIntoAccount:e.target.checked}).catch(()=>{})}/></label>
-   <label className="settingRow"><span>{L('批量更新默认报价来源','Default bulk quote source')}</span><ThemeSelect label={L('批量改价来源','Bulk quote source')} value={p.bulkOrderPriceSource} onChange={value=>update({bulkOrderPriceSource:value==='aleca-public'?'aleca-public':value==='local-cache'?'local-cache':'live'})} options={[['live',L('warframe.market（实时盘口，支持均价与防欺骗）','warframe.market (live book, avg & anti-spoof)')],['aleca-public',L('AlecaFrame（极速缓存）','AlecaFrame (fast cache)')],...(p.bulkOrderPriceSource==='local-cache'?[['local-cache',L('本地缓存','Local cache')]]:[])]}/></label>
-   <p className="settingsHint">{L('启动自动调价始终使用 warframe.market 实时盘口以过滤压价特殊单；手动批量改价可在弹窗内随时切换来源与策略。','Startup auto-repricing always inspects live warframe.market order books to filter spoof orders; manual bulk repricing lets you switch source and strategy per run.')}</p>
+   <label className="settingRow"><span>{L('批量更新默认报价来源','Default bulk quote source')}</span><ThemeSelect label={L('批量改价来源','Bulk quote source')} value={p.bulkOrderPriceSource} onChange={value=>update({bulkOrderPriceSource:value==='snapshot-hybrid'?'snapshot-hybrid':value==='aleca-public'?'aleca-public':value==='local-cache'?'local-cache':'live'})} options={[['snapshot-hybrid',L('智能混合（快照秒筛 + WFM /top 精查）','Hybrid fast (snapshot + WFM /top verify)')],['live',L('warframe.market（全量实时盘口）','warframe.market (full live book)')],['aleca-public',L('AlecaFrame（极速缓存）','AlecaFrame (fast cache)')],...(p.bulkOrderPriceSource==='local-cache'?[['local-cache',L('本地缓存','Local cache')]]:[])]}/></label>
+   <p className="settingsHint">{L('智能混合模式会先用最新快照跳过价格已最优的挂单，仅对需要调价或高阶等级物品直连 WFM /top 实时复核。','Hybrid mode skips orders already at optimal snapshot prices and verifies actual price changes via live WFM /top order books.')}</p>
+
+   <div className="marketRepriceCard marketPriceFeedCard">
+    <div className="marketRepriceCardHeader">
+     <div className="marketRepriceCardTitle">
+      <img src="/reference/ui/wfMarketIcon.png" alt=""/>
+      <strong>{L('行情同步源与自建服务器','Price feed & self-hosted server')}</strong>
+     </div>
+     <div className="marketPriceFeedHeaderRight">
+      {feedStatus?.pqcEnabled&&(
+       <em className="marketPriceFeedKeyTag is-pqc" title={feedStatus.pqcKeyId??undefined}>
+        PQC · ML-KEM-768
+       </em>
+      )}
+      <span className="marketRepriceBadge">{feedBadgeText}</span>
+      <button
+       type="button"
+       className="marketRepriceMiniBtn"
+       disabled={!native||feedBusy}
+       onClick={()=>void syncFeedNow()}
+      >
+       {L('立即同步','Sync now')}
+      </button>
+     </div>
+    </div>
+
+    <label className="settingRow">
+     <span>{L('基准行情来源','Baseline price feed')}</span>
+     <ThemeSelect
+      label={L('基准行情来源','Baseline price feed')}
+      value={feedMode}
+      onChange={value=>void handleModeSelect(value==='custom'?'custom':'official')}
+      options={[
+       ['official',L('官方静态镜像（默认）','Official static mirrors (default)')],
+       ['custom',L('自建 Market Edge 服务器','Self-hosted Market Edge server')],
+      ]}
+     />
+    </label>
+
+    {feedMode==='custom'&&(
+     <div className="marketPriceFeedCustomFields">
+      <label className="settingRow marketPriceFeedInputRow">
+       <span>
+        {L('服务器地址 / 配对码','Server URL / Pairing code')}
+        {feedStatus?.hasPinnedTlsCa&&(
+         <em className="marketPriceFeedKeyTag">{L('专属 CA 已钉扎','Pinned CA')}</em>
+        )}
+       </span>
+       <input
+        type="text"
+        spellCheck={false}
+        autoComplete="off"
+        className="marketPriceFeedTextInput"
+        placeholder="https://market.example.com / tlpair1_..."
+        aria-label={L('服务器地址或配对码','Server URL or pairing code')}
+        value={customUrlDraft}
+        onChange={e=>setCustomUrlDraft(e.target.value)}
+       />
+      </label>
+
+      <div className="settingRow marketPriceFeedInputRow">
+       <span>
+        {L('访问 / 上报密钥','Access / contribute key')}
+        {feedStatus?.hasAuthKey&&(
+         <em className="marketPriceFeedKeyTag">{L('已加密保存','Saved')}</em>
+        )}
+       </span>
+       <div className="marketPriceFeedKeyControls">
+        <input
+         type="password"
+         className="marketPriceFeedTextInput"
+         placeholder={feedStatus?.hasAuthKey?L('留空保持当前密钥','Leave blank to keep saved key'):L('留空或一键生成密钥','Optional or generate key')}
+         aria-label={L('访问或上报密钥','Access or contribute key')}
+         value={authKeyDraft}
+         onChange={e=>setAuthKeyDraft(e.target.value)}
+        />
+        <button
+         type="button"
+         className="marketRepriceMiniBtn"
+         disabled={feedBusy}
+         onClick={()=>void generateOneClickKey()}
+        >
+         {L('一键生成','Generate')}
+        </button>
+        {feedStatus?.hasAuthKey&&(
+         <button
+          type="button"
+          className="marketRepriceMiniBtn"
+          disabled={!native||feedBusy}
+          onClick={()=>void clearFeedKey()}
+         >
+          {L('清除','Clear')}
+         </button>
+        )}
+       </div>
+      </div>
+
+      {generatedKey&&(
+       <div className="marketPriceFeedGeneratedBar">
+        <code className="marketPriceFeedKeyPreview">
+         {`${generatedKey.slice(0,8)}••••${generatedKey.slice(-6)}`}
+        </code>
+        <div className="marketPriceFeedGeneratedBtns">
+         <button
+          type="button"
+          className="marketRepriceMiniBtn"
+          onClick={()=>void copyToClipboard(generatedKey,'密钥已复制','Key copied')}
+         >
+          {L('复制密钥','Copy key')}
+         </button>
+         <button
+          type="button"
+          className="marketRepriceMiniBtn"
+          onClick={()=>void copyToClipboard(buildMarketEdgeDockerCmd(generatedKey),'Docker 命令已复制','Docker command copied')}
+         >
+          {L('复制 Docker 命令','Copy Docker cmd')}
+         </button>
+        </div>
+       </div>
+      )}
+
+      <label className="settingRow">
+       <span>{L('延迟发送公共物品刷新提示至自建服','Send delayed public slug refresh hints')}</span>
+       <input
+        type="checkbox"
+        role="switch"
+        checked={contributeDraft}
+        onChange={e=>setContributeDraft(e.target.checked)}
+       />
+      </label>
+
+      <div className="marketPriceFeedActions">
+       <button
+        type="button"
+        className="marketRepriceChip"
+        disabled={!native||feedBusy||!customUrlDraft.trim()}
+        onClick={()=>void probeCustomFeed()}
+       >
+        {L('测试连接','Test connection')}
+       </button>
+       <button
+        type="button"
+        className="marketRepriceChip is-active"
+        disabled={!native||feedBusy||!customUrlDraft.trim()}
+        onClick={()=>void saveCustomFeed()}
+       >
+        {L('保存配置','Save config')}
+       </button>
+      </div>
+     </div>
+    )}
+
+    {feedMessage&&<p className="marketPriceFeedStatusMsg">{feedMessage}</p>}
+    {feedError&&<p className="marketPriceFeedErrorMsg" role="alert">{feedError}</p>}
+   </div>
 
    <div className="marketRepriceCard">
     <div className="marketRepriceCardHeader">

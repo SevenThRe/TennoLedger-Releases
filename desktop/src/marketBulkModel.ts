@@ -30,8 +30,12 @@ function trimUpperBulkOutliers(offers:BulkOffer[]):BulkOffer[]{
  if(out.length===2&&out[1].price>=out[0].price*2&&out[1].price-out[0].price>=8)out.length=1;
  return out;
 }
-function isBulkLowballBait(p0:number,p1:number):boolean{
- return (p0<=p1*0.65&&p1-p0>=4)||(p0<=p1*0.5&&p1-p0>=3);
+function isBulkLowballBait(p0:number,t0:number,p1:number,p2?:number):boolean{
+ if((p0<=p1*0.65&&p1-p0>=4)||(p0<=p1*0.5&&p1-p0>=3))return true;
+ if(p2!==undefined&&t0<BULK_SUPPLY_WALL_MIN_QUANTITY&&p2<=p1*1.08+2){
+  if((p1>=45&&p1-p0>=10&&p0<=p1*0.84)||(p1>=140&&p1-p0>=22&&p0<=p1*0.88))return true;
+ }
+ return false;
 }
 export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ownIds:ReadonlySet<string>,accountId:string):number|null{
  const targetVariant=bulkVariant(order);
@@ -50,7 +54,7 @@ export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ow
  const sorted=[...sellers.values()].sort((a,b)=>a.price-b.price||b.quantity-a.quantity).slice(0,5);
  if(!sorted.length)return null;
  const top=trimUpperBulkOutliers(sorted);
- const effective=top.length>=3&&isBulkLowballBait(top[0].price,top[1].price)?top.slice(1):top;
+ const effective=top.length>=3&&isBulkLowballBait(top[0].price,top[0].quantity,top[1].price,top[2].price)?top.slice(1):top;
  if(effective.length===1)return effective[0].price;
  if(effective.length===2)return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:Math.round((effective[0].price+effective[1].price)/2);
  return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price;

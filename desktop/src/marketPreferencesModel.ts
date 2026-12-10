@@ -7,7 +7,7 @@ import {
 export type CraftingReserveMode='unowned'|'favorites';
 
 export type MarketPreferences={
- bulkOrderPriceSource:'live'|'local-cache'|'aleca-public';
+ bulkOrderPriceSource:'snapshot-hybrid'|'live'|'local-cache'|'aleca-public';
  marketInGameOnly:boolean;
  autoKeepEnabled:boolean;
  skipWarningAutoKeep:boolean;
@@ -46,7 +46,7 @@ export function parseMarketPreferences(raw:string|null):MarketPreferences{
  try{
   const v=JSON.parse(raw??'{}');
   return {
-   bulkOrderPriceSource:v?.bulkOrderPriceSource==='live'?'live':v?.bulkOrderPriceSource==='local-cache'?'local-cache':'aleca-public',
+   bulkOrderPriceSource:v?.bulkOrderPriceSource==='snapshot-hybrid'?'snapshot-hybrid':v?.bulkOrderPriceSource==='live'?'live':v?.bulkOrderPriceSource==='local-cache'?'local-cache':'aleca-public',
    marketInGameOnly:typeof v?.marketInGameOnly==='boolean'?v.marketInGameOnly:true,
    autoKeepEnabled:v?.autoKeepEnabled===true,
    skipWarningAutoKeep:v?.skipWarningAutoKeep===true,

@@ -6,7 +6,9 @@ import {
  evaluateScalarReprice,
  formatRepriceStrategySummary,
  parseMarketRepriceStrategy,
+ selectHybridLiveVerifyTargets,
  type MarketRepriceStrategy,
+ type SnapshotRowQuote,
 } from '../src/marketPricingStrategyModel.ts';
 import {parseMarketPreferences} from '../src/marketPreferencesModel.ts';
 import type {BulkOrder,BulkQuote} from '../src/marketBulkModel.ts';
@@ -252,4 +254,102 @@ test('scalar Aleca cache evaluation applies offset, floor, and max-drop guardrai
  assert.equal(guarded.guardrail,'max-drop-exceeded');
  assert.equal(guarded.targetPrice,null);
  assert.equal(guarded.rawTargetPrice,39);
+});
+
+test('high-value tight-cluster isolated bait is stripped while real supply walls stand',()=>{
+ const order=baseSell({platinum:220});
+ const baitBook:ExtendedQuote[]=[
+  quote('single-bait',175,{quantity:1}),
+  quote('s1',215,{quantity:2}),
+  quote('s2',220,{quantity:3}),
+  quote('s3',224,{quantity:1}),
+ ];
+ const res=evaluateBulkReprice(order,baitBook,new Set(['my-order']),'me',strategy({
+  reference:'lowest-credible',
+  offsetPlatinum:-1,
+ }));
+ assert.equal(res.guardrail,null);
+ assert.equal(res.lowestCredible,215);
+ assert.equal(res.targetPrice,214);
+ assert.equal(res.filteredOutliers,1);
+
+ // Genuine 4-unit supply wall at 175p is respected as real supply, not single-unit bait
+ const wallBook:ExtendedQuote[]=[
+  quote('real-wall',175,{quantity:4}),
+  quote('s1',215,{quantity:2}),
+  quote('s2',220,{quantity:3}),
+ ];
+ const wallRes=evaluateBulkReprice(order,wallBook,new Set(['my-order']),'me',strategy({
+  reference:'lowest-credible',
+  offsetPlatinum:0,
+  maxDropPercent:0,
+ }));
+ assert.equal(wallRes.lowestCredible,175);
+ assert.equal(wallRes.targetPrice,175);
+});
+
+test('hybrid planner skips live HTTP for already-optimal liquid snapshot orders and uses book_top for single variants',()=>{
+ const nowMs=Date.parse('2026-12-10T10:00:00Z');
+ const freshIso='2026-12-10T09:55:00Z';
+ const snapshots=new Map<string,SnapshotRowQuote>([
+  ['optimal_set',{
+   slug:'optimal_set',
+   unitPrice:50,
+   priceFetchedAt:freshIso,
+   maximumBuy:42,
+   samples:[
+    {sellerId:'s1',platinum:50,unitPrice:50,perTrade:1,quantity:2,trades:2,status:'ingame'},
+    {sellerId:'s2',platinum:50,unitPrice:50,perTrade:1,quantity:1,trades:1,status:'ingame'},
+    {sellerId:'s3',platinum:52,unitPrice:52,perTrade:1,quantity:1,trades:1,status:'ingame'},
+   ],
+  }],
+  ['stale_change_part',{
+   slug:'stale_change_part',
+   unitPrice:30,
+   priceFetchedAt:freshIso,
+   samples:[
+    {sellerId:'s1',platinum:30,unitPrice:30,perTrade:1,quantity:2,trades:2,status:'ingame'},
+    {sellerId:'s2',platinum:31,unitPrice:31,perTrade:1,quantity:1,trades:1,status:'ingame'},
+    {sellerId:'s3',platinum:32,unitPrice:32,perTrade:1,quantity:1,trades:1,status:'ingame'},
+   ],
+  }],
+ ]);
+
+ const orders:BulkOrder[]=[
+  baseSell({id:'o-optimal',itemId:'id-opt',platinum:50,rank:0}),
+  baseSell({id:'o-needs-reprice',itemId:'id-chg',platinum:40,rank:0}),
+  baseSell({id:'o-max-mod',itemId:'id-flow',platinum:120,rank:10}),
+  baseSell({id:'o-multi-0',itemId:'id-vital',platinum:5,rank:0}),
+  baseSell({id:'o-multi-10',itemId:'id-vital',platinum:80,rank:10}),
+ ];
+ const slugMap:Record<string,string>={
+  'id-opt':'optimal_set',
+  'id-chg':'stale_change_part',
+  'id-flow':'primed_flow',
+  'id-vital':'vitality',
+ };
+
+ const plan=selectHybridLiveVerifyTargets({
+  orders,
+  slugForOrder:o=>slugMap[o.itemId]??null,
+  snapshotBySlug:snapshots,
+  ownIds:new Set(orders.map(o=>o.id)),
+  accountId:'me',
+  strategy:strategy({reference:'lowest-credible',offsetPlatinum:0}),
+  nowMs,
+ });
+
+ assert.equal(plan.preEvaluated.has('o-optimal'),true);
+ assert.equal(plan.preEvaluated.get('o-optimal')?.evaluation.targetPrice,50);
+ assert.equal(plan.fetchSpecs.some(s=>s.slug==='optimal_set'),false);
+
+ const chgSpec=plan.fetchSpecs.find(s=>s.slug==='stale_change_part');
+ assert.equal(chgSpec?.action,'book_top');
+
+ const flowSpec=plan.fetchSpecs.find(s=>s.slug==='primed_flow');
+ assert.equal(flowSpec?.action,'book_top');
+ assert.equal(flowSpec?.query.rank,10);
+
+ const vitalSpec=plan.fetchSpecs.find(s=>s.slug==='vitality');
+ assert.equal(vitalSpec?.action,'book');
 });

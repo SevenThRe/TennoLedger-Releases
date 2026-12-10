@@ -44,6 +44,7 @@ mod market_aleca;
 mod theme_presets;
 mod market_analytics;
 mod price_engine;
+mod price_feed;
 mod wm_rate;
 mod collector;
 mod acquisition;
@@ -1074,6 +1075,14 @@ fn main() {
             market_analytics::market_analytics,
             market_analytics::market_price_quote,
             market_analytics::market_price_warm,
+            market_analytics::market_price_feed_status,
+            market_analytics::market_price_feed_configure,
+            market_analytics::market_price_feed_save_key,
+            market_analytics::market_price_feed_clear_key,
+            market_analytics::market_price_feed_generate_key,
+            market_analytics::market_price_feed_apply_pairing,
+            market_analytics::market_price_feed_test,
+            market_analytics::market_price_feed_sync_now,
             market::market_login,
             market::market_session,
             market::market_refresh_session,

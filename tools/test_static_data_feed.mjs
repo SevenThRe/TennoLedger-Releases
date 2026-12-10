@@ -109,11 +109,18 @@ test('static data feed builds anti-manipulation market snapshot, rolling OHLCV h
       mode: 'all',
       outDir: out2,
       fixturePath: day2Fixture,
+      prevSnapshotPath: path.join(out1, 'market-snapshot.json.gz'),
       prevHistoryPath: path.join(out1, 'market-history.json.gz'),
       prevRefpackPath: path.join(out1, 'refpack-snapshot.json.gz'),
       signingKeyPem: keypair.privateKeyPem,
       nowIso: '2026-12-04T12:00:00.000Z',
     });
+
+    const snap2 = readGzipJson(path.join(out2, 'market-snapshot.json.gz'));
+    assert.equal(snap2.schemaVersion, 2);
+    assert.equal(snap2.items.mesa_prime_set.quote.price, 92);
+    // Rolling merge retains <24h arcane_energize from prior snapshot even though day2 only sampled mesa_prime_set
+    assert.equal(snap2.items.arcane_energize.quote.price, 460);
 
     assert.equal(res2.files.refpack.counts.added, 1);
     assert.equal(res2.files.refpack.counts.updated, 1);

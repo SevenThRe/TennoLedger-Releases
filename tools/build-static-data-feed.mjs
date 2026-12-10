@@ -11,16 +11,21 @@
  *     [--prev-refpack prev/refpack-snapshot.json.gz] \
  *     [--fixture path/to/fixture.json] [--max-items 120] [--delay-ms 420]
  */
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import {
+  ML_DSA_65_RAW_PUB_BYTES,
+  calculateOrderbookQuote,
+  classifyCatalogTier,
   computeAntiManipulationStats,
+  computePqcKeyId,
   normalizeWfmOrders,
   rankDucatArbitrage,
+  signFeedPayloadPqc,
 } from '../services/market-edge/model.mjs';
 import {
   buildDeltaManifest,
@@ -33,6 +38,7 @@ const DEFAULT_USER_AGENT = 'TennoLedger-StaticDataFeed/1.0 (+https://github.com/
 const WFM_ITEMS_URL = 'https://api.warframe.market/v2/items';
 const WFM_ORDERS_TOP_URL = slug => `https://api.warframe.market/v2/orders/item/${encodeURIComponent(slug)}/top`;
 const MAX_HISTORY_DAYS = 365;
+const MAX_PREV_SNAPSHOT_ITEM_AGE_MS = 24 * 3_600_000;
 
 function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -154,11 +160,29 @@ export function mergeRollingMarketHistory(prevHistory, latestItems, nowIso) {
 }
 
 /**
- * Pure static market snapshot compiler from normalized WFM orders + optional item metadata.
+ * Pure static market snapshot compiler from normalized WFM orders + optional item metadata + prior rolling snapshot.
  */
-export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistory = null, nowIso = new Date().toISOString() }) {
+export function buildMarketStaticFeed({
+  ordersBySlug,
+  itemsMeta = {},
+  prevHistory = null,
+  prevSnapshot = null,
+  nowIso = new Date().toISOString(),
+}) {
   const items = {};
+  const freshItems = {};
   const arbitrageCandidates = [];
+  const nowMs = Date.parse(nowIso);
+
+  if (prevSnapshot && typeof prevSnapshot === 'object' && prevSnapshot.items && typeof prevSnapshot.items === 'object') {
+    for (const [slug, prevItem] of Object.entries(prevSnapshot.items)) {
+      if (!prevItem || typeof prevItem !== 'object') continue;
+      const updatedMs = Date.parse(prevItem.updatedAt ?? prevSnapshot.generatedAt ?? '');
+      if (Number.isFinite(nowMs) && Number.isFinite(updatedMs) && nowMs - updatedMs <= MAX_PREV_SNAPSHOT_ITEM_AGE_MS) {
+        items[slug] = prevItem;
+      }
+    }
+  }
 
   for (const slug of Object.keys(ordersBySlug).sort()) {
     const rawOrders = ordersBySlug[slug];
@@ -169,21 +193,22 @@ export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistor
     const buyPrices = normalized.filter(o => o.orderType === 'buy').map(o => o.platinum);
     const sellStats = computeAntiManipulationStats(sellPrices);
     const buyStats = computeAntiManipulationStats(buyPrices);
-    if (sellStats.median === null && buyStats.median === null) continue;
+    const quote = calculateOrderbookQuote(rawOrders);
+    if (sellStats.median === null && buyStats.median === null && quote.price === null) continue;
 
     const meta = itemsMeta[slug] ?? {};
-    const medianPlat = sellStats.median ?? buyStats.median;
-    const lowestAsk = sellStats.min;
-    const highestBid = buyStats.max;
+    const medianPlat = quote.fairPrice ?? sellStats.median ?? buyStats.median;
+    const lowestAsk = quote.minimumSell ?? sellStats.min;
+    const highestBid = quote.credibleTopBid ?? buyStats.max;
     const spread =
       lowestAsk !== null && highestBid !== null ? Number((lowestAsk - highestBid).toFixed(2)) : null;
 
     items[slug] = {
       slug,
-      name: meta.name ?? slug,
-      ducats: parseOptionalFiniteNumber(meta.ducats),
+      name: meta.name ?? items[slug]?.name ?? slug,
+      ducats: parseOptionalFiniteNumber(meta.ducats) ?? parseOptionalFiniteNumber(items[slug]?.ducats),
       medianPlat,
-      meanPlat: sellStats.mean ?? buyStats.mean,
+      meanPlat: quote.price ?? sellStats.mean ?? buyStats.mean,
       lowestAsk,
       highestBid,
       spread,
@@ -192,15 +217,19 @@ export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistor
       outliersRemoved: sellStats.outliersRemoved,
       manipulationRisk: sellStats.manipulationRisk,
       updatedAt: nowIso,
+      quote,
     };
+    freshItems[slug] = items[slug];
+  }
 
-    if (items[slug].ducats && items[slug].ducats >= 15 && medianPlat !== null) {
+  for (const [slug, entry] of Object.entries(items)) {
+    if (entry?.ducats && entry.ducats >= 15 && entry.medianPlat !== null && Number.isFinite(entry.medianPlat)) {
       arbitrageCandidates.push({
         slug,
-        name: items[slug].name,
-        ducats: items[slug].ducats,
-        medianPlat,
-        volume: Math.max(1, sellPrices.length),
+        name: entry.name ?? slug,
+        ducats: entry.ducats,
+        medianPlat: entry.medianPlat,
+        volume: Math.max(1, entry.sellCount || 1),
       });
     }
   }
@@ -211,8 +240,12 @@ export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistor
     limit: 50,
   });
 
+  const revision = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs / 1000) : 1;
   const snapshot = {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    revision,
+    platform: 'pc',
+    algorithm: 'median-online-sell-v1',
     source: 'wfm-v2-static-feed',
     generatedAt: nowIso,
     itemCount: Object.keys(items).length,
@@ -220,7 +253,7 @@ export function buildMarketStaticFeed({ ordersBySlug, itemsMeta = {}, prevHistor
     ducatArbitrage,
   };
 
-  const history = mergeRollingMarketHistory(prevHistory, items, nowIso);
+  const history = mergeRollingMarketHistory(prevHistory, freshItems, nowIso);
   return { snapshot, history };
 }
 
@@ -280,16 +313,50 @@ export function buildRefpackStaticFeed({
   return { snapshot, delta, diff, fromVersion, version: resolvedVersion, channel, source };
 }
 
+function loadRequiredRelicSlugs() {
+  const relicPath = path.join(ROOT, 'desktop', 'public', 'relic-catalog.json');
+  if (!existsSync(relicPath)) return new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(relicPath, 'utf8'));
+    const out = new Set();
+    for (const relic of Array.isArray(parsed?.items) ? parsed.items : []) {
+      for (const reward of Array.isArray(relic?.rewards) ? relic.rewards : []) {
+        if (typeof reward?.marketSlug === 'string' && reward.marketSlug) {
+          out.add(reward.marketSlug);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+function selectRotatingSlice(list, count, shardSlot) {
+  if (count <= 0 || list.length === 0) return [];
+  if (count >= list.length) return [...list];
+  const offset = (Math.abs(shardSlot) * count) % list.length;
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push(list[(offset + i) % list.length]);
+  }
+  return out;
+}
+
 export async function fetchLiveWfmBatch({
-  maxItems = 120,
-  delayMs = 420,
+  maxItems = 400,
+  delayMs = 500,
+  shardSlot = Math.floor(Date.now() / 3_600_000),
   fetchImpl = globalThis.fetch,
   logger = console,
 } = {}) {
   const catalogResp = await fetchJsonWithTimeout(WFM_ITEMS_URL, { fetchImpl });
   const rawList = Array.isArray(catalogResp?.data) ? catalogResp.data : [];
+  const requiredSlugs = loadRequiredRelicSlugs();
   const itemsMeta = {};
-  const prioritized = [];
+  const tier0 = [];
+  const tier1 = [];
+  const tier2 = [];
 
   for (const item of rawList) {
     const slug = String(item?.slug ?? '').trim();
@@ -298,16 +365,26 @@ export async function fetchLiveWfmBatch({
     const ducats = parseOptionalFiniteNumber(item?.ducats);
     const tags = Array.isArray(item?.tags) ? item.tags : [];
     itemsMeta[slug] = { name, ducats, tags };
-
-    const isHighSignal =
-      tags.includes('prime') ||
-      tags.includes('arcane_enhancement') ||
-      tags.includes('set') ||
-      (ducats !== null && ducats >= 15);
-    if (isHighSignal) prioritized.push(slug);
+    const tier = classifyCatalogTier({ slug, ducats, tags }, requiredSlugs);
+    if (tier === 0) tier0.push(slug);
+    else if (tier === 1) tier1.push(slug);
+    else tier2.push(slug);
   }
 
-  const selected = prioritized.slice(0, Math.max(1, Math.min(maxItems, 400)));
+  tier0.sort();
+  tier1.sort();
+  tier2.sort();
+
+  const budget = Math.max(1, Math.min(maxItems, 900));
+  const hotQuota = Math.min(tier0.length, Math.max(1, Math.floor(budget * 0.45)));
+  const midQuota = Math.min(tier1.length, Math.max(0, Math.floor((budget - hotQuota) * 0.7)));
+  const tailQuota = Math.min(tier2.length, Math.max(0, budget - hotQuota - midQuota));
+
+  const selected = [
+    ...selectRotatingSlice(tier0, hotQuota, shardSlot),
+    ...selectRotatingSlice(tier1, midQuota, shardSlot),
+    ...selectRotatingSlice(tier2, tailQuota, shardSlot),
+  ];
   const ordersBySlug = {};
   let rateLimited = 0;
 
@@ -319,19 +396,37 @@ export async function fetchLiveWfmBatch({
       const sell = Array.isArray(resp?.data?.sell) ? resp.data.sell : [];
       const buy = Array.isArray(resp?.data?.buy) ? resp.data.buy : [];
       ordersBySlug[slug] = [
-        ...sell.map(o => ({
+        ...sell.map((o, idx) => ({
           slug,
           platinum: o.platinum,
           quantity: o.quantity ?? 1,
+          perTrade: o.perTrade ?? 1,
+          rank: o.rank ?? null,
+          subtype: o.subtype ?? null,
+          charges: o.charges ?? null,
+          amberStars: o.amberStars ?? null,
+          cyanStars: o.cyanStars ?? null,
+          visible: o.visible !== false,
           orderType: 'sell',
+          type: 'sell',
+          sellerId: o.user?.id ?? `s_${idx}`,
           userStatus: o.user?.status ?? 'ingame',
           ts: o.updatedAt ?? o.createdAt,
         })),
-        ...buy.map(o => ({
+        ...buy.map((o, idx) => ({
           slug,
           platinum: o.platinum,
           quantity: o.quantity ?? 1,
+          perTrade: o.perTrade ?? 1,
+          rank: o.rank ?? null,
+          subtype: o.subtype ?? null,
+          charges: o.charges ?? null,
+          amberStars: o.amberStars ?? null,
+          cyanStars: o.cyanStars ?? null,
+          visible: o.visible !== false,
           orderType: 'buy',
+          type: 'buy',
+          sellerId: o.user?.id ?? `b_${idx}`,
           userStatus: o.user?.status ?? 'ingame',
           ts: o.updatedAt ?? o.createdAt,
         })),
@@ -357,15 +452,33 @@ function loadLocalCatalogItems() {
   return Array.isArray(parsed?.items) ? parsed.items : [];
 }
 
+function signManifestPayloadPqc(manifestObj, pqcSigningKeyPem) {
+  const privKey = createPrivateKey(pqcSigningKeyPem);
+  const pubSpki = createPublicKey(privKey).export({ type: 'spki', format: 'der' });
+  const rawPub = Buffer.from(pubSpki).subarray(pubSpki.length - ML_DSA_65_RAW_PUB_BYTES);
+  const keyId = computePqcKeyId(rawPub);
+  const canonicalJson = JSON.stringify(manifestObj);
+  const msg = Buffer.from(`TL-MANIFEST-PQC-V1|${canonicalJson}`, 'utf8');
+  const sig = cryptoSign(null, msg, privKey);
+  return {
+    alg: 'ML-DSA-65',
+    keyId,
+    dsaPublicKeyB64: rawPub.toString('base64'),
+    signatureB64: sig.toString('base64'),
+  };
+}
+
 export async function writeStaticFeedBundle({
   mode = 'all',
   outDir,
+  prevSnapshotPath = null,
   prevHistoryPath = null,
   prevRefpackPath = null,
   fixturePath = null,
-  maxItems = 120,
-  delayMs = 420,
+  maxItems = 400,
+  delayMs = 500,
   signingKeyPem = process.env.DATA_FEED_SIGNING_KEY_PEM || '',
+  pqcSigningKeyPem = process.env.DATA_FEED_PQC_SIGNING_KEY_PEM || '',
   nowIso = new Date().toISOString(),
   fetchImpl = globalThis.fetch,
   logger = console,
@@ -383,10 +496,12 @@ export async function writeStaticFeedBundle({
       ? await fetchLiveWfmBatch({ maxItems, delayMs, fetchImpl, logger })
       : null;
     const prevHistory = readGzipJson(prevHistoryPath);
+    const prevMarketSnapshot = readGzipJson(prevSnapshotPath);
     marketBuilt = buildMarketStaticFeed({
       ordersBySlug: fixture?.ordersBySlug ?? liveBatch?.ordersBySlug ?? {},
       itemsMeta: fixture?.itemsMeta ?? liveBatch?.itemsMeta ?? {},
       prevHistory,
+      prevSnapshot: prevMarketSnapshot,
       nowIso,
     });
     if (!fixture && marketBuilt.snapshot.itemCount === 0) {
@@ -415,6 +530,24 @@ export async function writeStaticFeedBundle({
 
   if (marketBuilt) {
     const { snapshot, history } = marketBuilt;
+    if (pqcSigningKeyPem.trim()) {
+      const privKey = createPrivateKey(pqcSigningKeyPem.trim());
+      const pubSpki = createPublicKey(privKey).export({ type: 'spki', format: 'der' });
+      const rawPub = Buffer.from(pubSpki).subarray(pubSpki.length - ML_DSA_65_RAW_PUB_BYTES);
+      snapshot.pqc = signFeedPayloadPqc(
+        {
+          platform: snapshot.platform,
+          revision: snapshot.revision,
+          generatedAt: snapshot.generatedAt,
+          items: snapshot.items,
+        },
+        {
+          keyId: computePqcKeyId(rawPub),
+          dsaPublicKeyB64: rawPub.toString('base64'),
+          _dsaPrivKeyObj: privKey,
+        },
+      );
+    }
     const snapInfo = writeGzipJson(path.join(outDir, 'market-snapshot.json.gz'), snapshot);
     const histInfo = writeGzipJson(path.join(outDir, 'market-history.json.gz'), history);
 
@@ -431,12 +564,15 @@ export async function writeStaticFeedBundle({
         history: { file: 'market-history.json.gz', ...histInfo },
       },
     };
-    const marketEnvelope = signingKeyPem.trim()
-      ? {
-          manifest: marketManifest,
-          signature: signManifestPayload(marketManifest, signingKeyPem.trim()),
-        }
-      : { manifest: marketManifest, signature: null };
+    const marketEnvelope = {
+      manifest: marketManifest,
+      signature: signingKeyPem.trim()
+        ? signManifestPayload(marketManifest, signingKeyPem.trim())
+        : null,
+      pqcSignature: pqcSigningKeyPem.trim()
+        ? signManifestPayloadPqc(marketManifest, pqcSigningKeyPem.trim())
+        : null,
+    };
     const manifestBuf = Buffer.from(JSON.stringify(marketEnvelope, null, 2) + '\n', 'utf8');
     writeFileSync(path.join(outDir, 'market-manifest.json'), manifestBuf);
 
@@ -498,10 +634,11 @@ export function parseArgs(argv) {
   const args = {
     mode: 'all',
     out: path.join(ROOT, 'builds', 'static-data-feed'),
+    prevSnapshot: null,
     prevHistory: null,
     prevRefpack: null,
     fixture: null,
-    maxItems: 120,
+    maxItems: 400,
     delayMs: 420,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -510,14 +647,16 @@ export function parseArgs(argv) {
     else if (token === '--mode' && argv[i + 1]) args.mode = argv[++i];
     else if (token.startsWith('--out=')) args.out = path.resolve(token.slice(6));
     else if (token === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
+    else if (token.startsWith('--prev-snapshot=')) args.prevSnapshot = path.resolve(token.slice(16));
+    else if (token === '--prev-snapshot' && argv[i + 1]) args.prevSnapshot = path.resolve(argv[++i]);
     else if (token.startsWith('--prev-history=')) args.prevHistory = path.resolve(token.slice(15));
     else if (token === '--prev-history' && argv[i + 1]) args.prevHistory = path.resolve(argv[++i]);
     else if (token.startsWith('--prev-refpack=')) args.prevRefpack = path.resolve(token.slice(15));
     else if (token === '--prev-refpack' && argv[i + 1]) args.prevRefpack = path.resolve(argv[++i]);
     else if (token.startsWith('--fixture=')) args.fixture = path.resolve(token.slice(10));
     else if (token === '--fixture' && argv[i + 1]) args.fixture = path.resolve(argv[++i]);
-    else if (token.startsWith('--max-items=')) args.maxItems = Number(token.slice(12)) || 120;
-    else if (token === '--max-items' && argv[i + 1]) args.maxItems = Number(argv[++i]) || 120;
+    else if (token.startsWith('--max-items=')) args.maxItems = Number(token.slice(12)) || 400;
+    else if (token === '--max-items' && argv[i + 1]) args.maxItems = Number(argv[++i]) || 400;
     else if (token.startsWith('--delay-ms=')) args.delayMs = parseDelayMs(token.slice(11), 420);
     else if (token === '--delay-ms' && argv[i + 1] !== undefined) args.delayMs = parseDelayMs(argv[++i], 420);
   }
@@ -529,6 +668,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const result = await writeStaticFeedBundle({
     mode: args.mode,
     outDir: args.out,
+    prevSnapshotPath: args.prevSnapshot,
     prevHistoryPath: args.prevHistory,
     prevRefpackPath: args.prevRefpack,
     fixturePath: args.fixture,

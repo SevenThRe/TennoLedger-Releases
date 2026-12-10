@@ -153,6 +153,7 @@ fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String
     Ok(match action {
         "items" => ("GET", "/v2/items".into(), false),
         "book" => ("GET", format!("/v2/orders/item/{}", segment(key)?), false),
+        "book_top" => ("GET", format!("/v2/orders/item/{}/top", segment(key)?), false),
         "mine" => ("GET", "/v2/orders/my".into(), true),
         // Same explicit reputation contract as AlecaFrame SendWFMReputation.
         // Legacy v1 availability is not asserted; HTTP failures remain visible.
@@ -187,6 +188,68 @@ fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String
         _ => return Err(crate::i18n_error::code("MARKET_ACTION_UNSUPPORTED")),
     })
 }
+fn book_top_path(key: &str, body: &Value) -> Result<(String, bool), String> {
+    let slug = segment(key)?;
+    if body.is_null() {
+        return Ok((format!("/v2/orders/item/{slug}/top"), true));
+    }
+    let obj = body
+        .as_object()
+        .ok_or_else(|| crate::i18n_error::code("MARKET_ORDER_OBJECT_REQUIRED"))?;
+    let mut params: Vec<String> = Vec::new();
+    let mut is_base = true;
+    for k in ["rank", "charges", "amberStars", "cyanStars", "subtype"] {
+        let Some(v) = obj.get(k) else {
+            continue;
+        };
+        if v.is_null() {
+            continue;
+        }
+        if k == "subtype" {
+            let Some(s) = v.as_str().filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 40
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            }) else {
+                return Err(crate::i18n_error::with_params(
+                    "MARKET_ORDER_FIELD_INVALID",
+                    json!({ "field": k }),
+                ));
+            };
+            is_base = false;
+            params.push(format!("subtype={s}"));
+        } else {
+            let Some(n) = v.as_u64().filter(|n| *n <= 100) else {
+                return Err(crate::i18n_error::with_params(
+                    "MARKET_ORDER_FIELD_INVALID",
+                    json!({ "field": k }),
+                ));
+            };
+            if (k == "charges" && n != 3) || (k != "charges" && n != 0) {
+                is_base = false;
+            }
+            params.push(format!("{k}={n}"));
+        }
+    }
+    for k in obj.keys() {
+        if !matches!(
+            k.as_str(),
+            "rank" | "charges" | "amberStars" | "cyanStars" | "subtype"
+        ) {
+            return Err(crate::i18n_error::code("MARKET_ORDER_FIELD_UNKNOWN"));
+        }
+    }
+    if params.is_empty() {
+        Ok((format!("/v2/orders/item/{slug}/top"), is_base))
+    } else {
+        Ok((
+            format!("/v2/orders/item/{slug}/top?{}", params.join("&")),
+            is_base,
+        ))
+    }
+}
+
 fn validate(action: &str, body: &Value) -> Result<(), String> {
     if action=="review" {
         let o=body.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_REVIEW_INVALID"))?;
@@ -300,6 +363,27 @@ mod tests {
         assert!(validate_login_response(403,Some(&json!({"message":"Verification required"}))).unwrap_err().contains("Verification required"));
         assert!(validate_login_response(400,Some(&json!({"error":"x".repeat(1000)}))).unwrap_err().chars().count()<400);
         assert!(validate_login_response(200,Some(&json!({"payload":{},"error":null}))).is_ok());
+    }
+    #[test]
+    fn book_top_route_whitelists_variant_filters_and_rejects_injection() {
+        assert_eq!(
+            route("book_top", "primed_flow").unwrap(),
+            ("GET", "/v2/orders/item/primed_flow/top".into(), false)
+        );
+        assert!(route("book_top", "../auth").is_err());
+        let (p_base, is_base) = book_top_path("primed_flow", &json!({"rank": 0})).unwrap();
+        assert_eq!(p_base, "/v2/orders/item/primed_flow/top?rank=0");
+        assert!(is_base);
+        let (p_max, is_max_base) =
+            book_top_path("primed_flow", &json!({"rank": 10, "subtype": "crafted"})).unwrap();
+        assert_eq!(
+            p_max,
+            "/v2/orders/item/primed_flow/top?rank=10&subtype=crafted"
+        );
+        assert!(!is_max_base);
+        assert!(book_top_path("primed_flow", &json!({"rank": 999})).is_err());
+        assert!(book_top_path("primed_flow", &json!({"subtype": "a&admin=1"})).is_err());
+        assert!(book_top_path("primed_flow", &json!({"evil": 1})).is_err());
     }
     #[test]
     #[ignore = "explicit public network smoke"]
@@ -2217,8 +2301,13 @@ fn request_scoped(
     let (method, mut path, auth) = route(&action, &key)?;
     platform_check(&platform)?;
     validate(&action, &body)?;
+    let mut book_top_is_base = false;
     if action == "rivens" {
         path = search_path(&key, &body)?;
+    } else if action == "book_top" {
+        let (top_p, is_base) = book_top_path(&key, &body)?;
+        path = top_p;
+        book_top_is_base = is_base;
     }
     if guards.is_some()
         && (!matches!(action.as_str(), "create" | "update")
@@ -2557,6 +2646,12 @@ fn request_scoped(
 
         (pending_save, pending_clear_path, session_expired)
     };
+
+    if (action == "book" || (action == "book_top" && book_top_is_base)) && !session_expired {
+        if prepared_envelope.is_some() {
+            crate::price_feed::enqueue_public_refresh_hint(&key, &platform);
+        }
+    }
 
     if pending_save {
         persist_rotated_token_outside_gate(session_epoch);

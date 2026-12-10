@@ -28,11 +28,14 @@ import {
  evaluateScalarReprice,
  formatRepriceStrategySummary,
  matchingRepricePreset,
+ selectHybridLiveVerifyTargets,
  type MarketRepriceStrategy,
  type RepriceDataSource,
  type RepriceReference,
  type RepriceSideScope,
+ type SnapshotRowQuote,
 } from './marketPricingStrategyModel';
+import {getMarketPriceStore} from './useMarketPrices';
 import {useMarketBulkDialog} from './marketBulkDialog';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {useTranslation} from 'react-i18next';
@@ -74,10 +77,18 @@ const BULK_OPTION_ICONS:Record<BulkAction,string>={
  delete:'/reference/ui/close.png',
 };
 
-const decodeOrders=(value:unknown,en=false):BulkOrder[]=>{
- if(Array.isArray(value))return value;
+const decodeOrders=(value:unknown,en=false,fallbackItemId?:string):BulkOrder[]=>{
+ if(Array.isArray(value)){
+  return fallbackItemId?value.map((o:Row)=>({...o,itemId:o?.itemId??fallbackItemId} as BulkOrder)):value as BulkOrder[];
+ }
  if(value&&typeof value==='object'&&Array.isArray((value as Row).sell)&&Array.isArray((value as Row).buy)){
-  return [...(value as Row).sell,...(value as Row).buy];
+  const mapSide=(rows:Row[],side:'sell'|'buy')=>rows.map(o=>({
+   ...o,
+   type:o?.type??side,
+   visible:o?.visible??true,
+   ...(fallbackItemId&&!o?.itemId?{itemId:fallbackItemId}:{}),
+  })) as BulkOrder[];
+  return [...mapSide((value as Row).sell,'sell'),...mapSide((value as Row).buy,'buy')];
  }
  throw Error(en?'Order response format changed; refresh and retry':'订单响应格式变化');
 };
@@ -87,11 +98,11 @@ function defaultRepriceSource(
  strategy:MarketRepriceStrategy,
  platform:string,
 ):RepriceDataSource{
- if(platform!=='pc')return 'live';
+ if(prefSource==='snapshot-hybrid')return 'snapshot-hybrid';
+ if(platform!=='pc')return prefSource==='local-cache'?'local-cache':'snapshot-hybrid';
  if(prefSource==='local-cache')return 'local-cache';
  if(prefSource==='live')return 'live';
- // When strategy needs real book depth (avg/median/2nd or anti-spoof), default to live book while still letting user switch to Aleca cache.
- if(strategy.reference!=='lowest-credible'||strategy.antiSpoofProtection)return 'live';
+ if(strategy.reference!=='lowest-credible'||strategy.antiSpoofProtection)return 'snapshot-hybrid';
  return 'aleca-public';
 }
 
@@ -354,6 +365,9 @@ export default function MarketBulk({
     return true;
    };
 
+   const hybridPreEvaluated=new Map<string,{evaluation:ReturnType<typeof evaluateBulkReprice>;fetchedAt:string}>();
+   let hybridOrderFetchKey=new Map<string,string>();
+
    if(action==='prices'&&activeSource==='aleca-public'){
     if(ctx.platform!=='pc')throw Error(L('Aleca公开缓存源仅支持PC，请切换 WFM 实时盘口','Aleca public cache only supports PC; switch to live WFM book'));
     const slugs=[...new Set(selected.filter(eligibleForQuote).map(order=>marketFor(order)?.slug).filter((s):s is string=>typeof s==='string'&&!!s&&alecaCacheableSlug(s)))];
@@ -364,29 +378,59 @@ export default function MarketBulk({
      if(!current())return;
      for(const price of reply)alecaPrices.set(price.slug,price);
     }
-   }else if(action==='prices'&&activeSource==='live'){
-    const slugs=[...new Set(selected.filter(eligibleForQuote).map(order=>marketFor(order)?.slug).filter((s):s is string=>typeof s==='string'&&!!s))];
-    setTotalToPrepare(slugs.length);
+   }else if(action==='prices'&&(activeSource==='live'||activeSource==='snapshot-hybrid')){
+    const eligibleOrders=selected.filter(eligibleForQuote);
+    const snapshotBySlug=new Map<string,SnapshotRowQuote>();
+    if(activeSource==='snapshot-hybrid'){
+     const snapRows=getMarketPriceStore(ctx.platform).getSnapshot().snapshot?.rows??[];
+     for(const row of snapRows){
+      if(row&&typeof row.slug==='string')snapshotBySlug.set(row.slug,row as unknown as SnapshotRowQuote);
+     }
+    }
+    const slugToItemId=new Map<string,string>();
+    for(const order of eligibleOrders){
+     const s=marketFor(order)?.slug;
+     if(typeof s==='string'&&s)slugToItemId.set(s,order.itemId);
+    }
+    const hybridPlan=selectHybridLiveVerifyTargets({
+     orders:eligibleOrders,
+     slugForOrder:order=>{
+      const s=marketFor(order)?.slug;
+      return typeof s==='string'&&s?s:null;
+     },
+     snapshotBySlug,
+     ownIds,
+     accountId:ctx.accountId,
+     strategy:activeStrategy,
+    });
+    for(const [orderId,entry] of hybridPlan.preEvaluated)hybridPreEvaluated.set(orderId,entry);
+    hybridOrderFetchKey=hybridPlan.orderFetchKey;
+
+    const specs=hybridPlan.fetchSpecs;
+    setTotalToPrepare(specs.length);
     let nextIndex=0;
     const worker=async()=>{
      while(current()){
       const idx=nextIndex++;
-      if(idx>=slugs.length)return;
-      const slug=slugs[idx];
+      if(idx>=specs.length)return;
+      const spec=specs[idx];
       try{
-       const reply=await request(ctx,'book',slug,{},true),rows=decodeOrders(reply.data,en) as BulkQuote[];
+       const reply=await request(ctx,spec.action,spec.slug,spec.query as Row,true);
+       const rows=decodeOrders(reply.data,en,slugToItemId.get(spec.slug)) as BulkQuote[];
        if(!current())return;
-       books.set(slug,rows);
-       bookTimes.set(slug,reply.fetchedAt||new Date().toISOString());
-       saveMarketBook(localStorage,slug,ctx.platform,rows,reply.fetchedAt);
+       books.set(spec.cacheKey,rows);
+       bookTimes.set(spec.cacheKey,reply.fetchedAt||new Date().toISOString());
+       if(spec.action==='book'){
+        saveMarketBook(localStorage,spec.slug,ctx.platform,rows,reply.fetchedAt);
+       }
       }catch{
-       books.set(slug,[]);
-       bookErrors.add(slug);
+       books.set(spec.cacheKey,[]);
+       bookErrors.add(spec.cacheKey);
       }
       if(current())setPrepared(n=>n+1);
      }
     };
-    await Promise.all(Array.from({length:Math.min(3,slugs.length)},worker));
+    await Promise.all(Array.from({length:Math.min(3,specs.length)},worker));
     if(!current())return;
    }else{
     setTotalToPrepare(selected.length);
@@ -410,26 +454,36 @@ export default function MarketBulk({
       prices.set(order.id,null);
       priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
      }else{
-      if(slug&&!books.has(slug)&&activeSource==='local-cache'){
-       try{
-        const cached=readMarketBook<BulkQuote>(localStorage,slug,ctx.platform);
-        if(!cached)throw Error(L('没有新鲜本地缓存','No fresh local cache'));
-        books.set(slug,cached.rows);
-        bookTimes.set(slug,cached.fetchedAt);
-       }catch{
-        books.set(slug,[]);
-        bookErrors.add(slug);
-       }
-      }
-      if(slug&&bookErrors.has(slug)){
-       priceErrors.add(order.id);
-       prices.set(order.id,null);
+      const pre=hybridPreEvaluated.get(order.id);
+      if(pre){
+       prices.set(order.id,pre.evaluation.targetPrice);
+       if(pre.evaluation.reasonZh||pre.evaluation.reasonEn)priceReasons.set(order.id,en?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
+       if(pre.evaluation.detailZh||pre.evaluation.detailEn)priceDetails.set(order.id,en?pre.evaluation.detailEn:pre.evaluation.detailZh);
+       if(slug)bookTimes.set(slug,pre.fetchedAt);
       }else{
-       const ev=evaluateBulkReprice(order,slug?(books.get(slug)??[]):[],ownIds,ctx.accountId,activeStrategy);
-       prices.set(order.id,ev.targetPrice);
-       if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
-       if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
-       if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
+       const lookupKey=hybridOrderFetchKey.get(order.id)??slug??'';
+       if(slug&&!books.has(lookupKey)&&activeSource==='local-cache'){
+        try{
+         const cached=readMarketBook<BulkQuote>(localStorage,slug,ctx.platform);
+         if(!cached)throw Error(L('没有新鲜本地缓存','No fresh local cache'));
+         books.set(lookupKey,cached.rows);
+         bookTimes.set(lookupKey,cached.fetchedAt);
+        }catch{
+         books.set(lookupKey,[]);
+         bookErrors.add(lookupKey);
+        }
+       }
+       if(slug&&bookErrors.has(lookupKey)){
+        priceErrors.add(order.id);
+        prices.set(order.id,null);
+       }else{
+        const ev=evaluateBulkReprice(order,lookupKey?(books.get(lookupKey)??[]):[],ownIds,ctx.accountId,activeStrategy);
+        prices.set(order.id,ev.targetPrice);
+        if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
+        if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
+        if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
+        if(slug&&bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
+       }
       }
      }
     }else if(action==='fix'){
@@ -445,7 +499,7 @@ export default function MarketBulk({
      const detailText=en?resolved.detailEn:resolved.detailZh;
      if(detailText)ownedDetails.set(order.id,detailText);
     }
-    if(current()&&activeSource!=='live')setPrepared(n=>n+1);
+    if(current()&&activeSource!=='live'&&activeSource!=='snapshot-hybrid')setPrepared(n=>n+1);
    }
    if(!current())return;
 
@@ -478,7 +532,14 @@ export default function MarketBulk({
     const stratLabel=formatRepriceStrategySummary(activeStrategy,en);
     for(const item of next.items){
      const slug=marketFor(item.order)?.slug;
-     item.source=(activeSource==='aleca-public'?L('Aleca公开缓存','Aleca cache'):activeSource==='local-cache'?L('本地缓存盘口','Local cached book'):L('WFM 实时盘口','WFM live book'))+' · '+stratLabel+(bookTimes.get(slug??'')?' · '+bookTimes.get(slug??''):'');
+     const srcTag=activeSource==='aleca-public'
+      ?L('Aleca公开缓存','Aleca cache')
+      :activeSource==='local-cache'
+       ?L('本地缓存盘口','Local cached book')
+       :activeSource==='snapshot-hybrid'
+        ?L('混合极速（快照 + /top）','Hybrid (snapshot + /top)')
+        :L('WFM 实时盘口','WFM live book');
+     item.source=srcTag+' · '+stratLabel+(bookTimes.get(slug??'')?' · '+bookTimes.get(slug??''):'');
      if(activeSource==='local-cache'&&priceErrors.has(item.order.id)){
       item.reason=L('本地缓存缺失或已过期，未生成改价','Local cache missing or expired; price unchanged');
      }
@@ -637,9 +698,11 @@ export default function MarketBulk({
    setPriceSource(
     saved.plan.items.some((i:BulkItem)=>i.source?.startsWith('Aleca'))
      ?'aleca-public'
-     :saved.plan.items.some((i:BulkItem)=>i.source?.includes('本地')||i.source?.includes('Local'))
-      ?'local-cache'
-      :'live',
+     :saved.plan.items.some((i:BulkItem)=>i.source?.includes('混合')||i.source?.includes('Hybrid'))
+      ?'snapshot-hybrid'
+      :saved.plan.items.some((i:BulkItem)=>i.source?.includes('本地')||i.source?.includes('Local'))
+       ?'local-cache'
+       :'live',
    );
    setPlan(saved.plan);
    setResults(saved.results);
@@ -669,7 +732,9 @@ export default function MarketBulk({
    ?L('Aleca 公开缓存 · 仅 0 级/满级及支持规格（已叠加偏移与降幅保护）','AlecaFrame cache · supported ranks/variants with offset & drop guard')
    :priceSource==='local-cache'
     ?L('本地缓存盘口 · 15 分钟内相同规格游戏中盘口分析','Local cached book · matching in-game quotes under 15 minutes old')
-    :L('WFM 实时盘口 · 相同规格游戏中卖家深度分析（已启用防特殊单过滤）','Live WFM book · matching in-game depth with anti-spoof filtering')
+    :priceSource==='snapshot-hybrid'
+     ?L('混合极速 · 快照秒筛已最优挂单，仅对需调价项直连 WFM /top 实时复核','Hybrid fast · skips optimal snapshot items, verifies changes via live WFM /top')
+     :L('WFM 实时盘口 · 相同规格游戏中卖家深度分析（已启用防特殊单过滤）','Live WFM book · matching in-game depth with anti-spoof filtering')
   :plan?.action==='fix'
    ?appliedFixOptions?.respectReserve
     ?L(
@@ -817,10 +882,17 @@ export default function MarketBulk({
          <div className="marketBulkSegmented" role="group" aria-label={L('报价来源','Quote source')}>
           <button
            type="button"
+           aria-pressed={draftSource==='snapshot-hybrid'}
+           onClick={()=>setDraftSource('snapshot-hybrid')}
+          >
+           {L('智能混合','Hybrid /top')}
+          </button>
+          <button
+           type="button"
            aria-pressed={draftSource==='live'}
            onClick={()=>setDraftSource('live')}
           >
-           {L('WFM 实时盘口','Live WFM book')}
+           {L('WFM 全量','Live WFM')}
           </button>
           <button
            type="button"
@@ -833,7 +905,7 @@ export default function MarketBulk({
          </div>
         </div>
 
-        {draftSource==='live'?(
+        {draftSource==='live'||draftSource==='snapshot-hybrid'?(
          <div className="marketBulkRepriceField">
           <span>{L('基准算法','Reference')}</span>
           <ThemeSelect

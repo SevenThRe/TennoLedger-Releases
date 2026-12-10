@@ -160,3 +160,20 @@
 .marketBulkSkippedWrap{display:flex;align-items:center;gap:6px;flex-wrap:wrap;white-space:normal;max-width:260px}
 .marketBulkOverrideBtn{height:23px;padding:0 7px;border-radius:6px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 45%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-1));color:var(--color-text);font:inherit;font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap}
 .marketBulkOverrideBtn:hover{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 32%,var(--color-bg-1))}
+
+/* Price feed & self-hosted Market Edge settings card */
+.marketPriceFeedHeaderRight{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.marketPriceFeedCustomFields{display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px dashed var(--ui-line)}
+.marketPriceFeedInputRow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.marketPriceFeedTextInput{height:30px;min-width:220px;max-width:320px;flex:1;padding:0 9px;border-radius:7px;border:1px solid var(--ui-line-strong);background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:12px;outline:none}
+.marketPriceFeedTextInput:focus{border-color:var(--color-tab-lighter,#9a7cff)}
+.marketPriceFeedKeyControls{display:inline-flex;align-items:center;gap:6px;flex:1;justify-content:flex-end;min-width:240px;max-width:400px}
+.marketPriceFeedKeyControls .marketPriceFeedTextInput{min-width:140px}
+.marketPriceFeedKeyTag{margin-left:6px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 40%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 16%,var(--color-bg-1));font-style:normal;font-size:10.5px;color:var(--color-text)}
+.marketPriceFeedKeyTag.is-pqc{margin-left:0;border-color:rgba(105,222,168,.42);background:rgba(105,222,168,.12);color:#9bf0c6;font-variant-numeric:tabular-nums}
+.marketPriceFeedGeneratedBar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 9px;border-radius:7px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 34%,var(--ui-line));background:color-mix(in srgb,var(--color-bg-2) 78%,transparent)}
+.marketPriceFeedKeyPreview{font-size:11.5px;color:var(--color-text);font-variant-numeric:tabular-nums;user-select:none}
+.marketPriceFeedGeneratedBtns{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.marketPriceFeedActions{display:flex;justify-content:flex-end;gap:7px;padding-top:2px}
+.marketPriceFeedStatusMsg{margin:2px 0 0;font-size:11.5px;color:var(--color-tab-lighter,#b5a2ff);font-variant-numeric:tabular-nums}
+.marketPriceFeedErrorMsg{margin:2px 0 0;font-size:11.5px;color:#f5a3a3}

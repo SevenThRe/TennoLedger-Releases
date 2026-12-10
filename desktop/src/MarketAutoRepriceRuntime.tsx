@@ -19,8 +19,11 @@ import {
 import {
  evaluateBulkReprice,
  formatRepriceStrategySummary,
+ selectHybridLiveVerifyTargets,
  type RepriceGuardrail,
+ type SnapshotRowQuote,
 } from './marketPricingStrategyModel';
+import {getMarketPriceStore} from './useMarketPrices';
 
 type Row=Record<string,any>;
 
@@ -38,10 +41,18 @@ const PROTECTED_GUARDRAILS=new Set<RepriceGuardrail>([
 // Run at most once per (accountId, platform) per app launch.
 const startupRepriceAttempted=new Set<string>();
 
-function decodeOrders(value:unknown):BulkOrder[]{
- if(Array.isArray(value))return value;
+function decodeOrders(value:unknown,fallbackItemId?:string):BulkOrder[]{
+ if(Array.isArray(value)){
+  return fallbackItemId?value.map((o:Row)=>({...o,itemId:o?.itemId??fallbackItemId} as BulkOrder)):value as BulkOrder[];
+ }
  if(value&&typeof value==='object'&&Array.isArray((value as Row).sell)&&Array.isArray((value as Row).buy)){
-  return [...(value as Row).sell,...(value as Row).buy];
+  const mapSide=(rows:Row[],side:'sell'|'buy')=>rows.map(o=>({
+   ...o,
+   type:o?.type??side,
+   visible:o?.visible??true,
+   ...(fallbackItemId&&!o?.itemId?{itemId:fallbackItemId}:{}),
+  })) as BulkOrder[];
+  return [...mapSide((value as Row).sell,'sell'),...mapSide((value as Row).buy,'buy')];
  }
  throw Error('Order response format changed');
 }
@@ -143,12 +154,29 @@ export function MarketAutoRepriceRuntime(){
       return;
      }
 
-     const slugs=[...new Set(
-      candidateOrders
-       .map(order=>itemsById.get(order.itemId)?.slug)
-       .filter((s):s is string=>typeof s==='string'&&!!s),
-     )];
-     if(!slugs.length){
+     const ownIds=new Set(allOrders.map(o=>o.id));
+     const snapshotBySlug=new Map<string,SnapshotRowQuote>();
+     const snapRows=getMarketPriceStore(activeCtx.platform).getSnapshot().snapshot?.rows??[];
+     for(const row of snapRows){
+      if(row&&typeof row.slug==='string')snapshotBySlug.set(row.slug,row as unknown as SnapshotRowQuote);
+     }
+     const slugToItemId=new Map<string,string>();
+     for(const order of candidateOrders){
+      const s=itemsById.get(order.itemId)?.slug;
+      if(typeof s==='string'&&s)slugToItemId.set(s,order.itemId);
+     }
+     const hybridPlan=selectHybridLiveVerifyTargets({
+      orders:candidateOrders,
+      slugForOrder:order=>{
+       const s=itemsById.get(order.itemId)?.slug;
+       return typeof s==='string'&&s?s:null;
+      },
+      snapshotBySlug,
+      ownIds,
+      accountId:activeCtx.accountId,
+      strategy,
+     });
+     if(!hybridPlan.fetchSpecs.length&&!hybridPlan.preEvaluated.size){
       committedAttempt=true;
       return;
      }
@@ -156,33 +184,35 @@ export function MarketAutoRepriceRuntime(){
      const books=new Map<string,BulkQuote[]>();
      const bookTimes=new Map<string,string>();
      const bookErrors=new Set<string>();
+     const specs=hybridPlan.fetchSpecs;
      let nextIndex=0;
      const worker=async()=>{
       while(isCurrent()){
        const idx=nextIndex++;
-       if(idx>=slugs.length)return;
-       const slug=slugs[idx];
+       if(idx>=specs.length)return;
+       const spec=specs[idx];
        try{
-        const reply=await request('book',slug,{},true);
+        const reply=await request(spec.action,spec.slug,spec.query as Row,true);
         if(!isCurrent())return;
-        const rows=decodeOrders(reply.data) as BulkQuote[];
+        const rows=decodeOrders(reply.data,slugToItemId.get(spec.slug)) as BulkQuote[];
         const fetchedAt=reply.fetchedAt||new Date().toISOString();
-        books.set(slug,rows);
-        bookTimes.set(slug,fetchedAt);
-        saveMarketBook(localStorage,slug,activeCtx.platform,rows,fetchedAt);
+        books.set(spec.cacheKey,rows);
+        bookTimes.set(spec.cacheKey,fetchedAt);
+        if(spec.action==='book'){
+         saveMarketBook(localStorage,spec.slug,activeCtx.platform,rows,fetchedAt);
+        }
        }catch{
-        books.set(slug,[]);
-        bookErrors.add(slug);
+        books.set(spec.cacheKey,[]);
+        bookErrors.add(spec.cacheKey);
        }
       }
      };
-     await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,slugs.length)},worker));
+     await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,specs.length)},worker));
      if(!isCurrent()){
       startupRepriceAttempted.delete(sessionKey);
       return;
      }
 
-     const ownIds=new Set(allOrders.map(o=>o.id));
      const prices=new Map<string,number|null>();
      const priceErrors=new Set<string>();
      const priceReasons=new Map<string,string>();
@@ -194,18 +224,28 @@ export function MarketAutoRepriceRuntime(){
      const curEn=enRef.current;
      for(const order of candidateOrders){
       const slug=itemsById.get(order.itemId)?.slug as string|undefined;
-      if(!slug||bookErrors.has(slug)){
+      const pre=hybridPlan.preEvaluated.get(order.id);
+      if(pre){
+       prices.set(order.id,pre.evaluation.targetPrice);
+       priceReasons.set(order.id,curEn?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
+       priceDetails.set(order.id,curEn?pre.evaluation.detailEn:pre.evaluation.detailZh);
+       if(slug)bookTimes.set(slug,pre.fetchedAt);
+       continue;
+      }
+      const lookupKey=hybridPlan.orderFetchKey.get(order.id)??slug??'';
+      if(!slug||bookErrors.has(lookupKey)){
        priceErrors.add(order.id);
        prices.set(order.id,null);
        continue;
       }
-      const ev=evaluateBulkReprice(order,books.get(slug)??[],ownIds,activeCtx.accountId,strategy);
+      const ev=evaluateBulkReprice(order,books.get(lookupKey)??[],ownIds,activeCtx.accountId,strategy);
       filteredOutliers+=ev.filteredOutliers;
       if(ev.guardrail&&PROTECTED_GUARDRAILS.has(ev.guardrail))protectedCount++;
       prices.set(order.id,ev.targetPrice);
       priceReasons.set(order.id,curEn?ev.reasonEn:ev.reasonZh);
       priceDetails.set(order.id,curEn?ev.detailEn:ev.detailZh);
       if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
+      if(bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
      }
 
      const plan=buildBulkPlan('prices',candidateOrders,allOrders,activeCtx,{

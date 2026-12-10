@@ -28,10 +28,13 @@ def audit(db, catalog, now, min_successes=2):
         gaps=[b['attempted']-a['attempted'] for a,b in zip(successes,successes[1:])]
         samples=quote.get('samples') or []
         pairs=sorted(((s['unitPrice'],max(1,int(s.get('trades') or (int(s.get('quantity') or s.get('perTrade') or 1)//max(1,int(s.get('perTrade') or 1)))))) for s in samples),key=lambda x:(x[0],-x[1]))
-        if len(pairs)>=3 and ((pairs[0][0]<=pairs[1][0]*0.65 and pairs[1][0]-pairs[0][0]>=4.0) or (pairs[0][0]<=pairs[1][0]*0.50 and pairs[1][0]-pairs[0][0]>=3.0)):
-            effective=pairs[1:]
-        else:
-            effective=pairs
+        is_bait=False
+        if len(pairs)>=3:
+            p0,t0=pairs[0];p1,_=pairs[1];p2,_=pairs[2]
+            extreme=(p0<=p1*0.65 and p1-p0>=4.0) or (p0<=p1*0.50 and p1-p0>=3.0)
+            tight_cluster=t0<3 and p2<=p1*1.08+2.0 and ((p1>=45.0 and p1-p0>=10.0 and p0<=p1*0.84) or (p1>=140.0 and p1-p0>=22.0 and p0<=p1*0.88))
+            is_bait=extreme or tight_cluster
+        effective=pairs[1:] if is_bait else pairs
         if not effective:
             expected_price=None
         elif len(effective)==1:
@@ -40,7 +43,10 @@ def audit(db, catalog, now, min_successes=2):
             expected_price=effective[0][0] if effective[0][1]>=3 else (effective[0][0]+effective[1][0])/2
         else:
             expected_price=effective[0][0] if effective[0][1]>=3 else effective[1][0]
-        evidence_ok=quote.get('algorithm')==ALGORITHM and quote.get('sampleCount')==len(samples) and len(samples)<=5 and len({s['sellerId'] for s in samples})==len(samples) and all(s['status'] in ('online','ingame') and abs(s['unitPrice']-s['platinum']/s['perTrade'])<1e-8 for s in samples) and (quote.get('price') is None if expected_price is None else abs(quote.get('price',-1)-expected_price)<=0.005001)
+        reported_price=quote.get('price')
+        capped_ok=bool(quote.get('noArbitrageCapped')) and expected_price is not None and reported_price is not None and 0<reported_price<=expected_price+0.005001 and abs(quote.get('uncappedPrice',-1)-expected_price)<=0.005001
+        price_matches=(reported_price is None if expected_price is None else (abs(reported_price-expected_price)<=0.005001 or capped_ok))
+        evidence_ok=quote.get('algorithm')==ALGORITHM and quote.get('sampleCount')==len(samples) and len(samples)<=5 and len({s['sellerId'] for s in samples})==len(samples) and all(s['status'] in ('online','ingame') and abs(s['unitPrice']-s['platinum']/s['perTrade'])<1e-8 for s in samples) and price_matches
         fresh=age is not None and 0<=age<=900 and not row.get('error')
         cycles=len(successes)>=min_successes and all(g<=900 for g in gaps)
         rows.append(dict(slug=slug,price=quote.get('price'),ageSeconds=age,error=row.get('error'),fresh=fresh,evidence=evidence_ok,successes=len(successes),maximumGapSeconds=max(gaps,default=None),cyclesPassed=cycles))

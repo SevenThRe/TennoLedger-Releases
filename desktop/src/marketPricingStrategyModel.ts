@@ -12,7 +12,7 @@ export type RepriceReference=
 
 export type RepriceSideScope='sell'|'all'|'buy';
 
-export type RepriceDataSource='live'|'aleca-public'|'local-cache';
+export type RepriceDataSource='snapshot-hybrid'|'live'|'aleca-public'|'local-cache';
 
 export type MarketRepriceStrategy={
  autoRepriceOnStartup:boolean;
@@ -241,12 +241,20 @@ function meanOf(numbers:readonly number[]):number{
  return Math.round(sum/numbers.length);
 }
 
-function isLowballCliff(low:number,high:number):boolean{
- return (low<=high*0.70&&high-low>=4)||(low<=high*0.55&&high-low>=3);
+function isLowballCliff(low:number,high:number,lowQty=1,nextHigh?:number):boolean{
+ if((low<=high*0.70&&high-low>=4)||(low<=high*0.55&&high-low>=3))return true;
+ if(nextHigh!==undefined&&lowQty<SUPPLY_WALL_MIN_QUANTITY&&nextHigh<=high*1.08+2){
+  if((high>=45&&high-low>=10&&low<=high*0.84)||(high>=140&&high-low>=22&&low<=high*0.88))return true;
+ }
+ return false;
 }
 
-function isHighballCliff(high:number,low:number):boolean{
- return (high>=low*1.40&&high-low>=4)||(high>=low*1.75&&high-low>=3);
+function isHighballCliff(high:number,low:number,highQty=1,nextLow?:number):boolean{
+ if((high>=low*1.40&&high-low>=4)||(high>=low*1.75&&high-low>=3))return true;
+ if(nextLow!==undefined&&highQty<SUPPLY_WALL_MIN_QUANTITY&&nextLow>=low*0.92-2){
+  if((low>=45&&high-low>=10&&high>=low*1.18)||(low>=140&&high-low>=22&&high>=low*1.14))return true;
+ }
+ return false;
 }
 
 function trimUpperSellOutliers(offers:Offer[]):{kept:Offer[];trimmed:number}{
@@ -332,7 +340,7 @@ function cleanSellOffers(raw:Offer[],antiSpoof:boolean):{credible:Offer[];filter
   const maxCheck=Math.min(3,pool.length-2);
   let cutIndex=-1;
   for(let i=0;i<maxCheck;i++){
-   if(isLowballCliff(pool[i].price,pool[i+1].price)){
+   if(isLowballCliff(pool[i].price,pool[i+1].price,pool[i].quantity,pool[i+2]?.price)){
     const cut=i+1;
     const tail=trimUpperSellOutliers(pool.slice(cut)).kept;
     if(tail.length>=2&&tail.length>cut){
@@ -386,7 +394,7 @@ function cleanBuyOffers(raw:Offer[],antiSpoof:boolean):{credible:Offer[];filtere
   const maxCheck=Math.min(3,pool.length-2);
   let cutIndex=-1;
   for(let i=0;i<maxCheck;i++){
-   if(isHighballCliff(pool[i].price,pool[i+1].price)){
+   if(isHighballCliff(pool[i].price,pool[i+1].price,pool[i].quantity,pool[i+2]?.price)){
     const cut=i+1;
     const tail=trimLowerBuyOutliers(pool.slice(cut)).kept;
     if(tail.length>=2&&tail.length>cut){
@@ -776,4 +784,177 @@ export function evaluateScalarReprice(
   detailZh,
   detailEn,
  };
+}
+
+export type SnapshotSampleEvidence={
+ sellerId?:string;
+ orderId?:string;
+ unitPrice?:number;
+ platinum?:number;
+ perTrade?:number;
+ quantity?:number;
+ trades?:number;
+ status?:string;
+};
+
+export type SnapshotRowQuote={
+ slug:string;
+ unitPrice?:number|null;
+ priceFetchedAt?:string|null;
+ sampleCount?:number|null;
+ minimumSell?:number|null;
+ maximumBuy?:number|null;
+ samples?:readonly SnapshotSampleEvidence[]|null;
+};
+
+export type BookTopQuery={
+ rank?:number;
+ charges?:number;
+ amberStars?:number;
+ cyanStars?:number;
+ subtype?:string;
+};
+
+export type LiveBookFetchSpec={
+ slug:string;
+ action:'book'|'book_top';
+ query:BookTopQuery;
+ cacheKey:string;
+};
+
+const SNAPSHOT_PREFILTER_MAX_AGE_MS=20*60*1000;
+
+function isBaseUnrankedOrder(order:BulkOrder):boolean{
+ if((order.rank??0)!==0)return false;
+ if(order.subtype!=null&&order.subtype!=='')return false;
+ if(order.charges!=null&&order.charges!==3)return false;
+ if((order.amberStars??0)!==0||(order.cyanStars??0)!==0)return false;
+ if(Math.max(1,order.perTrade??1)!==1)return false;
+ return true;
+}
+
+export function buildBookTopQuery(order:BulkOrder):BookTopQuery{
+ const q:BookTopQuery={};
+ if(typeof order.rank==='number'&&Number.isSafeInteger(order.rank)&&order.rank>=0)q.rank=order.rank;
+ if(typeof order.charges==='number'&&Number.isSafeInteger(order.charges)&&order.charges>=0)q.charges=order.charges;
+ if(typeof order.amberStars==='number'&&Number.isSafeInteger(order.amberStars)&&order.amberStars>=0)q.amberStars=order.amberStars;
+ if(typeof order.cyanStars==='number'&&Number.isSafeInteger(order.cyanStars)&&order.cyanStars>=0)q.cyanStars=order.cyanStars;
+ if(typeof order.subtype==='string'&&order.subtype.trim())q.subtype=order.subtype.trim();
+ return q;
+}
+
+export function bookTopCacheKey(slug:string,action:'book'|'book_top',query:BookTopQuery):string{
+ if(action==='book')return slug;
+ return `${slug}?${JSON.stringify([query.rank??null,query.subtype??'',query.charges??null,query.amberStars??null,query.cyanStars??null])}`;
+}
+
+function snapshotRowToSyntheticQuotes(order:BulkOrder,row:SnapshotRowQuote):BookQuote[]{
+ const out:BookQuote[]=[];
+ const samples=Array.isArray(row.samples)?row.samples:[];
+ for(let i=0;i<samples.length;i++){
+  const s=samples[i];
+  if(!s||s.status!=='ingame')continue;
+  const perTrade=typeof s.perTrade==='number'&&Number.isSafeInteger(s.perTrade)&&s.perTrade>=1?s.perTrade:1;
+  const plat=typeof s.platinum==='number'&&Number.isFinite(s.platinum)?Math.round(s.platinum):typeof s.unitPrice==='number'&&Number.isFinite(s.unitPrice)?Math.round(s.unitPrice*perTrade):0;
+  const qty=typeof s.quantity==='number'&&Number.isSafeInteger(s.quantity)&&s.quantity>=perTrade?s.quantity:perTrade;
+  if(perTrade!==1||plat<=0)continue;
+  out.push({
+   id:typeof s.orderId==='string'&&s.orderId?s.orderId:`snap-s-${i}`,
+   itemId:order.itemId,
+   type:'sell',
+   platinum:plat,
+   quantity:qty,
+   perTrade:1,
+   visible:true,
+   rank:order.rank??null,
+   subtype:order.subtype??null,
+   charges:order.charges??null,
+   amberStars:order.amberStars??null,
+   cyanStars:order.cyanStars??null,
+   user:{
+    id:typeof s.sellerId==='string'&&s.sellerId?s.sellerId:`snap-u-${i}`,
+    status:'ingame',
+   },
+  });
+ }
+ if(typeof row.maximumBuy==='number'&&Number.isFinite(row.maximumBuy)&&row.maximumBuy>=1){
+  const buyPlat=Math.round(row.maximumBuy);
+  out.push(
+   {id:'snap-b-0',itemId:order.itemId,type:'buy',platinum:buyPlat,quantity:1,visible:true,rank:order.rank??null,subtype:order.subtype??null,charges:order.charges??null,amberStars:order.amberStars??null,cyanStars:order.cyanStars??null,user:{id:'snap-buyer-0',status:'ingame'}},
+   {id:'snap-b-1',itemId:order.itemId,type:'buy',platinum:buyPlat,quantity:1,visible:true,rank:order.rank??null,subtype:order.subtype??null,charges:order.charges??null,amberStars:order.amberStars??null,cyanStars:order.cyanStars??null,user:{id:'snap-buyer-1',status:'ingame'}},
+  );
+ }
+ return out;
+}
+
+/**
+ * Two-stage hybrid bulk planner:
+ * 1. Evaluates base-variant sell orders against fresh synced snapshot evidence in 0ms;
+ *    orders already at their optimal target price on a liquid (>=3 ingame traders) fresh snapshot skip live HTTP calls.
+ * 2. Queues only candidate price-changes, non-base variants (max-rank mods, subtypes), buy orders, or thin/stale items
+ *    for live WFM verification, choosing lightweight `/top` per single-variant slug or 1 `/book` per multi-variant slug.
+ */
+export function selectHybridLiveVerifyTargets(params:{
+ orders:readonly BulkOrder[];
+ slugForOrder:(order:BulkOrder)=>string|null;
+ snapshotBySlug:ReadonlyMap<string,SnapshotRowQuote>;
+ ownIds:ReadonlySet<string>;
+ accountId:string;
+ strategy:MarketRepriceStrategy;
+ nowMs?:number;
+}):{
+ preEvaluated:Map<string,{evaluation:RepriceEvaluation;fetchedAt:string}>;
+ fetchSpecs:LiveBookFetchSpec[];
+ orderFetchKey:Map<string,string>;
+}{
+ const {orders,slugForOrder,snapshotBySlug,ownIds,accountId,strategy,nowMs=Date.now()}=params;
+ const preEvaluated=new Map<string,{evaluation:RepriceEvaluation;fetchedAt:string}>();
+ const pendingBySlug=new Map<string,{queries:Map<string,BookTopQuery>;orders:BulkOrder[]}>();
+
+ for(const order of orders){
+  const slug=slugForOrder(order);
+  if(!slug)continue;
+  if(order.type==='sell'&&isBaseUnrankedOrder(order)){
+   const snap=snapshotBySlug.get(slug);
+   const fetchedMs=snap?.priceFetchedAt?Date.parse(snap.priceFetchedAt):NaN;
+   const ageMs=nowMs-fetchedMs;
+   if(snap&&Number.isFinite(ageMs)&&ageMs>=0&&ageMs<=SNAPSHOT_PREFILTER_MAX_AGE_MS){
+    const synthetic=snapshotRowToSyntheticQuotes(order,snap);
+    const ingameSellers=synthetic.filter(q=>q.type==='sell').length;
+    if(ingameSellers>=3){
+     const ev=evaluateBulkReprice(order,synthetic,ownIds,accountId,strategy);
+     if(ev.guardrail===null&&ev.targetPrice===order.platinum){
+      preEvaluated.set(order.id,{evaluation:ev,fetchedAt:snap.priceFetchedAt!});
+      continue;
+     }
+    }
+   }
+  }
+  let group=pendingBySlug.get(slug);
+  if(!group){
+   group={queries:new Map(),orders:[]};
+   pendingBySlug.set(slug,group);
+  }
+  const q=buildBookTopQuery(order);
+  const qSig=JSON.stringify([q.rank??null,q.subtype??'',q.charges??null,q.amberStars??null,q.cyanStars??null]);
+  group.queries.set(qSig,q);
+  group.orders.push(order);
+ }
+
+ const fetchSpecs:LiveBookFetchSpec[]=[];
+ const orderFetchKey=new Map<string,string>();
+ for(const [slug,group] of pendingBySlug){
+  const singleVariant=group.queries.size===1&&group.orders.every(o=>Math.max(1,o.perTrade??1)===1);
+  if(singleVariant){
+   const query=[...group.queries.values()][0];
+   const cacheKey=bookTopCacheKey(slug,'book_top',query);
+   fetchSpecs.push({slug,action:'book_top',query,cacheKey});
+   for(const o of group.orders)orderFetchKey.set(o.id,cacheKey);
+  }else{
+   fetchSpecs.push({slug,action:'book',query:{},cacheKey:slug});
+   for(const o of group.orders)orderFetchKey.set(o.id,slug);
+  }
+ }
+
+ return {preEvaluated,fetchSpecs,orderFetchKey};
 }

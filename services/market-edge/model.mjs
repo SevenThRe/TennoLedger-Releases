@@ -6,7 +6,21 @@
  *   - Ducat/Platinum arbitrage ranking
  *   - Independent Riven valuation model fusing stat synergy, disposition, rolls, and auction comps
  */
-import { timingSafeEqual } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  decapsulate,
+  encapsulate,
+  generateKeyPairSync,
+  hkdfSync,
+  randomBytes,
+  sign as cryptoSign,
+  timingSafeEqual,
+  verify as cryptoVerify,
+} from 'node:crypto';
 
 export const ALLOWED_RANGES = Object.freeze(
   Object.assign(Object.create(null), {
@@ -115,9 +129,295 @@ export function isAuthorizedBearer(header, expectedToken) {
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   const provided = header.slice(7).trim();
   if (!provided) return false;
+  return constantTimeTokenEquals(provided, expectedToken);
+}
+
+export function constantTimeTokenEquals(provided, expectedToken) {
+  if (!expectedToken || typeof provided !== 'string' || !provided) return false;
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(String(expectedToken), 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function generateStrongFeedKey() {
+  return `tlk_${randomBytes(32).toString('base64url')}`;
+}
+
+export function encodePairingCode({ url, authKey, caCertDer = null }) {
+  const cleanUrl = String(url ?? '').trim();
+  const cleanKey = String(authKey ?? '').trim();
+  if (!cleanUrl.startsWith('https://') || cleanKey.length < 32) {
+    throw new Error('Pairing code requires an https:// URL and a >=32-char key');
+  }
+  const payload = {
+    v: 1,
+    u: cleanUrl,
+    k: cleanKey,
+  };
+  if (caCertDer && Buffer.from(caCertDer).length > 0) {
+    payload.ca = Buffer.from(caCertDer).toString('base64');
+  }
+  return `tlpair1_${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+}
+
+export function decodePairingCode(rawCode) {
+  const trimmed = String(rawCode ?? '').trim();
+  if (!trimmed.startsWith('tlpair1_')) {
+    throw new Error('Invalid pairing code prefix');
+  }
+  const parsed = JSON.parse(Buffer.from(trimmed.slice(8), 'base64url').toString('utf8'));
+  if (
+    !parsed ||
+    parsed.v !== 1 ||
+    typeof parsed.u !== 'string' ||
+    !parsed.u.startsWith('https://') ||
+    typeof parsed.k !== 'string' ||
+    parsed.k.length < 32
+  ) {
+    throw new Error('Malformed pairing code payload');
+  }
+  return {
+    url: parsed.u,
+    authKey: parsed.k,
+    caCertDer: typeof parsed.ca === 'string' && parsed.ca ? Buffer.from(parsed.ca, 'base64') : null,
+  };
+}
+
+export const ML_KEM_768_RAW_PUB_BYTES = 1184;
+export const ML_KEM_768_CIPHERTEXT_BYTES = 1088;
+export const ML_DSA_65_RAW_PUB_BYTES = 1952;
+export const ML_DSA_65_SIGNATURE_BYTES = 3309;
+
+const ML_KEM_768_SPKI_PREFIX = Buffer.from(
+  '308204b2300b0609608648016503040402038204a100',
+  'hex',
+);
+const ML_DSA_65_SPKI_PREFIX = Buffer.from(
+  '308207b2300b0609608648016503040312038207a100',
+  'hex',
+);
+
+export function computePqcKeyId(dsaRawPubBuf) {
+  return `pqc_${createHash('sha256').update(dsaRawPubBuf).digest('hex').slice(0, 16)}`;
+}
+
+function extractRawSpkiKey(spkiDer, expectedPrefix, expectedRawLen, label) {
+  const buf = Buffer.from(spkiDer);
+  if (
+    buf.length !== expectedPrefix.length + expectedRawLen ||
+    !buf.subarray(0, expectedPrefix.length).equals(expectedPrefix)
+  ) {
+    throw new Error(`Unexpected ${label} SPKI layout`);
+  }
+  return buf.subarray(expectedPrefix.length);
+}
+
+export function mlKem768PublicKeyFromRaw(rawPubBuf) {
+  const raw = Buffer.from(rawPubBuf);
+  if (raw.length !== ML_KEM_768_RAW_PUB_BYTES) {
+    throw new Error('Invalid ML-KEM-768 public key length');
+  }
+  return createPublicKey({
+    key: Buffer.concat([ML_KEM_768_SPKI_PREFIX, raw]),
+    format: 'der',
+    type: 'spki',
+  });
+}
+
+export function mlDsa65PublicKeyFromRaw(rawPubBuf) {
+  const raw = Buffer.from(rawPubBuf);
+  if (raw.length !== ML_DSA_65_RAW_PUB_BYTES) {
+    throw new Error('Invalid ML-DSA-65 public key length');
+  }
+  return createPublicKey({
+    key: Buffer.concat([ML_DSA_65_SPKI_PREFIX, raw]),
+    format: 'der',
+    type: 'spki',
+  });
+}
+
+export function generatePqcIdentity() {
+  const dsa = generateKeyPairSync('ml-dsa-65');
+  const kem = generateKeyPairSync('ml-kem-768');
+  const dsaSpki = dsa.publicKey.export({ type: 'spki', format: 'der' });
+  const kemSpki = kem.publicKey.export({ type: 'spki', format: 'der' });
+  const dsaRawPub = extractRawSpkiKey(
+    dsaSpki,
+    ML_DSA_65_SPKI_PREFIX,
+    ML_DSA_65_RAW_PUB_BYTES,
+    'ML-DSA-65',
+  );
+  const kemRawPub = extractRawSpkiKey(
+    kemSpki,
+    ML_KEM_768_SPKI_PREFIX,
+    ML_KEM_768_RAW_PUB_BYTES,
+    'ML-KEM-768',
+  );
+  const keyId = computePqcKeyId(dsaRawPub);
+  const dsaPublicKeyB64 = dsaRawPub.toString('base64');
+  const kemPublicKeyB64 = kemRawPub.toString('base64');
+  const bindMsg = Buffer.from(`TL-PQC-KEM-V1|${keyId}|${kemPublicKeyB64}`, 'utf8');
+  const kemSignatureB64 = cryptoSign(null, bindMsg, dsa.privateKey).toString('base64');
+
+  return {
+    keyId,
+    dsaPublicKeyB64,
+    dsaPrivateKeyPem: dsa.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    kemPublicKeyB64,
+    kemPrivateKeyPem: kem.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    kemSignatureB64,
+  };
+}
+
+export function verifyPqcPublicIdentity(pqcMeta) {
+  if (!pqcMeta || typeof pqcMeta !== 'object') return false;
+  try {
+    const dsaRaw = Buffer.from(String(pqcMeta.dsaPublicKeyB64 || ''), 'base64');
+    const kemRaw = Buffer.from(String(pqcMeta.kemPublicKeyB64 || ''), 'base64');
+    const sig = Buffer.from(String(pqcMeta.kemSignatureB64 || ''), 'base64');
+    if (
+      dsaRaw.length !== ML_DSA_65_RAW_PUB_BYTES ||
+      kemRaw.length !== ML_KEM_768_RAW_PUB_BYTES ||
+      sig.length !== ML_DSA_65_SIGNATURE_BYTES
+    ) {
+      return false;
+    }
+    const expectedKeyId = computePqcKeyId(dsaRaw);
+    if (pqcMeta.keyId !== expectedKeyId) return false;
+    const dsaPub = mlDsa65PublicKeyFromRaw(dsaRaw);
+    const bindMsg = Buffer.from(`TL-PQC-KEM-V1|${expectedKeyId}|${pqcMeta.kemPublicKeyB64}`, 'utf8');
+    return cryptoVerify(null, bindMsg, dsaPub, sig);
+  } catch {
+    return false;
+  }
+}
+
+export function computeCanonicalFeedItemsDigest(itemsObj) {
+  const hash = createHash('sha256');
+  const src = itemsObj && typeof itemsObj === 'object' ? itemsObj : {};
+  const slugs = Object.keys(src).sort();
+  for (const slug of slugs) {
+    const entry = src[slug];
+    if (!entry || typeof entry !== 'object') continue;
+    const updatedAt = String(entry.updatedAt ?? '');
+    const priceRaw = entry?.quote?.price ?? entry?.medianPlat ?? null;
+    const priceCents =
+      typeof priceRaw === 'number' && Number.isFinite(priceRaw)
+        ? String(Math.round(priceRaw * 100))
+        : 'null';
+    const sampleCount = String(
+      Math.max(0, Math.trunc(Number(entry?.quote?.sampleCount ?? entry?.sellCount ?? 0) || 0)),
+    );
+    hash.update(`${slug}|${updatedAt}|${priceCents}|${sampleCount}\n`, 'utf8');
+  }
+  return hash.digest('hex');
+}
+
+export function signFeedPayloadPqc({ platform, revision, generatedAt, items }, pqcIdentity) {
+  const itemsSha256 = computeCanonicalFeedItemsDigest(items);
+  const msg = Buffer.from(
+    `TL-FEED-V2|${platform}|${revision}|${generatedAt}|${itemsSha256}`,
+    'utf8',
+  );
+  const dsaPriv =
+    pqcIdentity._dsaPrivKeyObj ?? createPrivateKey(pqcIdentity.dsaPrivateKeyPem);
+  const sig = cryptoSign(null, msg, dsaPriv);
+  return {
+    alg: 'ML-DSA-65',
+    keyId: pqcIdentity.keyId,
+    dsaPublicKeyB64: pqcIdentity.dsaPublicKeyB64,
+    itemsSha256,
+    signatureB64: sig.toString('base64'),
+  };
+}
+
+export function verifyFeedPayloadPqc(payload, pinnedDsaPublicKeyB64 = null) {
+  if (!payload || typeof payload !== 'object' || !payload.pqc) return false;
+  try {
+    const { pqc } = payload;
+    if (pqc.alg !== 'ML-DSA-65') return false;
+    const dsaB64 = String(pinnedDsaPublicKeyB64 ?? pqc.dsaPublicKeyB64 ?? '');
+    const dsaRaw = Buffer.from(dsaB64, 'base64');
+    const sig = Buffer.from(String(pqc.signatureB64 ?? ''), 'base64');
+    if (dsaRaw.length !== ML_DSA_65_RAW_PUB_BYTES || sig.length !== ML_DSA_65_SIGNATURE_BYTES) {
+      return false;
+    }
+    if (pqc.keyId !== computePqcKeyId(dsaRaw)) return false;
+    const actualDigest = computeCanonicalFeedItemsDigest(payload.items);
+    if (actualDigest !== pqc.itemsSha256) return false;
+    const msg = Buffer.from(
+      `TL-FEED-V2|${payload.platform}|${payload.revision}|${payload.generatedAt}|${actualDigest}`,
+      'utf8',
+    );
+    return cryptoVerify(null, msg, mlDsa65PublicKeyFromRaw(dsaRaw), sig);
+  } catch {
+    return false;
+  }
+}
+
+export function encapsulatePqcEnvelope(plaintextObj, { keyId, kemPublicKeyB64 }) {
+  const kemRaw = Buffer.from(String(kemPublicKeyB64 ?? ''), 'base64');
+  const kemPub = mlKem768PublicKeyFromRaw(kemRaw);
+  const { ciphertext, sharedKey } = encapsulate(kemPub);
+  const iv = randomBytes(12);
+  const aesKey = Buffer.from(
+    hkdfSync(
+      'sha256',
+      sharedKey,
+      iv,
+      Buffer.from(`TL-PQC-ENVELOPE-V1|${keyId}`, 'utf8'),
+      32,
+    ),
+  );
+  const cipher = createCipheriv('aes-256-gcm', aesKey, iv);
+  cipher.setAAD(Buffer.from(`TL-PQC-AAD-V1|${keyId}`, 'utf8'));
+  const ptBuf = Buffer.from(JSON.stringify(plaintextObj), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(ptBuf), cipher.final(), cipher.getAuthTag()]);
+  return {
+    v: 1,
+    suite: 'ML-KEM-768+AES-256-GCM',
+    keyId,
+    kemCtB64: Buffer.from(ciphertext).toString('base64'),
+    ivB64: iv.toString('base64'),
+    ctB64: encrypted.toString('base64'),
+  };
+}
+
+export function decapsulatePqcEnvelope(envelope, pqcIdentity) {
+  if (!envelope || typeof envelope !== 'object') {
+    throw new Error('Invalid PQC envelope');
+  }
+  if (envelope.v !== 1 || envelope.suite !== 'ML-KEM-768+AES-256-GCM') {
+    throw new Error('Unsupported PQC envelope suite');
+  }
+  if (envelope.keyId !== pqcIdentity.keyId) {
+    throw new Error('PQC keyId mismatch');
+  }
+  const kemCt = Buffer.from(String(envelope.kemCtB64 ?? ''), 'base64');
+  const iv = Buffer.from(String(envelope.ivB64 ?? ''), 'base64');
+  const ctAndTag = Buffer.from(String(envelope.ctB64 ?? ''), 'base64');
+  if (kemCt.length !== ML_KEM_768_CIPHERTEXT_BYTES || iv.length !== 12 || ctAndTag.length < 18) {
+    throw new Error('Malformed PQC envelope buffers');
+  }
+  const kemPriv =
+    pqcIdentity._kemPrivKeyObj ?? createPrivateKey(pqcIdentity.kemPrivateKeyPem);
+  const sharedKey = decapsulate(kemPriv, kemCt);
+  const aesKey = Buffer.from(
+    hkdfSync(
+      'sha256',
+      sharedKey,
+      iv,
+      Buffer.from(`TL-PQC-ENVELOPE-V1|${pqcIdentity.keyId}`, 'utf8'),
+      32,
+    ),
+  );
+  const ct = ctAndTag.subarray(0, ctAndTag.length - 16);
+  const tag = ctAndTag.subarray(ctAndTag.length - 16);
+  const decipher = createDecipheriv('aes-256-gcm', aesKey, iv);
+  decipher.setAAD(Buffer.from(`TL-PQC-AAD-V1|${pqcIdentity.keyId}`, 'utf8'));
+  decipher.setAuthTag(tag);
+  const ptBuf = Buffer.concat([decipher.update(ct), decipher.final()]);
+  return JSON.parse(ptBuf.toString('utf8'));
 }
 
 export function extractClientIp(
@@ -483,4 +783,273 @@ export function evaluateRiven(input, comparableAuctions = []) {
       unrolledMultiplier,
     },
   };
+}
+
+export const SUPPORTED_PLATFORMS = Object.freeze(['pc', 'ps4', 'xbox', 'switch', 'mobile']);
+
+export function normalizePlatform(raw) {
+  const p = typeof raw === 'string' ? raw.trim().toLowerCase() : 'pc';
+  return SUPPORTED_PLATFORMS.includes(p) ? p : '';
+}
+
+function anonymizeSellerId(rawId, fallbackIdx) {
+  const clean = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : `anon_${fallbackIdx}`;
+  if (/^s_[0-9a-f]{10}$/.test(clean)) return clean;
+  const digest = createHash('sha256').update(clean).digest('hex').slice(0, 10);
+  return `s_${digest}`;
+}
+
+function roundPlat(v) {
+  return Math.round(v * 100) / 100;
+}
+
+function isIsolatedLowballBaitPairs(pairs) {
+  if (pairs.length < 3) return false;
+  const [p0, t0] = pairs[0];
+  const [p1] = pairs[1];
+  const [p2] = pairs[2];
+  if ((p0 <= p1 * 0.65 && p1 - p0 >= 4.0) || (p0 <= p1 * 0.5 && p1 - p0 >= 3.0)) {
+    return true;
+  }
+  if (t0 < 3 && p2 <= p1 * 1.08 + 2.0) {
+    if (
+      (p1 >= 45.0 && p1 - p0 >= 10.0 && p0 <= p1 * 0.84) ||
+      (p1 >= 140.0 && p1 - p0 >= 22.0 && p0 <= p1 * 0.88)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function trimUpperSampleOutliers(samples) {
+  const out = [...samples];
+  if (out.length <= 1) return out;
+  for (let i = 2; i < out.length; i += 1) {
+    const prev = out[i - 1].unitPrice;
+    const curr = out[i].unitPrice;
+    if (curr >= prev * 2.0 && curr - prev >= 8.0) {
+      return out.slice(0, i);
+    }
+  }
+  if (out.length === 2 && out[1].unitPrice >= out[0].unitPrice * 2.0 && out[1].unitPrice - out[0].unitPrice >= 8.0) {
+    return out.slice(0, 1);
+  }
+  return out;
+}
+
+function clearingPriceFromPairs(pairs) {
+  const effective = pairs.length >= 3 && isIsolatedLowballBaitPairs(pairs) ? pairs.slice(1) : pairs;
+  if (effective.length === 0) return null;
+  if (effective.length === 1) return effective[0][0];
+  if (effective.length === 2) {
+    return effective[0][1] >= 3 ? effective[0][0] : (effective[0][0] + effective[1][0]) / 2;
+  }
+  return effective[0][1] >= 3 ? effective[0][0] : effective[1][0];
+}
+
+function credibleTopBidFromBuys(rawBuys, clearingAsk) {
+  if (!rawBuys.length) return null;
+  let sorted = [...rawBuys].sort((a, b) => b - a);
+  if (clearingAsk !== null && Number.isFinite(clearingAsk)) {
+    const nonInverted = sorted.filter(b => b <= clearingAsk * 1.05 + 1.0);
+    if (nonInverted.length > 0) sorted = nonInverted;
+  }
+  if (sorted.length >= 3 && sorted[0] >= sorted[1] * 1.45 && sorted[0] - sorted[1] >= 4.0) {
+    return roundPlat(sorted[1]);
+  }
+  return roundPlat(sorted[0]);
+}
+
+/**
+ * Computes a Rust `price_engine::calculate` compatible quote object (with anonymized seller evidence)
+ * from either a WFM v2 `/top` object (`{ sell, buy }`), a WFM v2 order array, or simplified fixture ticks.
+ */
+export function calculateOrderbookQuote(
+  rawInput,
+  {
+    algorithm = 'median-online-sell-v1',
+    source = 'warframe.market / median-online-sell-v1',
+  } = {},
+) {
+  let rawOrders = [];
+  if (Array.isArray(rawInput)) {
+    rawOrders = rawInput;
+  } else if (rawInput && typeof rawInput === 'object') {
+    const sell = Array.isArray(rawInput.sell) ? rawInput.sell.map(o => ({ ...o, type: 'sell' })) : [];
+    const buy = Array.isArray(rawInput.buy) ? rawInput.buy.map(o => ({ ...o, type: 'buy' })) : [];
+    rawOrders = [...sell, ...buy];
+  }
+
+  const ingameSell = new Map();
+  const onlineSell = new Map();
+  const buys = [];
+
+  const upsertSample = (book, sellerKey, sample) => {
+    const cur = book.get(sellerKey);
+    if (!cur || sample.unitPrice + 1e-9 < cur.unitPrice) {
+      book.set(sellerKey, { ...sample, evidence: { ...sample.evidence } });
+    } else if (Math.abs(sample.unitPrice - cur.unitPrice) <= 1e-9) {
+      cur.trades += sample.trades;
+      cur.quantity += sample.quantity;
+      cur.evidence.trades = cur.trades;
+      cur.evidence.quantity = cur.quantity;
+    }
+  };
+
+  for (let idx = 0; idx < rawOrders.length; idx += 1) {
+    const o = rawOrders[idx];
+    if (!o || typeof o !== 'object') continue;
+    if (o.visible === false) continue;
+
+    const rawStatus = String(o.user?.status ?? o.userStatus ?? o.status ?? 'ingame').toLowerCase();
+    const isIngame = rawStatus === 'ingame' || rawStatus === 'in_game';
+    const isOnline = rawStatus === 'online';
+    if (!isIngame && !isOnline) continue;
+
+    if (o.rank !== undefined && o.rank !== null && Number(o.rank) !== 0) continue;
+    if (o.amberStars !== undefined && o.amberStars !== null && Number(o.amberStars) !== 0) continue;
+    if (o.cyanStars !== undefined && o.cyanStars !== null && Number(o.cyanStars) !== 0) continue;
+    if (o.subtype !== undefined && o.subtype !== null && o.subtype !== '') continue;
+    if (o.charges !== undefined && o.charges !== null && Number(o.charges) !== 3) continue;
+
+    const qty = parsePositiveInt(o.quantity ?? 1, 0, { min: 1, max: 99999 });
+    const perTrade = parsePositiveInt(o.perTrade ?? 1, 0, { min: 1, max: 6 });
+    if (!qty || !perTrade || perTrade > qty) continue;
+
+    const plat = Number(o.platinum ?? o.price);
+    if (!Number.isFinite(plat) || plat <= 0 || plat > 900_000) continue;
+
+    const unitPrice = plat / perTrade;
+    const trades = Math.max(1, Math.floor(qty / perTrade));
+    const side = String(o.type ?? o.orderType ?? o.order_type ?? 'sell').toLowerCase();
+    if (side === 'buy') {
+      buys.push(unitPrice);
+      continue;
+    }
+    if (side !== 'sell') continue;
+
+    const sellerId = anonymizeSellerId(o.user?.id ?? o.sellerId ?? `idx_${idx}`, idx);
+    const status = isIngame ? 'ingame' : 'online';
+    const sample = {
+      sellerId,
+      unitPrice,
+      trades,
+      quantity: qty,
+      evidence: {
+        sellerId,
+        unitPrice,
+        platinum: plat,
+        perTrade,
+        quantity: qty,
+        trades,
+        status,
+      },
+    };
+    if (isIngame) upsertSample(ingameSell, sellerId, sample);
+    else upsertSample(onlineSell, sellerId, sample);
+  }
+
+  const activeBook = new Map(ingameSell);
+  const mergeOnline = (() => {
+    if (ingameSell.size >= 2 && onlineSell.size > 0) {
+      const igPrices = [...ingameSell.values()].map(s => s.unitPrice).sort((a, b) => a - b);
+      const onPrices = [...onlineSell.values()].map(s => s.unitPrice).sort((a, b) => a - b);
+      if (onPrices.length >= 2 && igPrices[1] >= onPrices[1] * 1.8 && igPrices[1] - onPrices[1] >= 6.0) {
+        return true;
+      }
+      return false;
+    }
+    return ingameSell.size < 2;
+  })();
+
+  if (mergeOnline) {
+    for (const [sellerKey, sample] of onlineSell.entries()) {
+      upsertSample(activeBook, sellerKey, sample);
+    }
+  }
+
+  const sortedSamples = [...activeBook.values()]
+    .sort((a, b) => a.unitPrice - b.unitPrice || b.trades - a.trades)
+    .slice(0, 5);
+  const keptSamples = trimUpperSampleOutliers(sortedSamples);
+  const pairs = keptSamples.map(s => [s.unitPrice, s.trades]);
+  const rawPrice = clearingPriceFromPairs(pairs);
+  const price = rawPrice !== null ? roundPlat(rawPrice) : null;
+  const effectivePrices =
+    pairs.length >= 3 && isIsolatedLowballBaitPairs(pairs)
+      ? pairs.slice(1).map(p => p[0])
+      : pairs.map(p => p[0]);
+  const fairRaw = effectivePrices.length > 0 ? quantile(effectivePrices, 0.5) : rawPrice;
+  const fairPrice = fairRaw !== null ? roundPlat(fairRaw) : null;
+  const minimumSell = keptSamples.length > 0 ? roundPlat(keptSamples[0].unitPrice) : null;
+  const maximumBuy = buys.length > 0 ? roundPlat(Math.max(...buys)) : null;
+  const credibleTopBid = credibleTopBidFromBuys(buys, price);
+  const anchor = effectivePrices[0] ?? null;
+  const supplyDepth =
+    anchor !== null
+      ? keptSamples
+          .filter(s => s.unitPrice >= anchor - 1e-9 && s.unitPrice <= anchor * 1.15 + 3.0)
+          .reduce((acc, s) => acc + s.trades, 0)
+      : 0;
+  const confidence =
+    keptSamples.length >= 4 &&
+    effectivePrices.length >= 2 &&
+    effectivePrices[0] > 0 &&
+    (effectivePrices[effectivePrices.length - 1] - effectivePrices[0]) / effectivePrices[0] <= 0.45
+      ? 'high'
+      : keptSamples.length >= 2
+        ? 'medium'
+        : 'low';
+
+  return {
+    price,
+    fairPrice,
+    minimumSell,
+    maximumBuy,
+    credibleTopBid,
+    sampleCount: keptSamples.length,
+    supplyDepth,
+    confidence,
+    samples: keptSamples.map(s => s.evidence),
+    algorithm,
+    source,
+  };
+}
+
+/**
+ * Classifies catalog items into 3 polling priority tiers to keep WFM request load minimal:
+ * - Tier 0: Hot active items (arcane enhancements, Prime sets, >=45 ducat relic parts)
+ * - Tier 1: Remaining relic rewards, Prime parts, syndicate gear
+ * - Tier 2: Long-tail mods, scenes, components
+ */
+export function classifyCatalogTier(itemMeta = {}, requiredSlugs = null) {
+  const slug = normalizeSlug(itemMeta?.slug ?? '');
+  const tags = Array.isArray(itemMeta?.tags) ? itemMeta.tags : [];
+  const ducats = Number(itemMeta?.ducats);
+  const isRequired = requiredSlugs instanceof Set ? requiredSlugs.has(slug) : false;
+
+  if (
+    tags.includes('arcane_enhancement') ||
+    (tags.includes('prime') && tags.includes('set')) ||
+    (isRequired && Number.isFinite(ducats) && ducats >= 45)
+  ) {
+    return 0;
+  }
+  if (
+    isRequired ||
+    tags.includes('prime') ||
+    tags.includes('set') ||
+    tags.includes('syndicate') ||
+    (Number.isFinite(ducats) && ducats >= 15)
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
+export function nextAdaptivePollDelaySeconds(tier, priceChanged) {
+  if (tier === 0) return priceChanged ? 1200 : 3600;
+  if (tier === 1) return priceChanged ? 2400 : 7200;
+  return priceChanged ? 7200 : 21600;
 }

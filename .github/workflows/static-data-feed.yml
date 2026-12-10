@@ -2,8 +2,8 @@ name: Zero-Cost Static Data Feed (Market & Refpack)
 
 on:
   schedule:
-    # Refresh every 6 hours on GitHub Actions ($0 on public repos, zero bill risk)
-    - cron: "15 */6 * * *"
+    # Gentle hourly rolling refresh ($0 on public repos, ~0.11 req/s average WFM load)
+    - cron: "15 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -18,7 +18,7 @@ on:
       max_items:
         description: "Max WFM items to sample per run (respects rate limits)"
         required: false
-        default: "120"
+        default: "400"
         type: string
 
 concurrency:
@@ -54,6 +54,7 @@ jobs:
         run: |
           mkdir -p prev-feed
           gh release download "$FEED_TAG" \
+            --pattern "market-snapshot.json.gz" \
             --pattern "market-history.json.gz" \
             --pattern "refpack-snapshot.json.gz" \
             --dir prev-feed || true
@@ -65,19 +66,22 @@ jobs:
         env:
           DATA_FEED_SIGNING_KEY_PEM: ${{ secrets.DATA_FEED_SIGNING_KEY_PEM }}
           INPUT_MODE: ${{ inputs.mode || 'all' }}
-          INPUT_MAX_ITEMS: ${{ inputs.max_items || '120' }}
+          INPUT_MAX_ITEMS: ${{ inputs.max_items || '400' }}
         run: |
           MODE="$INPUT_MODE"
           MAX_ITEMS="$INPUT_MAX_ITEMS"
+          PREV_SNAP=""
           PREV_HIST=""
           PREV_REF=""
+          if [ -f prev-feed/market-snapshot.json.gz ]; then PREV_SNAP="--prev-snapshot prev-feed/market-snapshot.json.gz"; fi
           if [ -f prev-feed/market-history.json.gz ]; then PREV_HIST="--prev-history prev-feed/market-history.json.gz"; fi
           if [ -f prev-feed/refpack-snapshot.json.gz ]; then PREV_REF="--prev-refpack prev-feed/refpack-snapshot.json.gz"; fi
           node tools/build-static-data-feed.mjs \
             --mode "$MODE" \
             --max-items "$MAX_ITEMS" \
-            --delay-ms 420 \
+            --delay-ms 500 \
             --out dist-feed \
+            $PREV_SNAP \
             $PREV_HIST \
             $PREV_REF
 

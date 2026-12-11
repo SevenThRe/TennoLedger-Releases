@@ -458,8 +458,6 @@ def sync_all() -> dict:
     wf_en_by_id = {r["uniqueName"]: r for r in wf_en if isinstance(r, dict) and r.get("uniqueName")}
     wp_en_by_id = {r["uniqueName"]: r for r in wp_en if isinstance(r, dict) and r.get("uniqueName")}
     sn_en_by_id = {r["uniqueName"]: r for r in sn_en if isinstance(r, dict) and r.get("uniqueName")}
-    up_en_by_id = {r["uniqueName"]: r for r in up_en if isinstance(r, dict) and r.get("uniqueName")}
-    ra_en_by_id = {r["uniqueName"]: r for r in ra_en if isinstance(r, dict) and r.get("uniqueName")}
 
     recipe_by_result: dict[str, dict] = {}
     for r in rec_en:

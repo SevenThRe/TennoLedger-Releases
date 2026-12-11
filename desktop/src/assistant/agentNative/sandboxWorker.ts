@@ -9,6 +9,7 @@ import {
   DEFAULT_SANDBOX_RPC_TIMEOUT_MS,
   extractSandboxErrorDetail,
   inspectSandboxCodeSafety,
+  lockSandboxConstructorChains,
   MAX_SANDBOX_MARKET_SLUGS,
 } from './sandboxModel.ts';
 
@@ -112,6 +113,8 @@ const OBJECT_BLOCKED_GLOBALS = [
   'onmessageerror',
   'onerror',
   'crypto',
+  'Proxy',
+  'Reflect',
 ] as const;
 
 const SHADOWED_GLOBALS = [
@@ -158,6 +161,8 @@ const SHADOWED_GLOBALS = [
   'crypto',
   'close',
   'Function',
+  'Proxy',
+  'Reflect',
   'WebAssembly',
   'localStorage',
   'sessionStorage',
@@ -1172,6 +1177,7 @@ export function neutralizeWorkerScopeGlobals(
 
   if (options?.lockFunctionPrototypes) {
     lockWorkerFunctionPrototypes();
+    lockSandboxConstructorChains();
   }
 }
 

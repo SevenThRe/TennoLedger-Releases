@@ -236,6 +236,7 @@ test('InventoryRelics resolves relic listed status via listedBySlug for orderPla
   './saleValuation':{inventoryEstimate,saleValuation},
   './useAppPreferences':{useAppPreferences:()=>[{fullInventoryExperienceEnabled:true}]},
   './inventoryFiltersModel':{matchesInventoryFilters},
+  './resourceDemand':{isInventoryAvailable},
   './saleFilter':{relicListedCount},
   './relicAliases':{relicOwned},
   './relicLabels':{refinementLabel,relicEraLabel},

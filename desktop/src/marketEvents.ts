@@ -169,3 +169,16 @@ export function mergeWorldStatusUpdate<T extends {notifications:readonly N[];sub
   subscriptions:preserveSubscriptions?current.subscriptions:incoming.subscriptions,
  };
 }
+
+export const activeManualMarketSources=new Set<string>();
+
+export function setManualMarketBusy(source:string,busy:boolean):void{
+ const key=source.trim();
+ if(!key)return;
+ if(busy)activeManualMarketSources.add(key);
+ else activeManualMarketSources.delete(key);
+}
+
+export function isManualMarketBusy():boolean{
+ return activeManualMarketSources.size>0;
+}

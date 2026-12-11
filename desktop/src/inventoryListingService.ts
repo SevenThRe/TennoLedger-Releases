@@ -14,6 +14,7 @@ import {relicImage} from './relicImage';
 import type {Relic} from './relicModel';
 import {isRelicFavorite} from './relicFavorites';
 import {parseFavorites} from './relicExtrasModel';
+import {estimateSimultaneousEquippedModCopies} from './modEquippedCountModel';
 
 export type ListingCatalogItem={
  id:string;
@@ -171,9 +172,13 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
   const isPrime=Boolean(parent?.prime||/(?:^|_)prime(?:_|$)/i.test(s.slug));
   const categoryTag:ListingCategory=isPrime?'prime':'nonprime';
   let parts;try{parts=listingParts(s.parts.map(p=>({id:p.itemId,quantity:p.quantity})));}catch{continue;}
+  const setUnrankedIds:string[]=[];
   for(const rawPart of s.parts){
    partIds.add(rawPart.itemId);
-   if(rawPart.countPolicy==='unranked-instance')unrankedInstancePartIds.add(rawPart.itemId);
+   if(rawPart.countPolicy==='unranked-instance'){
+    unrankedInstancePartIds.add(rawPart.itemId);
+    setUnrankedIds.push(rawPart.itemId);
+   }
    if(parent){
     const list=partParents.get(rawPart.itemId)??[];
     if(!list.some(existing=>existing.id===parent.id))list.push(parent);
@@ -185,7 +190,7 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
   const setLabel=parent?(en?cleanItemLabel(s.name):`${itemName(parent,false)} 套装`):cleanItemLabel(m.i18n?.[en?'en':'zh-hans']?.name||s.name);
   marketNamesByItemId[m.id]=setLabel;
   const reserveSet=parent?!(snapshot.counts[parent.id]>0||pendingParentIds.has(parent.id)||parent.maxRank>0&&(snapshot.ranks?.[parent.id]??0)>=parent.maxRank):false;
-  pushCandidate({id:s.id,itemId:m.id,slug:m.slug,name:setLabel,kind:'set',listingCategory:categoryTag,imageItemId:parent?.id,parts,favorite:Boolean((parent&&snapshot.favorites!.includes(parent.id))||snapshot.favorites!.includes(s.id)),reserveSet});
+  pushCandidate({id:s.id,itemId:m.id,slug:m.slug,name:setLabel,kind:'set',listingCategory:categoryTag,imageItemId:parent?.id,...(setUnrankedIds.length?{guardUnrankedIds:[...new Set(setUnrankedIds)]}:{}),parts,favorite:Boolean((parent&&snapshot.favorites!.includes(parent.id))||snapshot.favorites!.includes(s.id)),reserveSet});
  }
 
  // Also include standalone plain tradable parts in sources.marketSlugs (e.g. Wraith/Vandal/Shedu/Archwing weapon parts)
@@ -205,7 +210,7 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
   if(uniqueParent)parentByCandidateId[id]=uniqueParent.id;
   marketNamesByItemId[m.id]=qualifiedName;
   const isPrime=Boolean(item.prime||uniqueParent?.prime||owners.some(o=>o.prime)||/(?:^|_)prime(?:_|$)/i.test(m.slug));
-  pushCandidate({id,itemId:m.id,slug:m.slug,name:qualifiedName,kind:'part',listingCategory:isPrime?'prime':'nonprime',imageItemId:uniqueParent?.id??item.id,parts:[{id,quantity:1}],favorite:snapshot.favorites!.includes(id)||Boolean(uniqueParent&&snapshot.favorites!.includes(uniqueParent.id)),reserveSet:false});
+  pushCandidate({id,itemId:m.id,slug:m.slug,name:qualifiedName,kind:'part',listingCategory:isPrime?'prime':'nonprime',imageItemId:uniqueParent?.id??item.id,...(unrankedInstancePartIds.has(id)?{guardUnrankedIds:[id]}:{}),parts:[{id,quantity:1}],favorite:snapshot.favorites!.includes(id)||Boolean(uniqueParent&&snapshot.favorites!.includes(uniqueParent.id)),reserveSet:false});
  }
 
  const stock:Record<string,number|null>={},reserved:Record<string,number|null>={},listed:Record<string,number>={};
@@ -224,6 +229,22 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
  const safe=saleSnapshot(craftPartIds.map(id=>({id,owned:stock[id]??-1})),recipes,byId,snapshot,!keepUnmastered);
  for(const row of safe)reserved[row.id]=row.safeToSell===null?null:stock[row.id]!-row.safeToSell;
 
+ // Summarize active sell orders by market itemId + rank before evaluating mod/arcane cross-rank pools.
+ const sellOrdersByMarketRank=new Map<string,{totalQty:number;byRank:Map<number,number>;totalArcaneEquiv:number;r0Qty:number}>();
+ for(const o of orders){
+  if(o.type!=='sell'||!validQuantity(o.quantity)||o.quantity<=0)continue;
+  let rec=sellOrdersByMarketRank.get(o.itemId);
+  if(!rec){
+   rec={totalQty:0,byRank:new Map(),totalArcaneEquiv:0,r0Qty:0};
+   sellOrdersByMarketRank.set(o.itemId,rec);
+  }
+  rec.totalQty+=o.quantity;
+  const ordRank=typeof o.rank==='number'&&Number.isInteger(o.rank)&&o.rank>=0?o.rank:0;
+  rec.byRank.set(ordRank,(rec.byRank.get(ordRank)??0)+o.quantity);
+  if(ordRank===0)rec.r0Qty+=o.quantity;
+  rec.totalArcaneEquiv+=o.quantity*((ordRank+1)*(ordRank+2)/2);
+ }
+
  // Tradable Mods (excess unranked loose stacks + excess unequipped max-rank copies) & Arcanes (excess beyond 1 max rank)
  if(snapshot.upgradeCountsByRank){
   for(const item of items){
@@ -237,15 +258,17 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
    const entries=rankMap??{};
    const baseLabel=itemName(item,en)||m.i18n?.[en?'en':'zh-hans']?.name||item.name;
    const fav=snapshot.favorites!.includes(item.id);
+   const listedRec=sellOrdersByMarketRank.get(m.id);
    if(item.category==='mod'){
     if((item.mod?.rarity??'').toLowerCase()==='riven')continue;
     let totalOwned=0;
     for(const qty of Object.values(entries))if(validQuantity(qty))totalOwned+=qty;
-    const equippedCount=snapshot.modUsedBy?.[item.id]?.filter(Boolean).length??0;
+    const equippedCopies=estimateSimultaneousEquippedModCopies(snapshot.modUsedBy?.[item.id]);
     const looseZero=snapshot.looseUnrankedMods?.[item.id];
+    const nonZeroListed=(listedRec?.totalQty??0)-(listedRec?.r0Qty??0);
     if(looseZero!=null&&validQuantity(looseZero)&&looseZero>0){
-     const keepCopies=Math.max(1,equippedCount);
-     const nonLoose=Math.max(0,totalOwned-looseZero);
+     const keepCopies=Math.max(1,equippedCopies);
+     const nonLoose=Math.max(0,totalOwned-looseZero-nonZeroListed);
      const reserveLoose=Math.min(looseZero,Math.max(0,keepCopies-nonLoose));
      const partKey=`${item.id}#rank=0`;
      stock[partKey]=looseZero;
@@ -271,7 +294,7 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
     const maxR=m.maxRank;
     const maxOwned=entries[String(maxR)]??0;
     if(validQuantity(maxOwned)&&maxOwned>0){
-     const keepMax=Math.min(maxOwned,Math.max(1,equippedCount));
+     const keepMax=Math.min(maxOwned,Math.max(1,equippedCopies));
      const partKey=`${item.id}#rank=${maxR}`;
      stock[partKey]=maxOwned;
      reserved[partKey]=keepMax;
@@ -304,8 +327,9 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
      }
     }
     const r0Owned=entries['0']??0;
+    const otherRanksListedEquiv=(listedRec?.totalArcaneEquiv??0)-(listedRec?.r0Qty??0);
     if(validQuantity(r0Owned)&&r0Owned>0){
-     const excessEquiv=keepUnmastered?Math.max(0,equivTotal-reqForMax):equivTotal;
+     const excessEquiv=Math.max(0,equivTotal-otherRanksListedEquiv-(keepUnmastered?reqForMax:0));
      const sellableR0=Math.min(r0Owned,excessEquiv);
      const partKey=`${item.id}#rank=0`;
      stock[partKey]=r0Owned;
@@ -418,8 +442,6 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
   if(marketItem&&(marketItem.maxRank!=null||marketItem.subtypes?.length))continue;
   const parts=resolver(order);
   if(parts===null){
-   const maybePrime=!marketItem||Boolean(marketItem.tags?.includes('prime'))||/(?:^|_)prime(?:_|$)/i.test(marketItem.slug??'');
-   if(!maybePrime)continue;
    unresolvedOrderItemIds.add(order.itemId);
    const label=marketNamesByItemId[order.itemId]??order.itemId;
    orderWarnings.push(en?`Could not verify stock allocation for existing sell order (${label}); skipped matching item`:`已有卖单「${label}」的库存占用无法确认，已跳过对应项`);

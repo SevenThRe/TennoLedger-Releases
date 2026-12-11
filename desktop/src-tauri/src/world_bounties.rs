@@ -988,9 +988,24 @@ mod tests {
 
     #[test]
     fn parses_all_six_hubs_and_classifies_bronze_silver_gold_rewards() {
-        let raw: Value =
+        let mut raw: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/world-api.json")).unwrap();
         let now = raw["Time"].as_i64().unwrap();
+        if let Some(missions) = raw["SyndicateMissions"].as_array_mut() {
+            if !missions
+                .iter()
+                .any(|m| m["Tag"].as_str().is_some_and(|t| t.starts_with("TauFornax")))
+            {
+                missions.push(json!({
+                    "_id": {"$oid": "6adb08d50000000000000009"},
+                    "Activation": {"$date": {"$numberLong": ((now - 600) * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((now + 3600) * 1000).to_string()}},
+                    "Tag": "TauFornaxSyndicate",
+                    "Seed": 9001,
+                    "Nodes": []
+                }));
+            }
+        }
         let nodes = super::super::nodes();
         let cycle = sample_bounty_cycle((now + 3600) * 1000);
         let parsed = parse(&raw, Some(&cycle), &nodes, now);

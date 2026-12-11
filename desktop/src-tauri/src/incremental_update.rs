@@ -4,7 +4,7 @@ use base64::Engine;
 use std::time::{Duration,Instant};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,io::{BufReader,Read},path::{Path,PathBuf},sync::{atomic::{AtomicBool,AtomicU64,AtomicUsize,Ordering},mpsc,Arc,Mutex}};
+use std::{collections::{BTreeSet,HashSet},fs,io::{BufReader,Read},path::{Path,PathBuf},sync::{atomic::{AtomicBool,AtomicU64,AtomicUsize,Ordering},mpsc,Arc,Mutex}};
 use tauri::{Emitter,Manager};
 use crate::update_mirrors::{build_archive_routes,ordered_routes,MirrorId,RouteTransport,UpdateRoute};
 const MAX_FILE:u64=512*1024*1024;
@@ -146,7 +146,8 @@ struct ManifestRouteEndpoint<T>{
 }
 enum ManifestRouteOutcome<T>{
  Verified(T,Manifest),
- Absent,
+ UpToDate(Option<MirrorId>),
+ Absent(Option<MirrorId>),
  Retriable(diagnostics::ClassifiedFailure),
  FailClosed(diagnostics::ClassifiedFailure),
 }
@@ -158,46 +159,75 @@ fn record_attempt_dedup(attempts:&mut Vec<diagnostics::RouteAttempt>,failure:&di
   attempts.push(attempt);
  }
 }
-fn fetch_single_manifest_route<T:Copy>(endpoint:&ManifestRouteEndpoint<T>,key:&str,request_timeout:Duration,cancelled:&AtomicBool)->Option<ManifestRouteOutcome<T>>{
+fn fetch_manifest_pair<T:Copy>(endpoint:&ManifestRouteEndpoint<T>,key:&str,request_timeout:Duration,cancelled:&AtomicBool,no_cache:bool)->Option<Result<Manifest,ManifestRouteOutcome<T>>>{
  if cancelled.load(Ordering::Acquire){return None;}
  let started=Instant::now();
- let response=match endpoint.http.get(&endpoint.manifest_url).timeout(request_timeout).send(){
+ let mut manifest_req=endpoint.http.get(&endpoint.manifest_url).timeout(request_timeout);
+ if no_cache{
+  manifest_req=manifest_req.header(reqwest::header::CACHE_CONTROL,"no-cache");
+ }
+ let response=match manifest_req.send(){
   Ok(r)=>r,
-  Err(e)=>return Some(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("manifest",&e,started,endpoint.mirror,endpoint.transport))),
+  Err(e)=>return Some(Err(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("manifest",&e,started,endpoint.mirror,endpoint.transport)))),
  };
  let raw=match manifest_body_classified(response,started,endpoint.mirror,endpoint.transport){
   Ok(Some(bytes))=>bytes,
-  Ok(None)=>return Some(ManifestRouteOutcome::Absent),
-  Err(e)=>return Some(ManifestRouteOutcome::Retriable(e)),
+  Ok(None)=>return Some(Err(ManifestRouteOutcome::Absent(endpoint.mirror))),
+  Err(e)=>return Some(Err(ManifestRouteOutcome::Retriable(e))),
  };
  if cancelled.load(Ordering::Acquire){return None;}
  let started=Instant::now();
- let sig_response=match endpoint.http.get(&endpoint.signature_url).timeout(request_timeout).send(){
+ let mut sig_req=endpoint.http.get(&endpoint.signature_url).timeout(request_timeout);
+ if no_cache{
+  sig_req=sig_req.header(reqwest::header::CACHE_CONTROL,"no-cache");
+ }
+ let sig_response=match sig_req.send(){
   Ok(r)=>r,
-  Err(e)=>return Some(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("signature",&e,started,endpoint.mirror,endpoint.transport))),
+  Err(e)=>return Some(Err(ManifestRouteOutcome::Retriable(diagnostics::classify_transport("signature",&e,started,endpoint.mirror,endpoint.transport)))),
  };
  let sig=match bounded_classified(sig_response,4096,"signature",started,endpoint.mirror,endpoint.transport){
   Ok(bytes)=>bytes,
-  Err(e)=>return Some(ManifestRouteOutcome::Retriable(e)),
+  Err(e)=>return Some(Err(ManifestRouteOutcome::Retriable(e))),
  };
  // Signature or manifest validation failures always fail closed without mirror or transport fallback.
  let sig_text=match std::str::from_utf8(&sig){
   Ok(text)=>text,
-  Err(_)=>return Some(ManifestRouteOutcome::FailClosed(diagnostics::classify_failure("signature","parse",started,None,vec![],endpoint.mirror,endpoint.transport))),
+  Err(_)=>return Some(Err(ManifestRouteOutcome::FailClosed(diagnostics::classify_failure("signature","parse",started,None,vec![],endpoint.mirror,endpoint.transport)))),
  };
  match verify_classified(&raw,sig_text,key,endpoint.mirror,endpoint.transport){
-  Ok(manifest)=>Some(ManifestRouteOutcome::Verified(endpoint.tag,manifest)),
-  Err(err)=>Some(ManifestRouteOutcome::FailClosed(err)),
+  Ok(manifest)=>Some(Ok(manifest)),
+  Err(err)=>Some(Err(ManifestRouteOutcome::FailClosed(err))),
+ }
+}
+fn fetch_single_manifest_route<T:Copy>(endpoint:&ManifestRouteEndpoint<T>,key:&str,current_version:(u32,u32,u32),request_timeout:Duration,cancelled:&AtomicBool)->Option<ManifestRouteOutcome<T>>{
+ let outcome_from_manifest=|manifest:Manifest|->ManifestRouteOutcome<T>{
+  match version(&manifest.version){
+   Ok(v) if v<=current_version=>ManifestRouteOutcome::UpToDate(endpoint.mirror),
+   _=>ManifestRouteOutcome::Verified(endpoint.tag,manifest),
+  }
+ };
+ match fetch_manifest_pair(endpoint,key,request_timeout,cancelled,false)?{
+  Ok(manifest)=>Some(outcome_from_manifest(manifest)),
+  Err(ManifestRouteOutcome::FailClosed(orig_err)) if orig_err.stage=="signature"&&orig_err.kind=="signature"=>{
+   // Re-fetch once with Cache-Control: no-cache on the same endpoint to resolve CDN manifest/sig cutover skew.
+   match fetch_manifest_pair(endpoint,key,request_timeout,cancelled,true)?{
+    Ok(manifest)=>Some(outcome_from_manifest(manifest)),
+    Err(_)=>Some(ManifestRouteOutcome::FailClosed(orig_err)),
+   }
+  }
+  Err(other)=>Some(other),
  }
 }
 fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
  endpoints:Vec<ManifestRouteEndpoint<T>>,
  key:&str,
+ current_version:(u32,u32,u32),
  hedge_delay:Duration,
  request_timeout:Duration,
 )->Result<Option<(T,Manifest)>,String>{
  if endpoints.is_empty(){return Ok(None);}
  let total=endpoints.len();
+ let expected_mirrors:HashSet<MirrorId>=endpoints.iter().filter_map(|e|e.mirror).collect();
  let mut iter=endpoints.into_iter();
  let key_arc=Arc::new(key.to_owned());
  let cancelled=Arc::new(AtomicBool::new(false));
@@ -205,7 +235,9 @@ fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
  let mut in_flight=0usize;
  let mut launched=0usize;
  let mut last_launch=Instant::now();
- let mut saw_absent=false;
+ let mut resolved_mirrors:HashSet<MirrorId>=HashSet::new();
+ let mut saw_absent_untagged=false;
+ let mut saw_up_to_date_untagged=false;
  let mut attempts:Vec<diagnostics::RouteAttempt>=Vec::new();
  let mut last_failure:Option<diagnostics::ClassifiedFailure>=None;
 
@@ -218,7 +250,7 @@ fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
   let key_worker=Arc::clone(&key_arc);
   let cancel_worker=Arc::clone(&cancelled);
   std::thread::spawn(move||{
-   if let Some(outcome)=fetch_single_manifest_route(&endpoint,&key_worker,request_timeout,&cancel_worker){
+   if let Some(outcome)=fetch_single_manifest_route(&endpoint,&key_worker,current_version,request_timeout,&cancel_worker){
     let _=tx_worker.send(outcome);
    }
   });
@@ -252,8 +284,14 @@ fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
       cancelled.store(true,Ordering::Release);
       return Err(failure.to_diagnostic_json(&attempts));
      }
-     ManifestRouteOutcome::Absent=>{
-      saw_absent=true;
+     ManifestRouteOutcome::UpToDate(mirror)=>{
+      if let Some(m)=mirror{resolved_mirrors.insert(m);}else{saw_up_to_date_untagged=true;}
+      if launched<total{
+       launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
+      }
+     }
+     ManifestRouteOutcome::Absent(mirror)=>{
+      if let Some(m)=mirror{resolved_mirrors.insert(m);}else{saw_absent_untagged=true;}
       if launched<total{
        launch_next(&mut iter,&mut launched,&mut in_flight,&mut last_launch);
       }
@@ -275,7 +313,12 @@ fn fetch_verified_manifest_hedged<T:Copy+Send+'static>(
    Err(mpsc::RecvTimeoutError::Disconnected)=>break,
   }
  }
- if saw_absent{return Ok(None);}
+ let all_expected_resolved=if expected_mirrors.is_empty(){
+  saw_absent_untagged||saw_up_to_date_untagged
+ }else{
+  expected_mirrors.iter().all(|m|resolved_mirrors.contains(m))
+ };
+ if all_expected_resolved{return Ok(None);}
  match last_failure{Some(err)=>Err(err.to_diagnostic_json(&attempts)),None=>Ok(None)}
 }
 #[cfg(test)]
@@ -288,13 +331,14 @@ fn fetch_verified_manifest_from_endpoints<T:Copy+Send+'static>(http:&reqwest::bl
   mirror:None,
   transport:None,
  }).collect();
- fetch_verified_manifest_hedged(built,key,MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
+ fetch_verified_manifest_hedged(built,key,(0,0,0),MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
 }
 fn fetch_verified_manifest_routes(
  routes:&[UpdateRoute],
  sys_http:&reqwest::blocking::Client,
  direct_http:Option<&reqwest::blocking::Client>,
  key:&str,
+ current_version:(u32,u32,u32),
 )->Result<Option<(UpdateRoute,Manifest)>,String>{
  let endpoints:Vec<_>=routes.iter().map(|&route|ManifestRouteEndpoint{
   tag:route,
@@ -304,7 +348,7 @@ fn fetch_verified_manifest_routes(
   mirror:Some(route.mirror),
   transport:Some(route.transport),
  }).collect();
- fetch_verified_manifest_hedged(endpoints,key,MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
+ fetch_verified_manifest_hedged(endpoints,key,current_version,MANIFEST_HEDGE_DELAY,MANIFEST_REQUEST_TIMEOUT)
 }
 #[cfg(windows)]
 fn write_all_at(file:&fs::File,mut offset:u64,mut data:&[u8])->std::io::Result<()>{
@@ -571,10 +615,11 @@ pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json
  let (sys_http,direct_http,_has_proxy)=manifest_clients()?;
  let key=app.config().plugins.0.get("updater").and_then(|v|v["pubkey"].as_str()).ok_or_else(|| crate::i18n_error::code("INC_UPDATE_PUBKEY_MISSING"))?.to_owned();
  let routes=ordered_routes();
- let Some((route,manifest))=fetch_verified_manifest_routes(&routes,&sys_http,direct_http.as_ref(),&key)? else{return Ok(None);};
+ let current_ver=version(&app.package_info().version.to_string())?;
+ let Some((route,manifest))=fetch_verified_manifest_routes(&routes,&sys_http,direct_http.as_ref(),&key,current_ver)? else{return Ok(None);};
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;
  *guard=None;
- if version(&manifest.version)?<=version(&app.package_info().version.to_string())?{return Ok(None);}
+ if version(&manifest.version)?<=current_ver{return Ok(None);}
  let exe=std::env::current_exe().map_err(|e|e.to_string())?;let root=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.to_path_buf();no_links(&root)?;
  let changed=changed_files(&manifest,&root)?;
  let baseline:Vec<String>=serde_json::from_str(include_str!(concat!(env!("OUT_DIR"),"/installed-file-list.json"))).map_err(|e|e.to_string())?;
@@ -1198,6 +1243,7 @@ pub fn recover_if_needed()->Result<bool,String>{
   let (winning_route, manifest) = fetch_verified_manifest_hedged(
    endpoints,
    TEST_MINISIGN_PUBKEY,
+   (0, 1, 0),
    Duration::from_millis(120),
    Duration::from_secs(4),
   )
@@ -1273,6 +1319,7 @@ pub fn recover_if_needed()->Result<bool,String>{
   let err = fetch_verified_manifest_hedged(
    endpoints,
    TEST_MINISIGN_PUBKEY,
+   (0, 1, 0),
    Duration::from_millis(1500),
    Duration::from_secs(2),
   )
@@ -1352,6 +1399,7 @@ pub fn recover_if_needed()->Result<bool,String>{
   let err = fetch_verified_manifest_hedged(
    endpoints,
    TEST_MINISIGN_PUBKEY,
+   (0, 1, 0),
    Duration::from_millis(150),
    Duration::from_secs(2),
   )
@@ -1594,5 +1642,245 @@ pub fn recover_if_needed()->Result<bool,String>{
   assert!(attempts.iter().any(|a| a["mirror"] == "github" && a["transport"] == "proxy" && a["status"] == 503));
   assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "proxy" && a["status"] == 502));
   assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "direct" && a["status"] == 500));
+ }
+
+ const TEST_SKEW_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qgc2tldyBwdWJrZXkKUldRQkFnTUVCUVlIQ0hXM2s4NVZEbm52MDhKUlV0UHZtQ1kvd05KUmR5R3FwNW16TDArZ3RVNkgK";
+ const TEST_SKEW_MANIFEST_V1: &str = r#"{"schema":1,"version":"1.0.0","archive_size":16,"files":[{"path":"myframe-desktop.exe","sha256":"0000000000000000000000000000000000000000000000000000000000000000","size":16,"compressed_size":16,"offset":0}]}"#;
+ const TEST_SKEW_SIG_V1: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qgc2tldyBzaWcKUlVRQkFnTUVCUVlIQ0FYcGg4NnAzdi92U0lnU1lzQjR5bUdMYXFTakpleWorMS81RGhzLzFMZ3lwZXRqdXZlYUVJSnVqWGpnbzZCZlFQSmlDVzVqeFpxbE94WVpwdEh3TlFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRlc3Qtc2tldy1maXh0dXJlCjdzM1hmL091elJxWlV3T1NzUk04M3liaHFmOWhxN3c1c0ZjTzFPWFBLOWloUGk5VHM2cGN5WlB2c0dLdTJOVXVwY1Rub0RJSC9ZWUtNTFVUQTZxSEFBPT0K";
+ const TEST_SKEW_MANIFEST_V2: &str = r#"{"schema":1,"version":"2.0.0","archive_size":16,"files":[{"path":"myframe-desktop.exe","sha256":"0000000000000000000000000000000000000000000000000000000000000000","size":16,"compressed_size":16,"offset":0}]}"#;
+ const TEST_SKEW_SIG_V2: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qgc2tldyBzaWcKUlVRQkFnTUVCUVlIQ0w2akpkYW44QzVTRlhEclBsZlc3NCtRYjhrZnBmUkwrVkI2Nk1WUGJ3NWY5cW1qSE80dlVpT0tyRTk0Q1BJa3B3MVhMQnNvZUpiTE0zdUtFVlg0c0FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRlc3Qtc2tldy1maXh0dXJlCmRPS2cvT0t2RTkwK2llckgvaWV0M01vdFJmRFlHYVlMOTI3b2NGaDBHS2lqU2R5dUc0NVJrVlFTRGx5bi91TkVFVFFpYXVSbXQ2VWw4ektOZHdKRUJ3PT0K";
+
+ #[test]
+ fn hedged_manifest_mirror_version_skew_discovers_newer_alternate_mirror() {
+  use std::{io::Write as _, net::TcpListener};
+  let m1 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a1 = m1.local_addr().unwrap();
+  let m2 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a2 = m2.local_addr().unwrap();
+
+  let t1 = std::thread::spawn(move || {
+   for _ in 0..2 {
+    let (mut s, _) = m1.accept().unwrap();
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let req = String::from_utf8_lossy(&buf);
+    let body = if req.contains(".sig") { TEST_SKEW_SIG_V1 } else { TEST_SKEW_MANIFEST_V1 };
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+   }
+  });
+  let t2 = std::thread::spawn(move || {
+   for _ in 0..2 {
+    let (mut s, _) = m2.accept().unwrap();
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let req = String::from_utf8_lossy(&buf);
+    let body = if req.contains(".sig") { TEST_SKEW_SIG_V2 } else { TEST_SKEW_MANIFEST_V2 };
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+   }
+  });
+
+  let direct = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let r1 = UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct };
+  let r2 = UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct };
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: r1,
+    http: direct.clone(),
+    manifest_url: format!("http://{a1}/incremental.json"),
+    signature_url: format!("http://{a1}/incremental.json.sig"),
+    mirror: Some(r1.mirror),
+    transport: Some(r1.transport),
+   },
+   ManifestRouteEndpoint {
+    tag: r2,
+    http: direct,
+    manifest_url: format!("http://{a2}/incremental.json"),
+    signature_url: format!("http://{a2}/incremental.json.sig"),
+    mirror: Some(r2.mirror),
+    transport: Some(r2.transport),
+   },
+  ];
+
+  let (winning_route, manifest) = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_SKEW_PUBKEY,
+   (1, 0, 0),
+   Duration::from_millis(120),
+   Duration::from_secs(2),
+  )
+  .unwrap()
+  .unwrap();
+  t1.join().unwrap();
+  t2.join().unwrap();
+  assert_eq!(winning_route, r2);
+  assert_eq!(manifest.version, "2.0.0");
+ }
+
+ #[test]
+ fn hedged_manifest_404_on_one_mirror_fails_when_alternate_mirror_fails_retriable() {
+  use std::{io::Write as _, net::TcpListener};
+  let m1 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a1 = m1.local_addr().unwrap();
+  let m2 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a2 = m2.local_addr().unwrap();
+
+  let t1 = std::thread::spawn(move || {
+   let (mut s, _) = m1.accept().unwrap();
+   let mut buf = [0u8; 512];
+   let _ = s.read(&mut buf);
+   let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+  let t2 = std::thread::spawn(move || {
+   let (mut s, _) = m2.accept().unwrap();
+   let mut buf = [0u8; 512];
+   let _ = s.read(&mut buf);
+   let _ = write!(s, "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+
+  let direct = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct },
+    http: direct.clone(),
+    manifest_url: format!("http://{a1}/incremental.json"),
+    signature_url: format!("http://{a1}/incremental.json.sig"),
+    mirror: Some(MirrorId::Github),
+    transport: Some(RouteTransport::Direct),
+   },
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    http: direct,
+    manifest_url: format!("http://{a2}/incremental.json"),
+    signature_url: format!("http://{a2}/incremental.json.sig"),
+    mirror: Some(MirrorId::Gitlab),
+    transport: Some(RouteTransport::Direct),
+   },
+  ];
+
+  let err = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_SKEW_PUBKEY,
+   (1, 0, 0),
+   Duration::from_millis(120),
+   Duration::from_secs(2),
+  )
+  .err()
+  .unwrap();
+  t1.join().unwrap();
+  t2.join().unwrap();
+  let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+  assert_eq!(parsed["mirror"], "gitlab");
+  assert_eq!(parsed["status"], 503);
+ }
+
+ #[test]
+ fn hedged_manifest_returns_none_when_all_mirrors_are_absent_or_up_to_date() {
+  use std::{io::Write as _, net::TcpListener};
+  let m1 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a1 = m1.local_addr().unwrap();
+  let m2 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a2 = m2.local_addr().unwrap();
+
+  let t1 = std::thread::spawn(move || {
+   let (mut s, _) = m1.accept().unwrap();
+   let mut buf = [0u8; 512];
+   let _ = s.read(&mut buf);
+   let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+  let t2 = std::thread::spawn(move || {
+   for _ in 0..2 {
+    let (mut s, _) = m2.accept().unwrap();
+    let mut buf = [0u8; 1024];
+    let _ = s.read(&mut buf);
+    let req = String::from_utf8_lossy(&buf);
+    let body = if req.contains(".sig") { TEST_SKEW_SIG_V1 } else { TEST_SKEW_MANIFEST_V1 };
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+   }
+  });
+
+  let direct = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let endpoints = vec![
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct },
+    http: direct.clone(),
+    manifest_url: format!("http://{a1}/incremental.json"),
+    signature_url: format!("http://{a1}/incremental.json.sig"),
+    mirror: Some(MirrorId::Github),
+    transport: Some(RouteTransport::Direct),
+   },
+   ManifestRouteEndpoint {
+    tag: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    http: direct,
+    manifest_url: format!("http://{a2}/incremental.json"),
+    signature_url: format!("http://{a2}/incremental.json.sig"),
+    mirror: Some(MirrorId::Gitlab),
+    transport: Some(RouteTransport::Direct),
+   },
+  ];
+
+  let res = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_SKEW_PUBKEY,
+   (1, 0, 0),
+   Duration::from_millis(120),
+   Duration::from_secs(2),
+  )
+  .unwrap();
+  t1.join().unwrap();
+  t2.join().unwrap();
+  assert!(res.is_none());
+ }
+
+ #[test]
+ fn hedged_manifest_signature_rollover_skew_recovers_on_no_cache_refetch() {
+  use std::{io::Write as _, net::TcpListener};
+  let m1 = TcpListener::bind("127.0.0.1:0").unwrap();
+  let a1 = m1.local_addr().unwrap();
+
+  let seen_no_cache = Arc::new(AtomicUsize::new(0));
+  let seen_clone = Arc::clone(&seen_no_cache);
+  let t1 = std::thread::spawn(move || {
+   for idx in 0..4 {
+    let (mut s, _) = m1.accept().unwrap();
+    let mut buf = [0u8; 2048];
+    let n = s.read(&mut buf).unwrap_or(0);
+    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+    if req.contains("cache-control: no-cache") {
+     seen_clone.fetch_add(1, Ordering::SeqCst);
+    }
+    let body = match (idx < 2, req.contains(".sig")) {
+     (true, false) => TEST_SKEW_MANIFEST_V1,
+     (true, true) => TEST_SKEW_SIG_V2,
+     (false, false) => TEST_SKEW_MANIFEST_V2,
+     (false, true) => TEST_SKEW_SIG_V2,
+    };
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+   }
+  });
+
+  let direct = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let r1 = UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct };
+  let endpoints = vec![ManifestRouteEndpoint {
+   tag: r1,
+   http: direct,
+   manifest_url: format!("http://{a1}/incremental.json"),
+   signature_url: format!("http://{a1}/incremental.json.sig"),
+   mirror: Some(r1.mirror),
+   transport: Some(r1.transport),
+  }];
+
+  let (winning_route, manifest) = fetch_verified_manifest_hedged(
+   endpoints,
+   TEST_SKEW_PUBKEY,
+   (1, 0, 0),
+   Duration::from_millis(120),
+   Duration::from_secs(2),
+  )
+  .unwrap()
+  .unwrap();
+  t1.join().unwrap();
+  assert_eq!(winning_route, r1);
+  assert_eq!(manifest.version, "2.0.0");
+  assert_eq!(seen_no_cache.load(Ordering::SeqCst), 2);
  }
 }

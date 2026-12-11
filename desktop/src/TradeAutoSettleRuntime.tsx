@@ -44,7 +44,10 @@ const RECEIPT_MAX_ENTRIES=100;
 
 function decodeOrders(data:any):BulkOrder[]{
  if(Array.isArray(data))return data;
- if(Array.isArray(data?.sell)&&Array.isArray(data?.buy))return [...data.sell,...data.buy];
+ if(data&&typeof data==='object'&&Array.isArray(data.sell)&&Array.isArray(data.buy)){
+  const mapSide=(rows:any[],side:'sell'|'buy')=>rows.map(o=>({...o,type:o?.type??side,visible:o?.visible??true}));
+  return [...mapSide(data.sell,'sell'),...mapSide(data.buy,'buy')];
+ }
  throw Error('市场订单格式变化');
 }
 
@@ -312,6 +315,21 @@ export function TradeAutoSettleRuntime(){
          if(receipt.status==='accepted')acceptedIds.add(item.order.id);
          return receipt.status==='accepted'?'Already marked complete':'Existing submission pending';
         },
+        unreserve:async item=>{
+         if(!reservedIds.has(item.order.id))return;
+         try{
+          await invoke('trade_completion_result',{
+           eventId:event.id,
+           orderId:item.order.id,
+           marketAccount:activeCtx.accountId,
+           platform:activeCtx.platform,
+           expectedScope:activeScope,
+           outcome:'rejected',
+           error:'ERR::MARKET_LOCAL_PRE_SEND_ABORT',
+          });
+          reservedIds.delete(item.order.id);
+         }catch{}
+        },
         write:async item=>{
          const fields={
           eventId:event.id,
@@ -320,7 +338,13 @@ export function TradeAutoSettleRuntime(){
           platform:activeCtx.platform,
           expectedScope:activeScope,
          };
-         if(!current()||!canContinueAutoSettle(event))throw Error('Automatic completion stopped');
+         if(!current()||!canContinueAutoSettle(event)){
+          try{
+           await invoke('trade_completion_result',{...fields,outcome:'rejected',error:'ERR::MARKET_LOCAL_PRE_SEND_ABORT'});
+           reservedIds.delete(item.order.id);
+          }catch{}
+          throw Error('ERR::MARKET_LOCAL_PRE_SEND_ABORT');
+         }
          let response;
          try{
           response=await request('close',item.order.id,item.body);

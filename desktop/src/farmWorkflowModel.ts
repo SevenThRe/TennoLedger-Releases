@@ -71,6 +71,7 @@ export type WorkflowBountyCatalogLike = {
 };
 
 export type WorkflowLiveFissure = {
+  nodeId?: string;
   node: string;
   planet: string;
   missionType: string;

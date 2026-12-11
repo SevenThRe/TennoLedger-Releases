@@ -64,6 +64,7 @@ import {
   getLastShipLog,
   getMemoryScopeEpoch,
   getOrdisAutoLearnEnabled,
+  isMemoryWriteStale,
   listOrdisEpisodes,
   listOrdisMemories,
   listOrdisRecentQueries,
@@ -606,6 +607,7 @@ export async function prepareOrdisMemoryAndEmotion(options: {
   episodeMaxChars?: number;
   episodicMemoryEnabled?: boolean;
   embeddingConfig?: OrdisEmbeddingRuntimeConfig;
+  abortSignal?: AbortSignal;
 }): Promise<{
   memoryBlock: string;
   relevantMemories: OrdisMemoryEntry[];
@@ -625,6 +627,7 @@ export async function prepareOrdisMemoryAndEmotion(options: {
       includeExpired: false,
       touchRecalled: true,
       embeddingConfig: options.embeddingConfig,
+      abortSignal: options.abortSignal,
     }).catch(() => []),
     listOrdisMemories({ accountScope: options.accountScope, limit: 80, includeExpired: false }).catch(
       () => [],
@@ -846,6 +849,7 @@ export async function maybeRunAutomaticSleepReflection(params: {
           assistantText: '',
           lang,
           customPrompt: promptInput,
+          abortSignal,
           onRawText: text => {
             rawText = text;
           },
@@ -914,7 +918,8 @@ export function consolidateCompletedOrdisTurn(params: {
       episodicEnabled &&
       cleanUser.length >= 14 &&
       !containsSensitiveSecret(cleanUser) &&
-      !containsSensitiveSecret(cleanAssistant)
+      !containsSensitiveSecret(cleanAssistant) &&
+      !isMemoryWriteStale(params.accountScope, guard)
     ) {
       const title = cleanUser.slice(0, 72);
       const summary = cleanAssistant
@@ -922,6 +927,7 @@ export function consolidateCompletedOrdisTurn(params: {
         : cleanUser.slice(0, 220);
       await recordOrdisEpisode({
         accountScope: params.accountScope,
+        ...guard,
         episode: {
           kind: 'chat_turn',
           title,
@@ -953,6 +959,7 @@ export function consolidateCompletedOrdisTurn(params: {
             userText: params.userText,
             assistantText: params.assistantText,
             lang: params.lang,
+            abortSignal: params.abortSignal,
           }).catch(() => []);
           return Array.isArray(llmOps) ? llmOps : [];
         },
@@ -1055,6 +1062,7 @@ export async function executeUnifiedOrdisTurn(params: {
       episodeMaxChars: Math.round(elastic.memoryPromptBudgetChars * 0.18),
       isFirstSessionTurn: params.history.length === 0,
       episodicMemoryEnabled: params.config.episodicMemoryEnabled,
+      abortSignal: params.abortSignal,
       embeddingConfig:
         aiReady && params.config.embeddingMode === 'api_hybrid'
           ? {

@@ -27,6 +27,7 @@ import {
   type SandboxWidgetInput,
 } from './sandboxModel.ts';
 import {
+  MAX_SANDBOX_CODE_LENGTH,
   MIN_STANDING_WATCHER_COOLDOWN_MS,
   createCustomToolId,
   createEmptySandboxTrace,
@@ -693,6 +694,28 @@ export async function runSavedCustomTool(params: {
       ok: false,
       tool: found,
       error: `Custom tool "${found.toolName}" is marked "${found.lastVerifyStatus}" and cannot run until verified.`,
+    };
+  }
+  if (found.sdkVersion !== ORDIS_AGENT_NATIVE_SDK_VERSION) {
+    return {
+      ok: false,
+      tool: found,
+      error: `Custom tool "${found.toolName}" targets outdated SDK version "${found.sdkVersion}" (expected "${ORDIS_AGENT_NATIVE_SDK_VERSION}") and must be re-verified.`,
+    };
+  }
+  if (found.sandboxCode.length > MAX_SANDBOX_CODE_LENGTH) {
+    return {
+      ok: false,
+      tool: found,
+      error: `Custom tool "${found.toolName}" code exceeds max length (${found.sandboxCode.length} > ${MAX_SANDBOX_CODE_LENGTH}).`,
+    };
+  }
+  const runtimeStaticViolations = scanForbiddenSandboxConstructs(found.sandboxCode);
+  if (runtimeStaticViolations.length > 0) {
+    return {
+      ok: false,
+      tool: found,
+      error: `Custom tool "${found.toolName}" blocked by static security re-check: ${runtimeStaticViolations.join('; ')}`,
     };
   }
 
@@ -1875,6 +1898,8 @@ const LIGHTWEIGHT_SHADOWED_GLOBALS = [
   'performance',
   'Atomics',
   'SharedArrayBuffer',
+  'Proxy',
+  'Reflect',
   'globalThis',
   'self',
   'window',

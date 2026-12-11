@@ -669,6 +669,7 @@ fn actor() -> &'static Actor {
             let mut auto_offline_online = false;
             let mut auto_checked: Option<Instant> = None;
             let mut desired_manual_status: Option<(u64, String)> = None;
+            let mut last_manual_status: Option<(u64, String)> = None;
             let mut auto_failures = 0u32;
             let mut auto_retry_after: Option<Instant> = None;
             let mut last_auto_target: Option<&'static str> = None;
@@ -699,6 +700,7 @@ fn actor() -> &'static Actor {
                             retry_at = None;
                             auto_epoch = None;
                             desired_manual_status = None;
+                            last_manual_status = None;
                         } else {
                             if auto_epoch == Some(*epoch)
                                 && disconnected_game_checked.elapsed() >= Duration::from_secs(3)
@@ -772,8 +774,28 @@ fn actor() -> &'static Actor {
                             auto_debouncer.reset();
                             match connect(credential) {
                                 Ok(mut next) => {
-                                    next.protocol.view.auto_mode =
-                                        auto_epoch == Some(next.epoch);
+                                    let next_auto = auto_epoch == Some(next.epoch);
+                                    next.protocol.view.auto_mode = next_auto;
+                                    if last_manual_status
+                                        .as_ref()
+                                        .is_some_and(|(ep, _)| *ep != next.epoch)
+                                    {
+                                        last_manual_status = None;
+                                    }
+                                    if desired_manual_status
+                                        .as_ref()
+                                        .is_some_and(|(ep, _)| *ep != next.epoch)
+                                    {
+                                        desired_manual_status = None;
+                                    }
+                                    if !next_auto && desired_manual_status.is_none() {
+                                        if let Some((ep, status)) = last_manual_status.as_ref() {
+                                            if *ep == next.epoch {
+                                                desired_manual_status =
+                                                    Some((*ep, status.clone()));
+                                            }
+                                        }
+                                    }
                                     publish(&output, next.protocol.view.clone());
                                     active = Some(next);
                                 }
@@ -791,6 +813,7 @@ fn actor() -> &'static Actor {
                                         retry_at = None;
                                         auto_epoch = None;
                                         desired_manual_status = None;
+                                        last_manual_status = None;
                                     }
                                     publish_if_epoch_current(
                                         current,
@@ -818,6 +841,9 @@ fn actor() -> &'static Actor {
                             let current = crate::market::presence_epoch_current(epoch);
                             if current {
                                 auto_offline_online = enabled && offline_online;
+                                if enabled {
+                                    last_manual_status = None;
+                                }
                             }
                             apply_auto_command(
                                 epoch,
@@ -841,6 +867,7 @@ fn actor() -> &'static Actor {
                                 retry_at = None;
                                 auto_epoch = None;
                                 desired_manual_status = None;
+                                last_manual_status = None;
                                 publish(&output, PresenceView::default());
                                 continue;
                             }
@@ -856,6 +883,12 @@ fn actor() -> &'static Actor {
                                 &mut desired_manual_status,
                                 &output,
                             );
+                            if desired_manual_status
+                                .as_ref()
+                                .is_some_and(|(ep, _)| *ep == epoch)
+                            {
+                                last_manual_status = desired_manual_status.clone();
+                            }
                         }
                     }
                 }
@@ -868,6 +901,7 @@ fn actor() -> &'static Actor {
                     auto_retry_after = None;
                     last_auto_target = None;
                     desired_manual_status = None;
+                    last_manual_status = None;
                     close_transport();
                     active = None;
                     desired = None;
@@ -1073,6 +1107,7 @@ fn actor() -> &'static Actor {
                         desired = None;
                         retry_at = None;
                         desired_manual_status = None;
+                        last_manual_status = None;
                     } else {
                         backoff = (backoff + 1).min(8);
                         retry_at =

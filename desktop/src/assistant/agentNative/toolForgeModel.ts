@@ -198,22 +198,21 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   { pattern: /\blocalStorage\b/, label: 'Forbidden web storage symbol: localStorage' },
   { pattern: /\bsessionStorage\b/, label: 'Forbidden web storage symbol: sessionStorage' },
   { pattern: /\bindexedDB\b/, label: 'Forbidden web storage symbol: indexedDB' },
-  {
-    pattern: /\bdocument\s*(?:\?\.|\.|\[)/,
-    label: 'Forbidden DOM global access: document',
-  },
-  {
-    pattern: /\bwindow\s*(?:\?\.|\.|\[)/,
-    label: 'Forbidden browser global access: window',
-  },
+  { pattern: /\bdocument\b/, label: 'Forbidden DOM global access: document' },
+  { pattern: /\bwindow\b/, label: 'Forbidden browser global access: window' },
   { pattern: /\bglobalThis\b/, label: 'Forbidden global scope access: globalThis' },
   { pattern: /\bself\b/, label: 'Forbidden worker scope access: self' },
-  { pattern: /\bprocess\s*(?:\?\.|\.|\[)/, label: 'Forbidden host process access: process' },
+  { pattern: /\btop\b/, label: 'Forbidden global scope access: top' },
+  { pattern: /\bparent\b/, label: 'Forbidden global scope access: parent' },
+  { pattern: /\bframes\b/, label: 'Forbidden global scope access: frames' },
+  { pattern: /\bprocess\b/, label: 'Forbidden host process access: process' },
   { pattern: /(?:\?\.|\.)\s*constructor\b/, label: 'Forbidden prototype escape: .constructor' },
   {
     pattern: /\{\s*[^}]*\bconstructor\b/,
     label: 'Forbidden prototype escape: { constructor }',
   },
+  { pattern: /\bconstructor\b/, label: 'Forbidden prototype escape: constructor' },
+  { pattern: /\bprototype\b/, label: 'Forbidden prototype access: prototype' },
   {
     pattern: /\[\s*['"`]constructor['"`]\s*\]/,
     label: 'Forbidden prototype escape: ["constructor"]',
@@ -223,6 +222,31 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   {
     pattern: /\[\s*['"`]__proto__['"`]\s*\]/,
     label: 'Forbidden prototype access: ["__proto__"]',
+    scanRawStrings: true,
+  },
+  {
+    pattern: /(?:constructor|__proto__)/,
+    label: 'Forbidden prototype token in literal/code: constructor/__proto__',
+    scanRawStrings: true,
+  },
+  {
+    pattern: /\bString\s*(?:\?\.\s*|\.\s*)(?:fromCharCode|fromCodePoint)\b|\b(?:fromCharCode|fromCodePoint)\b/,
+    label: 'Forbidden dynamic string builder: String.fromCharCode/fromCodePoint',
+  },
+  {
+    pattern: /\bString\s*(?:\?\.\s*)?\[\s*['"`](?:fromCharCode|fromCodePoint)['"`]\s*\]/,
+    label: 'Forbidden dynamic string builder: String["fromCharCode"/"fromCodePoint"]',
+    scanRawStrings: true,
+  },
+  {
+    pattern:
+      /\bObject\s*(?:\?\.\s*|\.\s*)(?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)\b|\b(?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)\b/,
+    label: 'Forbidden prototype/property reflection API: Object.*',
+  },
+  {
+    pattern:
+      /\bObject\s*(?:\?\.\s*)?\[\s*['"`](?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)['"`]\s*\]/,
+    label: 'Forbidden prototype/property reflection API: Object["*"]',
     scanRawStrings: true,
   },
   { pattern: /\bimportScripts\b/, label: 'Forbidden worker loader: importScripts(' },
@@ -236,8 +260,8 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
   { pattern: /\bWebAssembly\b/, label: 'Forbidden binary runtime: WebAssembly' },
   { pattern: /\bAtomics\b/, label: 'Forbidden shared memory API: Atomics' },
   { pattern: /\bSharedArrayBuffer\b/, label: 'Forbidden shared memory API: SharedArrayBuffer' },
-  { pattern: /\bnavigator\s*(?:\?\.|\.|\[)/, label: 'Forbidden browser API: navigator' },
-  { pattern: /\bcaches\s*(?:\?\.|\.|\[)/, label: 'Forbidden cache API: caches' },
+  { pattern: /\bnavigator\b/, label: 'Forbidden browser API: navigator' },
+  { pattern: /\bcaches\b/, label: 'Forbidden cache API: caches' },
   { pattern: /\bpostMessage\b/, label: 'Forbidden messaging API: postMessage' },
   { pattern: /\baddEventListener\b/, label: 'Forbidden worker event API: addEventListener' },
   { pattern: /\bremoveEventListener\b/, label: 'Forbidden worker event API: removeEventListener' },
@@ -370,6 +394,36 @@ export function normalizeWatcherName(raw: string): string {
   return res.watcherName;
 }
 
+function findForbiddenSchemaDefaultKey(
+  value: unknown,
+  depth = 0,
+): string | null {
+  if (value === null || typeof value !== 'object') {
+    return null;
+  }
+  if (depth > 8) {
+    return '__max_depth_exceeded__';
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findForbiddenSchemaDefaultKey(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return key;
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (desc && 'value' in desc) {
+      const hit = findForbiddenSchemaDefaultKey(desc.value, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 function validatePropertySchema(
   propSchema: unknown,
   path: string,
@@ -404,9 +458,6 @@ function validatePropertySchema(
   }
   if (typeof propSchema.description === 'string' && propSchema.description.trim()) {
     normalized.description = propSchema.description.trim().slice(0, 300);
-  }
-  if (propSchema.default !== undefined) {
-    normalized.default = propSchema.default;
   }
 
   if (hasEnum) {
@@ -504,6 +555,18 @@ function validatePropertySchema(
     }
   }
 
+  if (propSchema.default !== undefined) {
+    const defaultErrCountBefore = errors.length;
+    const forbiddenKey = findForbiddenSchemaDefaultKey(propSchema.default);
+    if (forbiddenKey) {
+      errors.push(`${path}.default: forbidden prototype key "${forbiddenKey}".`);
+    }
+    validateValueAgainstPropertySchema(normalized, propSchema.default, `${path}.default`, errors);
+    if (errors.length === defaultErrCountBefore) {
+      normalized.default = propSchema.default;
+    }
+  }
+
   return normalized;
 }
 
@@ -517,7 +580,7 @@ function validateObjectSchemaNode(
     errors.push(`${path}.type: root/object schema must have type "object".`);
     return null;
   }
-  const normalizedProperties: Record<string, Record<string, unknown>> = {};
+  const cleanPropertiesMap = Object.create(null) as Record<string, Record<string, unknown>>;
   if (schemaNode.properties !== undefined) {
     if (!isPlainRecord(schemaNode.properties)) {
       errors.push(`${path}.properties: must be a plain object.`);
@@ -533,6 +596,10 @@ function validateObjectSchemaNode(
         errors.push(`${path}.properties: property key must not be empty.`);
         continue;
       }
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        errors.push(`${path}.properties.${key}: forbidden prototype property key "${key}".`);
+        continue;
+      }
       const cleanProp = validatePropertySchema(
         propVal,
         `${path}.properties.${key}`,
@@ -540,7 +607,12 @@ function validateObjectSchemaNode(
         errors,
       );
       if (cleanProp) {
-        normalizedProperties[key] = cleanProp;
+        Object.defineProperty(cleanPropertiesMap, key, {
+          value: cleanProp,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
   }
@@ -557,9 +629,16 @@ function validateObjectSchemaNode(
           errors.push(`${path}.required[${i}]: must be a non-empty string.`);
           continue;
         }
+        if (reqKey === '__proto__' || reqKey === 'constructor' || reqKey === 'prototype') {
+          errors.push(`${path}.required[${i}]: forbidden prototype property key "${reqKey}".`);
+          continue;
+        }
         if (seen.has(reqKey)) continue;
         seen.add(reqKey);
-        if (schemaNode.properties !== undefined && !(reqKey in normalizedProperties)) {
+        if (
+          schemaNode.properties !== undefined &&
+          !Object.prototype.hasOwnProperty.call(cleanPropertiesMap, reqKey)
+        ) {
           errors.push(
             `${path}.required: key "${reqKey}" is not declared in ${path}.properties.`,
           );
@@ -567,6 +646,16 @@ function validateObjectSchemaNode(
         normalizedRequired.push(reqKey);
       }
     }
+  }
+
+  const normalizedProperties: Record<string, Record<string, unknown>> = {};
+  for (const key of Object.keys(cleanPropertiesMap)) {
+    Object.defineProperty(normalizedProperties, key, {
+      value: cleanPropertiesMap[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   const out: Record<string, unknown> = {
@@ -2444,6 +2533,13 @@ export function parseCustomToolPackJson(
         warnings.push(`tools[${idx}]: skipped invalid tool (${schemaCheck.errors.join('; ')}).`);
         return;
       }
+      const sandboxCode = String(rawTool.sandboxCode ?? '');
+      if (sandboxCode.length > MAX_SANDBOX_CODE_LENGTH) {
+        warnings.push(
+          `tools[${idx}]: skipped tool exceeding max code length (${sandboxCode.length} > ${MAX_SANDBOX_CODE_LENGTH}).`,
+        );
+        return;
+      }
       const cases = Array.isArray(rawTool.verificationCases) ? rawTool.verificationCases : [];
       tools.push({
         id: createCustomToolId(nowMs + idx),
@@ -2453,7 +2549,7 @@ export function parseCustomToolPackJson(
         titleEn: String(rawTool.titleEn ?? nameCheck.toolName).trim() || nameCheck.toolName,
         description: String(rawTool.description ?? '').trim(),
         inputSchemaJson: JSON.stringify(schemaCheck.normalizedSchema),
-        sandboxCode: String(rawTool.sandboxCode ?? ''),
+        sandboxCode,
         verificationCasesJson: JSON.stringify(cases),
         sdkVersion: String(rawTool.sdkVersion ?? ORDIS_AGENT_NATIVE_SDK_VERSION),
         version:
@@ -2488,6 +2584,13 @@ export function parseCustomToolPackJson(
         warnings.push(`watchers[${idx}]: skipped invalid watcher (${eventsCheck.error}).`);
         return;
       }
+      const conditionCode = String(rawWatcher.conditionCode ?? '');
+      if (conditionCode.length > MAX_SANDBOX_CODE_LENGTH) {
+        warnings.push(
+          `watchers[${idx}]: skipped watcher exceeding max code length (${conditionCode.length} > ${MAX_SANDBOX_CODE_LENGTH}).`,
+        );
+        return;
+      }
       const cases = Array.isArray(rawWatcher.verificationCases)
         ? rawWatcher.verificationCases
         : [];
@@ -2503,7 +2606,7 @@ export function parseCustomToolPackJson(
         titleEn: String(rawWatcher.titleEn ?? nameCheck.watcherName).trim() || nameCheck.watcherName,
         description: String(rawWatcher.description ?? '').trim(),
         triggerEventsJson: JSON.stringify(eventsCheck.events),
-        conditionCode: String(rawWatcher.conditionCode ?? ''),
+        conditionCode,
         verificationCasesJson: JSON.stringify(cases),
         cooldownMs,
         enabled: false,

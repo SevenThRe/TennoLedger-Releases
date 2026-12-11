@@ -6,12 +6,13 @@ import {useMarketSession} from './MarketAccount';
 import {useMarketPreferences} from './MarketPreferences';
 import {marketPreferenceKey,parseMarketPreferences,saveMarketBook} from './marketPreferencesModel';
 import {readStoredOrderPriceRules} from './useMarketOrderLocks';
-import {resolveOrderPriceRule} from './marketOrderLockModel';
+import {resolveOrderPriceRule,sanitizeOrderPriceBound} from './marketOrderLockModel';
 import {marketDisplayName} from './marketModel';
-import {notifyMarketOrdersChanged} from './marketEvents';
+import {isManualMarketBusy,notifyMarketOrdersChanged} from './marketEvents';
 import {showInfoToast,showSuccessToast} from './appToast';
 import {
  MarketBulkRunner,
+ backfillTopBookVariantFields,
  buildBulkPlan,
  sameBulkContext,
  type BulkContext,
@@ -88,6 +89,7 @@ export function MarketAutoRepriceRuntime(){
 
   let cancelled=false;
   let committedAttempt=false;
+  let startedStartupPass=false;
   const activeCtx={...ctx};
   const activeGeneration=session.sessionGeneration;
 
@@ -101,9 +103,10 @@ export function MarketAutoRepriceRuntime(){
   const isCurrent=()=>!cancelled&&sameBulkContext(activeCtx,ctxRef.current);
 
   const runAutoRepricePass=async(mode:'startup'|'periodic')=>{
-   if(!isCurrent()||runningRef.current)return;
+   if(!isCurrent()||runningRef.current||isManualMarketBusy())return;
    if(mode==='startup'){
     if(!isCurrent()||startupRepriceAttempted.has(sessionKey))return;
+    startedStartupPass=true;
     startupRepriceAttempted.add(sessionKey);
    }
    runningRef.current=true;
@@ -204,6 +207,7 @@ export function MarketAutoRepriceRuntime(){
 
     const books=new Map<string,BulkQuote[]>();
     const bookTimes=new Map<string,string>();
+    const orderBookTimes=new Map<string,string>();
     const bookErrors=new Set<string>();
     const specs=hybridPlan.fetchSpecs;
     let nextIndex=0;
@@ -215,7 +219,10 @@ export function MarketAutoRepriceRuntime(){
       try{
        const reply=await request(spec.action,spec.slug,spec.query as Row,true,'bulk');
        if(!isCurrent())return;
-       const rows=decodeOrders(reply.data,slugToItemId.get(spec.slug)) as BulkQuote[];
+       const rows=backfillTopBookVariantFields(
+        decodeOrders(reply.data,slugToItemId.get(spec.slug)),
+        spec.action==='book_top'?spec.query:null,
+       ) as BulkQuote[];
        const fetchedAt=reply.fetchedAt||new Date().toISOString();
        books.set(spec.cacheKey,rows);
        bookTimes.set(spec.cacheKey,fetchedAt);
@@ -247,10 +254,12 @@ export function MarketAutoRepriceRuntime(){
      const slug=itemsById.get(order.itemId)?.slug as string|undefined;
      const pre=hybridPlan.preEvaluated.get(order.id);
      if(pre){
+      filteredOutliers+=pre.evaluation.filteredOutliers;
+      if(pre.evaluation.guardrail&&PROTECTED_GUARDRAILS.has(pre.evaluation.guardrail))protectedCount++;
       prices.set(order.id,pre.evaluation.targetPrice);
       priceReasons.set(order.id,curEn?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
       priceDetails.set(order.id,curEn?pre.evaluation.detailEn:pre.evaluation.detailZh);
-      if(slug&&pre.fetchedAt)bookTimes.set(slug,pre.fetchedAt);
+      if(pre.fetchedAt)orderBookTimes.set(order.id,pre.fetchedAt);
       continue;
      }
      const lookupKey=hybridPlan.orderFetchKey.get(order.id)??slug??'';
@@ -266,7 +275,7 @@ export function MarketAutoRepriceRuntime(){
      priceReasons.set(order.id,curEn?ev.reasonEn:ev.reasonZh);
      priceDetails.set(order.id,curEn?ev.detailEn:ev.detailZh);
      if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
-     if(bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
+     if(bookTimes.has(lookupKey))orderBookTimes.set(order.id,bookTimes.get(lookupKey)!);
     }
 
     const plan=buildBulkPlan('prices',candidateOrders,allOrders,activeCtx,{
@@ -288,8 +297,7 @@ export function MarketAutoRepriceRuntime(){
      ?(curEn?'Startup auto-reprice':'启动自动调价')
      :(curEn?'Periodic auto-reprice':'定时巡检调价');
     for(const item of plan.items){
-     const slug=itemsById.get(item.order.itemId)?.slug as string|undefined;
-     item.source=`${modeLabel} · ${strategyTag} · ${bookTimes.get(slug??'')??''}`;
+     item.source=`${modeLabel} · ${strategyTag} · ${orderBookTimes.get(item.order.id)??''}`;
     }
 
     const actionable=plan.items.filter(item=>item.action==='update');
@@ -313,12 +321,27 @@ export function MarketAutoRepriceRuntime(){
     if(mode==='startup')committedAttempt=true;
     const runner=new MarketBulkRunner();
     runnerRef.current=runner;
-    const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
+    const historyKey='myframe.marketAutoReprice.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
     try{
      const results=await runner.run(plan,{
       context:()=>isCurrent()?activeCtx:{accountId:'',platform:''},
       wait:()=>new Promise(resolve=>setTimeout(resolve,WRITE_SPACING_MS)),
       read:async()=>decodeOrders((await request('mine','',{},false,'bulk')).data),
+      validate:async item=>{
+       if(!isCurrent()||isManualMarketBusy()){
+        return curEn?'Yielded to manual market operation':'已让位给手动市场操作';
+       }
+       const liveRule=resolveOrderPriceRule(readStoredOrderPriceRules(activeCtx.accountId,activeCtx.platform),item.order);
+       if(liveRule?.locked)return curEn?'Price locked':'已启用价格锁';
+       if(item.action==='update'&&typeof item.body.platinum==='number'){
+        const minB=sanitizeOrderPriceBound(liveRule?.minPlatinum);
+        const maxB=sanitizeOrderPriceBound(liveRule?.maxPlatinum);
+        if((minB!==null&&item.body.platinum<minB)||(maxB!==null&&item.body.platinum>maxB)){
+         return curEn?'Order price rule updated':'订单价格边界已更新';
+        }
+       }
+       return null;
+      },
       write:item=>request(item.action!,item.order.id,item.body),
       publish:()=>{},
      });
@@ -362,7 +385,9 @@ export function MarketAutoRepriceRuntime(){
    if(startupTimer!==null)window.clearTimeout(startupTimer);
    if(periodicTimer!==null)window.clearInterval(periodicTimer);
    cancel();
-   if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
+   if(startedStartupPass){
+    if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
+   }
    window.removeEventListener('market-session-changed',cancel);
    window.removeEventListener('myframe-account-changed',cancel);
   };

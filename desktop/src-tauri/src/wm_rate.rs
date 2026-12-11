@@ -81,8 +81,29 @@ impl Limiter {
         } else {
             state.next_slot.max(now)
         };
-        state.next_slot = slot + self.slot_spacing;
-        state.interactive_grace_until = Some(slot + self.interactive_grace);
+        let initial_wait = slot.saturating_duration_since(now);
+        if initial_wait > self.interactive_fail_fast {
+            let secs = state
+                .backoff_until
+                .filter(|until| *until > now)
+                .map_or(initial_wait, |until| until.saturating_duration_since(now))
+                .as_secs()
+                .max(1);
+            return Err(crate::i18n_error::with_params(
+                "WM_RATE_LIMIT_COOLDOWN",
+                serde_json::json!({"seconds": secs}),
+            ));
+        }
+        let prev_next_slot = state.next_slot;
+        let prev_grace = state.interactive_grace_until;
+        let mut reserved_end = slot + self.slot_spacing;
+        let mut reserved_grace = Some(slot + self.interactive_grace);
+        state.next_slot = reserved_end;
+        state.interactive_grace_until =
+            prev_grace.map_or(reserved_grace, |g| Some(g.max(slot + self.interactive_grace)));
+        if state.interactive_grace_until != reserved_grace {
+            reserved_grace = state.interactive_grace_until;
+        }
         self.notify.notify_all();
 
         loop {
@@ -93,6 +114,12 @@ impl Limiter {
                         let candidate = state.next_slot.max(until);
                         let wait = candidate.saturating_duration_since(now);
                         if wait > self.interactive_fail_fast {
+                            if state.next_slot == reserved_end {
+                                state.next_slot = prev_next_slot;
+                            }
+                            if state.interactive_grace_until == reserved_grace {
+                                state.interactive_grace_until = prev_grace;
+                            }
                             let secs = until.saturating_duration_since(now).as_secs().max(1);
                             return Err(crate::i18n_error::with_params(
                                 "WM_RATE_LIMIT_COOLDOWN",
@@ -100,17 +127,24 @@ impl Limiter {
                             ));
                         }
                         slot = candidate;
-                        state.next_slot = candidate + self.slot_spacing;
-                        state.interactive_grace_until = Some(
-                            state
-                                .interactive_grace_until
-                                .map_or(slot + self.interactive_grace, |g| {
-                                    g.max(slot + self.interactive_grace)
-                                }),
-                        );
+                        reserved_end = candidate + self.slot_spacing;
+                        state.next_slot = reserved_end;
+                        let next_grace = state
+                            .interactive_grace_until
+                            .map_or(slot + self.interactive_grace, |g| {
+                                g.max(slot + self.interactive_grace)
+                            });
+                        reserved_grace = Some(next_grace);
+                        state.interactive_grace_until = reserved_grace;
                     } else {
                         let wait = slot.saturating_duration_since(now);
                         if wait > self.interactive_fail_fast {
+                            if state.next_slot == reserved_end {
+                                state.next_slot = prev_next_slot;
+                            }
+                            if state.interactive_grace_until == reserved_grace {
+                                state.interactive_grace_until = prev_grace;
+                            }
                             let secs = until.saturating_duration_since(now).as_secs().max(1);
                             return Err(crate::i18n_error::with_params(
                                 "WM_RATE_LIMIT_COOLDOWN",

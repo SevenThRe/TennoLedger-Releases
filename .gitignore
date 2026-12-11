@@ -13,6 +13,7 @@ screenshots/
 !/README.md
 !docs/SELF_HOSTED_MARKET_EDGE.md
 !services/market-edge/README.md
+!services/ordis-voice/README.md
 !desktop/tests/MARKET-REGRESSION.md
 *.log
 *.har

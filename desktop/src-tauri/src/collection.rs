@@ -603,6 +603,12 @@ mod tests {
                 Some(MasteryProgress { current, max });
             assert!(validate(&s, &c()).is_err());
         }
+        s.mastery_account.as_mut().unwrap().star_normal = None;
+        s.mastery_account.as_mut().unwrap().junctions = Some(MasteryProgress { current: 14, max: 14 });
+        assert!(validate(&s, &c()).is_ok());
+        s.mastery_account.as_mut().unwrap().junctions = Some(MasteryProgress { current: 14, max: 13 });
+        assert!(validate(&s, &c()).is_err());
+        s.mastery_account.as_mut().unwrap().junctions = None;
         s.mastery_account = Some(MasteryAccount {
             total_xp: Some(1_000_000_001),
             ..Default::default()

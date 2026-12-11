@@ -16,10 +16,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const OFFICIAL_GITLAB_SNAPSHOT_URL: &str =
@@ -42,8 +42,8 @@ static KEY_STORE_LOCK: Mutex<()> = Mutex::new(());
 static PQC_PIN_LOCK: Mutex<()> = Mutex::new(());
 static TLS_CA_PIN_LOCK: Mutex<()> = Mutex::new(());
 static KEY_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-static CUSTOM_CLIENT_CACHE: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> =
-    OnceLock::new();
+type ClientSlot = Arc<Mutex<Option<(String, reqwest::blocking::Client)>>>;
+static CUSTOM_CLIENT_CACHE: OnceLock<Mutex<BTreeMap<String, ClientSlot>>> = OnceLock::new();
 static OFFICIAL_CLIENT_CACHE: OnceLock<Mutex<Option<(String, reqwest::blocking::Client)>>> =
     OnceLock::new();
 static REFRESH_HINT_QUEUE: OnceLock<Mutex<VecDeque<(String, String)>>> = OnceLock::new();
@@ -122,6 +122,17 @@ pub struct PqcServerIdentity {
     pub key_id: String,
     pub dsa_raw_pub: [u8; ml_dsa_65::PK_LEN],
     pub kem_raw_pub: [u8; ml_kem_768::EK_LEN],
+}
+
+#[derive(Clone)]
+struct NegotiatedServerPqc {
+    identity: Option<PqcServerIdentity>,
+    read_auth_required: bool,
+}
+
+struct OfficialManifestInfo {
+    snapshot_sha256: String,
+    pqc_dsa_pub: Option<[u8; ml_dsa_65::PK_LEN]>,
 }
 
 fn zeroize_bytes(bytes: &mut [u8]) {
@@ -374,6 +385,7 @@ pub fn apply_pairing_code(
         None => clear_tls_ca_pin(app_dir, Some(&parsed.url)),
     }
     store_saved_auth_key(app_dir, &parsed.url, &parsed.auth_key)?;
+    clear_custom_sync_meta(db)?;
     write_config_with_dir(
         db,
         &PriceFeedConfig {
@@ -459,6 +471,196 @@ pub fn verify_ml_dsa_65(
         return Err(crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"));
     }
     Ok(())
+}
+
+const ED25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+fn canonical_json_value(v: &Value) -> String {
+    match v {
+        Value::Null | Value::Bool(_) | Value::String(_) => {
+            serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())
+        }
+        Value::Number(n) => n.to_string(),
+        Value::Array(arr) => {
+            let inner: Vec<String> = arr.iter().map(canonical_json_value).collect();
+            format!("[{}]", inner.join(","))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| {
+                    let k_json = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
+                    format!("{k_json}:{}", canonical_json_value(&map[k]))
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn parse_ed25519_spki_pem(pem: &str) -> Result<[u8; 32], String> {
+    let body: String = pem
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    let der = B64_STD
+        .decode(body)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))?;
+    if der.len() != 44 || der[..12] != ED25519_SPKI_PREFIX {
+        return Err(crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"));
+    }
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(&der[12..44]);
+    Ok(raw)
+}
+
+fn verify_manifest_ed25519(
+    manifest_val: &Value,
+    sig_val: &Value,
+    pinned_pem: Option<&str>,
+) -> Result<(), String> {
+    if sig_val.get("algorithm").and_then(Value::as_str) != Some("ed25519-minisign-v1") {
+        return Err(crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"));
+    }
+    let sig_b64 = sig_val
+        .get("signatureB64")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))?;
+    let sig_bytes = B64_STD
+        .decode(sig_b64)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))?;
+    if sig_bytes.len() != 64 {
+        return Err(crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"));
+    }
+    let trusted_comment = sig_val
+        .get("trustedComment")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let embed_pem = sig_val
+        .get("publicKeyPem")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw_pub = if let Some(pinned) = pinned_pem.map(str::trim).filter(|s| !s.is_empty()) {
+        let pinned_raw = parse_ed25519_spki_pem(pinned)?;
+        if let Some(ep) = embed_pem {
+            let embed_raw = parse_ed25519_spki_pem(ep)?;
+            if embed_raw != pinned_raw {
+                return Err(crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"));
+            }
+        }
+        pinned_raw
+    } else {
+        let ep = embed_pem.ok_or_else(|| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))?;
+        parse_ed25519_spki_pem(ep)?
+    };
+
+    let signing_input = format!("{}\n{}", canonical_json_value(manifest_val), trusted_comment);
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &raw_pub)
+        .verify(signing_input.as_bytes(), &sig_bytes)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))
+}
+
+fn verify_manifest_pqc(
+    manifest_val: &Value,
+    pqc_sig_val: &Value,
+    pinned_dsa_b64: Option<&str>,
+) -> Result<[u8; ml_dsa_65::PK_LEN], String> {
+    if pqc_sig_val.get("alg").and_then(Value::as_str) != Some("ML-DSA-65") {
+        return Err(crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"));
+    }
+    let dsa_b64 = pqc_sig_val
+        .get("dsaPublicKeyB64")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+    let dsa_vec = B64_STD
+        .decode(dsa_b64)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+    let dsa_raw_pub: [u8; ml_dsa_65::PK_LEN] = dsa_vec
+        .try_into()
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+
+    if let Some(pinned) = pinned_dsa_b64.map(str::trim).filter(|s| !s.is_empty()) {
+        let pinned_vec = B64_STD
+            .decode(pinned)
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_PIN_MISMATCH"))?;
+        let pinned_arr: [u8; ml_dsa_65::PK_LEN] = pinned_vec
+            .try_into()
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_PIN_MISMATCH"))?;
+        if pinned_arr != dsa_raw_pub {
+            return Err(crate::i18n_error::code("PRICE_FEED_PQC_PIN_MISMATCH"));
+        }
+    }
+
+    let expected_key_id = compute_pqc_key_id(&dsa_raw_pub);
+    if pqc_sig_val.get("keyId").and_then(Value::as_str) != Some(expected_key_id.as_str()) {
+        return Err(crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"));
+    }
+    let sig_b64 = pqc_sig_val
+        .get("signatureB64")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+    let sig_vec = B64_STD
+        .decode(sig_b64)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+    let sig_arr: [u8; ml_dsa_65::SIG_LEN] = sig_vec
+        .try_into()
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+
+    let msg = format!("TL-MANIFEST-PQC-V1|{}", canonical_json_value(manifest_val));
+    verify_ml_dsa_65(&dsa_raw_pub, msg.as_bytes(), &sig_arr)?;
+    Ok(dsa_raw_pub)
+}
+
+fn verify_official_manifest_json(
+    v: &Value,
+    pinned_ed25519_pem: Option<&str>,
+    pinned_pqc_b64: Option<&str>,
+) -> Result<OfficialManifestInfo, String> {
+    let manifest_val = v
+        .get("manifest")
+        .filter(|m| m.is_object())
+        .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_RESPONSE_INVALID"))?;
+    let hash = manifest_val
+        .pointer("/files/snapshot/sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_RESPONSE_INVALID"))?
+        .to_ascii_lowercase();
+
+    let sig_val = v.get("signature").filter(|s| !s.is_null());
+    if let Some(pinned) = pinned_ed25519_pem.map(str::trim).filter(|s| !s.is_empty()) {
+        let sig = sig_val.ok_or_else(|| crate::i18n_error::code("PRICE_FEED_INTEGRITY_MISMATCH"))?;
+        verify_manifest_ed25519(manifest_val, sig, Some(pinned))?;
+    } else if let Some(sig) = sig_val {
+        verify_manifest_ed25519(manifest_val, sig, None)?;
+    }
+
+    let pqc_sig_val = v.get("pqcSignature").filter(|s| !s.is_null());
+    let pqc_dsa_pub = if let Some(pinned) = pinned_pqc_b64.map(str::trim).filter(|s| !s.is_empty()) {
+        let pqc_sig =
+            pqc_sig_val.ok_or_else(|| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+        Some(verify_manifest_pqc(manifest_val, pqc_sig, Some(pinned))?)
+    } else if let Some(pqc_sig) = pqc_sig_val {
+        Some(verify_manifest_pqc(manifest_val, pqc_sig, None)?)
+    } else {
+        None
+    };
+
+    Ok(OfficialManifestInfo {
+        snapshot_sha256: hash,
+        pqc_dsa_pub,
+    })
 }
 
 pub fn parse_and_verify_pqc_public_meta(pqc_val: &Value) -> Result<PqcServerIdentity, String> {
@@ -699,7 +901,7 @@ fn negotiate_server_pqc(
     client: &reqwest::blocking::Client,
     base: &reqwest::Url,
     app_dir: Option<&Path>,
-) -> Result<Option<PqcServerIdentity>, String> {
+) -> Result<NegotiatedServerPqc, String> {
     let pqc_url = base
         .join("api/v1/feed/pqc-keys")
         .map_err(|_| crate::i18n_error::code("PRICE_FEED_URL_INVALID"))?;
@@ -713,7 +915,10 @@ fn negotiate_server_pqc(
         if existing_pin.is_some() {
             return Err(crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"));
         }
-        return Ok(None);
+        return Ok(NegotiatedServerPqc {
+            identity: None,
+            read_auth_required: true,
+        });
     }
     if !resp.status().is_success() {
         return Err(crate::i18n_error::with_params(
@@ -730,6 +935,10 @@ fn negotiate_server_pqc(
     }
     let body: Value = serde_json::from_slice(&bytes)
         .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_RESPONSE_INVALID", e))?;
+    let read_auth_required = body
+        .get("readAuthRequired")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let pqc_val = body
         .get("pqc")
         .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
@@ -766,7 +975,10 @@ fn negotiate_server_pqc(
             let _ = save_pqc_pin_map(&path, &map);
         }
     }
-    Ok(Some(identity))
+    Ok(NegotiatedServerPqc {
+        identity: Some(identity),
+        read_auth_required,
+    })
 }
 
 pub fn validate_auth_key(raw: &str) -> Result<String, String> {
@@ -852,7 +1064,16 @@ pub fn read_saved_auth_key(dir: &Path, base_url: &str) -> Result<Option<String>,
     Ok(map.get(&normalized).cloned())
 }
 
-pub fn clear_saved_auth_key(dir: &Path, base_url: Option<&str>) -> Result<(), String> {
+pub fn clear_custom_sync_meta(db: &Connection) -> Result<(), String> {
+    db.execute(
+        "DELETE FROM price_meta WHERE key LIKE 'feed_custom_rev:%' OR key LIKE 'feed_etag:custom:%' OR key = 'feed_custom_instance'",
+        [],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+    Ok(())
+}
+
+pub fn clear_saved_auth_key_files(dir: &Path, base_url: Option<&str>) -> Result<(), String> {
     let normalized = match base_url {
         Some(u) if !u.trim().is_empty() => {
             Some(validate_custom_feed_url_inner(u, true)?.to_string())
@@ -883,6 +1104,18 @@ pub fn clear_saved_auth_key(dir: &Path, base_url: Option<&str>) -> Result<(), St
             }
         }
     }
+}
+
+pub fn clear_saved_auth_key(dir: &Path, base_url: Option<&str>) -> Result<(), String> {
+    clear_saved_auth_key_files(dir, base_url)?;
+    let db_path = dir.join("market-prices.sqlite3");
+    if db_path.exists() {
+        if let Ok(conn) = Connection::open(&db_path) {
+            let _ = conn.busy_timeout(Duration::from_secs(1));
+            let _ = clear_custom_sync_meta(&conn);
+        }
+    }
+    Ok(())
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -1012,16 +1245,21 @@ fn validate_custom_feed_url_inner(
 }
 
 /// Blocks DNS rebinding / SSRF where a remote HTTPS hostname resolves to loopback, RFC1918, CGNAT, or cloud metadata IPs.
-fn ensure_safe_remote_dns(url: &reqwest::Url, has_pinned_tls_ca: bool) -> Result<(), String> {
+/// Returns the validated SocketAddrs so HTTP clients pin DNS resolution directly and avoid TOCTOU rebinding.
+fn ensure_safe_remote_dns(
+    url: &reqwest::Url,
+    has_pinned_tls_ca: bool,
+) -> Result<Vec<SocketAddr>, String> {
     let Some(host) = url.host_str() else {
         return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
     };
     if is_loopback_host(host) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let clean_host = host.trim_matches(&['[', ']'][..]);
+    let allow_pinned_lan = has_pinned_tls_ca && url.scheme() == "https";
     if let Ok(literal_ip) = clean_host.parse::<IpAddr>() {
-        let blocked = if has_pinned_tls_ca && url.scheme() == "https" {
+        let blocked = if allow_pinned_lan {
             is_always_forbidden_ip(literal_ip)
         } else {
             is_restricted_ip(literal_ip)
@@ -1032,56 +1270,93 @@ fn ensure_safe_remote_dns(url: &reqwest::Url, has_pinned_tls_ca: bool) -> Result
                 json!({ "host": clean_host, "ip": literal_ip.to_string() }),
             ));
         }
-        return Ok(());
+        return Ok(Vec::new());
     }
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = (clean_host, port)
         .to_socket_addrs()
         .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_CONNECT_FAILED", e))?;
-    let mut found = false;
+    let mut resolved = Vec::new();
     for addr in addrs {
-        found = true;
-        if is_restricted_ip(addr.ip()) {
+        let blocked = if allow_pinned_lan {
+            is_always_forbidden_ip(addr.ip())
+        } else {
+            is_restricted_ip(addr.ip())
+        };
+        if blocked {
             return Err(crate::i18n_error::with_params(
                 "PRICE_FEED_PRIVATE_IP_BLOCKED",
                 json!({ "host": clean_host, "ip": addr.ip().to_string() }),
             ));
         }
+        resolved.push(addr);
     }
-    if !found {
+    if resolved.is_empty() {
         return Err(crate::i18n_error::with_detail(
             "PRICE_FEED_CONNECT_FAILED",
             "DNS returned no addresses",
         ));
     }
-    Ok(())
+    Ok(resolved)
 }
 
 fn custom_http_client_for_ca(
+    url: &reqwest::Url,
+    resolved_addrs: &[SocketAddr],
     pinned_ca_der: Option<&[u8]>,
 ) -> Result<reqwest::blocking::Client, String> {
-    if let Some(ca_der) = pinned_ca_der {
-        let cert = reqwest::Certificate::from_der(ca_der)
-            .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_PAIRING_INVALID", e))?;
-        let slot = Mutex::new(None);
-        return crate::assistant_proxy::cached_system_blocking_client(&slot, move |builder| {
-            builder
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(cert.clone())
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(12))
-                .connect_timeout(Duration::from_secs(4))
-                .user_agent("TennoLedger/0.1.26 (market-feed-client)")
-        })
-        .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_CONNECT_FAILED", e));
-    }
-    let cache = CUSTOM_CLIENT_CACHE.get_or_init(|| Mutex::new(None));
-    crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
-        builder
+    let cert_opt = match pinned_ca_der {
+        Some(ca_der) => Some(
+            reqwest::Certificate::from_der(ca_der)
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_PAIRING_INVALID", e))?,
+        ),
+        None => None,
+    };
+    let ca_tag = match pinned_ca_der {
+        Some(ca_der) => format!("{:x}", Sha256::digest(ca_der)),
+        None => "system".to_string(),
+    };
+    let clean_host_owned = url
+        .host_str()
+        .map(|h| h.trim_matches(&['[', ']'][..]).to_ascii_lowercase())
+        .unwrap_or_default();
+    let addrs_tag = resolved_addrs
+        .iter()
+        .map(|a| a.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let cache_key = format!("{ca_tag}|{clean_host_owned}|{addrs_tag}");
+
+    let slot = {
+        let mut map = CUSTOM_CLIENT_CACHE
+            .get_or_init(|| Mutex::new(BTreeMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 32 && !map.contains_key(&cache_key) {
+            if let Some(first) = map.keys().next().cloned() {
+                map.remove(&first);
+            }
+        }
+        Arc::clone(
+            map.entry(cache_key)
+                .or_insert_with(|| Arc::new(Mutex::new(None))),
+        )
+    };
+    let resolved_addrs_owned = resolved_addrs.to_vec();
+    crate::assistant_proxy::cached_system_blocking_client(&slot, move |builder| {
+        let mut b = builder
+            .min_tls_version(reqwest::tls::Version::TLS_1_3)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(4))
-            .user_agent("TennoLedger/0.1.26 (market-feed-client)")
+            .user_agent("TennoLedger/0.1.26 (market-feed-client)");
+        if !resolved_addrs_owned.is_empty() && !clean_host_owned.is_empty() {
+            b = b.resolve_to_addrs(&clean_host_owned, &resolved_addrs_owned);
+        }
+        if let Some(cert) = cert_opt {
+            b = b.tls_built_in_root_certs(false).add_root_certificate(cert);
+        }
+        b
     })
     .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_CONNECT_FAILED", e))
 }
@@ -1165,15 +1440,14 @@ pub fn write_config_with_dir(
     if !matches!(config.mode.as_str(), "official" | "custom") {
         return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
     }
-    let normalized_url = if config.custom_url.trim().is_empty() {
-        if config.mode == "custom" {
-            return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
-        }
-        String::new()
+    let prev_url = read_config(db).custom_url;
+    let normalized_url = if config.mode == "official" {
+        prev_url.clone()
+    } else if config.custom_url.trim().is_empty() {
+        return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
     } else {
         validate_custom_feed_url_with_dir(&config.custom_url, app_dir)?.to_string()
     };
-    let prev_url = read_config(db).custom_url;
     let tx = db
         .transaction()
         .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
@@ -1193,11 +1467,7 @@ pub fn write_config_with_dir(
     )
     .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
     if prev_url != normalized_url {
-        tx.execute(
-            "DELETE FROM price_meta WHERE key LIKE 'feed_custom_rev:%' OR key LIKE 'feed_etag:custom:%'",
-            [],
-        )
-        .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+        clear_custom_sync_meta(&tx)?;
     }
     tx.commit()
         .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
@@ -1307,7 +1577,7 @@ pub fn probe_custom_server(
 ) -> Result<PriceFeedProbeResult, String> {
     let pinned_ca = app_dir.and_then(|dir| read_tls_ca_pin(dir, raw_url));
     let base = validate_custom_feed_url_inner(raw_url, pinned_ca.is_some())?;
-    ensure_safe_remote_dns(&base, pinned_ca.is_some())?;
+    let resolved_addrs = ensure_safe_remote_dns(&base, pinned_ca.is_some())?;
     let auth_key = match inline_key.map(str::trim).filter(|s| !s.is_empty()) {
         Some(k) => Some(validate_auth_key(k)?),
         None => match app_dir {
@@ -1315,9 +1585,10 @@ pub fn probe_custom_server(
             None => None,
         },
     };
-    let client = custom_http_client_for_ca(pinned_ca.as_deref())?;
+    let client = custom_http_client_for_ca(&base, &resolved_addrs, pinned_ca.as_deref())?;
     let started = Instant::now();
-    let pqc = negotiate_server_pqc(&client, &base, app_dir)?;
+    let pqc_state = negotiate_server_pqc(&client, &base, app_dir)?;
+    let pqc = pqc_state.identity;
     let endpoint = base
         .join("api/v1/feed/status?platform=pc")
         .map_err(|_| crate::i18n_error::code("PRICE_FEED_URL_INVALID"))?;
@@ -1398,29 +1669,54 @@ pub enum FetchedFeedPayload {
     },
 }
 
-fn fetch_official_manifest_sha256(
+fn fetch_official_manifest_info_with_pins(
     client: &reqwest::blocking::Client,
     manifest_url: &str,
-) -> Option<String> {
-    let url = reqwest::Url::parse(manifest_url).ok()?;
-    let resp = client.get(url).send().ok()?;
+    pinned_ed25519_pem: Option<&str>,
+    pinned_pqc_b64: Option<&str>,
+) -> Result<OfficialManifestInfo, String> {
+    let url = reqwest::Url::parse(manifest_url)
+        .map_err(|_| crate::i18n_error::code("PRICE_FEED_URL_INVALID"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_CONNECT_FAILED", e))?;
     if !resp.status().is_success() {
-        return None;
+        return Err(crate::i18n_error::with_params(
+            "PRICE_FEED_HTTP_ERROR",
+            json!({ "status": resp.status().as_u16() }),
+        ));
     }
     let mut bytes = Vec::new();
     resp.take((MAX_STATUS_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .ok()?;
+        .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_RESPONSE_INVALID", e))?;
     if bytes.len() > MAX_STATUS_BYTES {
-        return None;
+        return Err(crate::i18n_error::code("PRICE_FEED_RESPONSE_TOO_LARGE"));
     }
-    let v: Value = serde_json::from_slice(&bytes).ok()?;
-    let hash = v
-        .pointer("/manifest/files/snapshot/sha256")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    Some(hash.to_ascii_lowercase())
+    let v: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_RESPONSE_INVALID", e))?;
+    verify_official_manifest_json(&v, pinned_ed25519_pem, pinned_pqc_b64)
+}
+
+fn fetch_official_manifest_info(
+    client: &reqwest::blocking::Client,
+    manifest_url: &str,
+) -> Result<OfficialManifestInfo, String> {
+    fetch_official_manifest_info_with_pins(
+        client,
+        manifest_url,
+        option_env!("TENNOLEDGER_DATA_FEED_ED25519_PUBKEY_PEM"),
+        option_env!("TENNOLEDGER_DATA_FEED_PQC_DSA_PUBKEY_B64"),
+    )
+}
+
+#[allow(dead_code)]
+fn fetch_official_manifest_sha256(
+    client: &reqwest::blocking::Client,
+    manifest_url: &str,
+) -> Result<String, String> {
+    fetch_official_manifest_info(client, manifest_url).map(|info| info.snapshot_sha256)
 }
 
 fn fetch_snapshot_url(
@@ -1428,6 +1724,7 @@ fn fetch_snapshot_url(
     url: reqwest::Url,
     auth_key: Option<&str>,
     pqc_identity: Option<&PqcServerIdentity>,
+    expected_pqc_dsa_pub: Option<&[u8; ml_dsa_65::PK_LEN]>,
     cached_etag: Option<&str>,
     expected_sha256: Option<&str>,
     source_label: &str,
@@ -1480,6 +1777,21 @@ fn fetch_snapshot_url(
     }
     if let Some(pqc) = pqc_identity {
         verify_feed_payload_pqc(&body, &pqc.dsa_raw_pub)?;
+    } else if let Some(dsa_pub) = expected_pqc_dsa_pub {
+        verify_feed_payload_pqc(&body, dsa_pub)?;
+    } else if let Some(pqc_val) = body.get("pqc").filter(|v| v.is_object()) {
+        let dsa_b64 = pqc_val
+            .get("dsaPublicKeyB64")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .ok_or_else(|| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+        let dsa_vec = B64_STD
+            .decode(dsa_b64)
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+        let dsa_arr: [u8; ml_dsa_65::PK_LEN] = dsa_vec
+            .try_into()
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_PQC_VERIFY_FAILED"))?;
+        verify_feed_payload_pqc(&body, &dsa_arr)?;
     }
     Ok(FetchedFeedPayload::Payload {
         source_label: source_label.to_string(),
@@ -1502,24 +1814,44 @@ pub fn fetch_best_available_feed(
     if cfg.mode == "custom" && !cfg.custom_url.trim().is_empty() {
         let pinned_ca = app_dir.and_then(|dir| read_tls_ca_pin(dir, &cfg.custom_url));
         match validate_custom_feed_url_inner(&cfg.custom_url, pinned_ca.is_some()).and_then(|u| {
-            ensure_safe_remote_dns(&u, pinned_ca.is_some())?;
-            Ok(u)
+            let addrs = ensure_safe_remote_dns(&u, pinned_ca.is_some())?;
+            Ok((u, addrs))
         }) {
-            Ok(base) => {
+            Ok((base, resolved_addrs)) => {
                 let auth_key = app_dir
                     .and_then(|dir| read_saved_auth_key(dir, base.as_str()).ok().flatten());
                 let rev_key = format!("feed_custom_rev:{platform}");
-                if let Ok(client) = custom_http_client_for_ca(pinned_ca.as_deref()) {
-                    match negotiate_server_pqc(&client, &base, app_dir) {
-                        Ok(pqc_opt) => {
+                match custom_http_client_for_ca(&base, &resolved_addrs, pinned_ca.as_deref()) {
+                    Ok(client) => match negotiate_server_pqc(&client, &base, app_dir) {
+                        Ok(pqc_state) => {
+                            let pqc_opt = pqc_state.identity;
+                            let read_auth_key = if pqc_state.read_auth_required || pqc_opt.is_none()
+                            {
+                                auth_key.as_deref()
+                            } else {
+                                None
+                            };
+                            let mut skip_custom_etag = false;
                             if custom_since_rev > 0 {
-                                if let Ok(delta_url) = base.join(&format!(
+                                let mut delta_rel = format!(
                                     "api/v1/feed/delta?platform={platform}&since={custom_since_rev}"
-                                )) {
+                                );
+                                if let Some(ref pqc_id) = pqc_opt {
+                                    delta_rel.push_str(&format!("&pqcKeyId={}", pqc_id.key_id));
+                                }
+                                if let Some(inst) = etags
+                                    .get("feed_custom_instance")
+                                    .map(String::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    delta_rel.push_str(&format!("&instanceId={inst}"));
+                                }
+                                if let Ok(delta_url) = base.join(&delta_rel) {
                                     let mut req =
                                         client.get(delta_url).header("Accept", "application/json");
                                     let mut header_ok = true;
-                                    if let Some(ref k) = auth_key {
+                                    if let Some(k) = read_auth_key {
                                         if let Some(ref pqc_id) = pqc_opt {
                                             match seal_pqc_auth_header(pqc_id, k, "feed-read") {
                                                 Ok(hdr) => {
@@ -1536,7 +1868,9 @@ pub fn fetch_best_available_feed(
                                     }
                                     if header_ok {
                                         if let Ok(resp) = req.send() {
-                                            if resp.status().is_success() {
+                                            if resp.status().as_u16() == 410 {
+                                                skip_custom_etag = true;
+                                            } else if resp.status().is_success() {
                                                 if let Ok(body) =
                                                     decode_bounded_gzip_json_with_sha256(
                                                         resp, false, None,
@@ -1557,6 +1891,9 @@ pub fn fetch_best_available_feed(
                                                         .get("fullResetRequired")
                                                         .and_then(Value::as_bool)
                                                         .unwrap_or(false);
+                                                    if full_reset {
+                                                        skip_custom_etag = true;
+                                                    }
                                                     if pqc_verified
                                                         && !full_reset
                                                         && body
@@ -1586,12 +1923,18 @@ pub fn fetch_best_available_feed(
                                     "api/v1/feed/snapshot.json.gz?platform={platform}"
                                 )) {
                                     let etag_key = format!("feed_etag:custom:{platform}");
+                                    let cached_etag = if skip_custom_etag {
+                                        None
+                                    } else {
+                                        etags.get(&etag_key).map(String::as_str)
+                                    };
                                     match fetch_snapshot_url(
                                         &client,
                                         snap_url,
-                                        auth_key.as_deref(),
+                                        read_auth_key,
                                         pqc_opt.as_ref(),
-                                        etags.get(&etag_key).map(String::as_str),
+                                        None,
+                                        cached_etag,
                                         None,
                                         "custom-snapshot",
                                         Some(etag_key),
@@ -1604,7 +1947,8 @@ pub fn fetch_best_available_feed(
                             }
                         }
                         Err(e) => custom_warning = Some(e),
-                    }
+                    },
+                    Err(e) => custom_warning = Some(e),
                 }
             }
             Err(e) => custom_warning = Some(e),
@@ -1638,15 +1982,22 @@ pub fn fetch_best_available_feed(
         let Ok(url) = reqwest::Url::parse(raw_url) else {
             continue;
         };
-        let expected_sha = fetch_official_manifest_sha256(&official_client, manifest_url);
+        let manifest_info = match fetch_official_manifest_info(&official_client, manifest_url) {
+            Ok(info) => info,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
         let etag_key = format!("feed_etag:{label}:{platform}");
         match fetch_snapshot_url(
             &official_client,
             url,
             None,
             None,
+            manifest_info.pqc_dsa_pub.as_ref(),
             etags.get(&etag_key).map(String::as_str),
-            expected_sha.as_deref(),
+            Some(manifest_info.snapshot_sha256.as_str()),
             label,
             Some(etag_key),
             None,
@@ -1705,19 +2056,20 @@ pub fn flush_public_refresh_hints(cfg: &PriceFeedConfig, app_dir: Option<&Path>)
     let Ok(base) = validate_custom_feed_url_inner(&cfg.custom_url, pinned_ca.is_some()) else {
         return;
     };
-    if ensure_safe_remote_dns(&base, pinned_ca.is_some()).is_err() {
+    let Ok(resolved_addrs) = ensure_safe_remote_dns(&base, pinned_ca.is_some()) else {
         return;
-    }
+    };
     let auth_key = app_dir.and_then(|dir| read_saved_auth_key(dir, base.as_str()).ok().flatten());
     let Some(ref k) = auth_key else {
         return;
     };
-    let Ok(client) = custom_http_client_for_ca(pinned_ca.as_deref()) else {
+    let Ok(client) = custom_http_client_for_ca(&base, &resolved_addrs, pinned_ca.as_deref()) else {
         return;
     };
-    let Ok(pqc_opt) = negotiate_server_pqc(&client, &base, app_dir) else {
+    let Ok(pqc_state) = negotiate_server_pqc(&client, &base, app_dir) else {
         return;
     };
+    let pqc_opt = pqc_state.identity;
 
     // Sort/mix slugs lexicographically instead of arrival order so server cannot infer exact interaction sequence.
     batch.sort();
@@ -1803,11 +2155,15 @@ pub fn record_sync_meta(
             params![etag_key, etag_val],
         );
     }
-    if let Some((rev_key, rev_val)) = custom_rev_pair.filter(|(_, r)| *r > 0) {
-        let _ = db.execute(
-            "INSERT OR REPLACE INTO price_meta VALUES(?1,?2)",
-            params![rev_key, rev_val.to_string()],
-        );
+    if let Some((rev_key, rev_val)) = custom_rev_pair {
+        if rev_val > 0 {
+            let _ = db.execute(
+                "INSERT OR REPLACE INTO price_meta VALUES(?1,?2)",
+                params![rev_key, rev_val.to_string()],
+            );
+        } else {
+            let _ = db.execute("DELETE FROM price_meta WHERE key=?1", [rev_key]);
+        }
     }
     let _ = db.execute(
         "INSERT OR REPLACE INTO price_meta VALUES('feed_last_error',?1)",
@@ -2399,5 +2755,168 @@ process.stdin.on('end', () => srv.close(() => process.exit(0)));
         drop(child2.stdin.take());
         let _ = child2.wait();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_config_official_mode_preserves_custom_url_and_clear_resets_cursors() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute(
+            "CREATE TABLE price_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "tenno-pf-cfg-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        write_config_with_dir(
+            &mut db,
+            &PriceFeedConfig {
+                mode: "custom".into(),
+                custom_url: "https://market.example.com".into(),
+                contribute_enabled: true,
+            },
+            Some(&dir),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO price_meta VALUES('feed_custom_rev:pc','42')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO price_meta VALUES('feed_etag:custom:pc','\"rev-42\"')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO price_meta VALUES('feed_custom_instance','inst_abc')",
+            [],
+        )
+        .unwrap();
+
+        // Switching back to official mode skips custom_url validation and preserves prior DB URL
+        write_config_with_dir(
+            &mut db,
+            &PriceFeedConfig {
+                mode: "official".into(),
+                custom_url: "http://not-valid-for-custom".into(),
+                contribute_enabled: false,
+            },
+            Some(&dir),
+        )
+        .unwrap();
+        let cfg = read_config(&db);
+        assert_eq!(cfg.mode, "official");
+        assert_eq!(cfg.custom_url, "https://market.example.com/");
+
+        // Unconditional sync cursor clear removes custom rev, etag, and instanceId
+        clear_custom_sync_meta(&db).unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM price_meta WHERE key LIKE 'feed_custom_rev:%' OR key LIKE 'feed_etag:custom:%' OR key = 'feed_custom_instance'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_safe_remote_dns_enforces_pinned_ca_and_ssrf_boundaries() {
+        let meta_url = reqwest::Url::parse("https://169.254.169.254/").unwrap();
+        assert!(ensure_safe_remote_dns(&meta_url, false).is_err());
+        assert!(ensure_safe_remote_dns(&meta_url, true).is_err());
+
+        let tailscale_url = reqwest::Url::parse("https://100.64.0.10:8791/").unwrap();
+        assert!(ensure_safe_remote_dns(&tailscale_url, false).is_err());
+        assert!(ensure_safe_remote_dns(&tailscale_url, true).is_ok());
+    }
+
+    #[test]
+    fn official_manifest_verifies_ed25519_and_pqc_signatures_and_fails_closed_on_404() {
+        use fips204::traits::{KeyGen as _, SerDes as _, Signer as _};
+        use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let mut spki_der = ED25519_SPKI_PREFIX.to_vec();
+        spki_der.extend_from_slice(kp.public_key().as_ref());
+        let pub_pem = format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            B64_STD.encode(&spki_der)
+        );
+
+        let (dsa_pk, dsa_sk) = ml_dsa_65::KG::try_keygen().unwrap();
+        let dsa_raw = dsa_pk.into_bytes();
+        let dsa_b64 = B64_STD.encode(dsa_raw);
+        let key_id = compute_pqc_key_id(&dsa_raw);
+
+        let good_sha = "a".repeat(64);
+        let manifest = json!({
+            "schemaVersion": 1,
+            "channel": "stable",
+            "version": "2026.12.11.12",
+            "files": { "snapshot": { "file": "market-snapshot.json.gz", "sha256": good_sha } }
+        });
+        let trusted_comment = "timestamp:1765450000\tversion:2026.12.11.12\tchannel:stable";
+        let ed_input = format!("{}\n{}", canonical_json_value(&manifest), trusted_comment);
+        let ed_sig = kp.sign(ed_input.as_bytes());
+
+        let pqc_msg = format!("TL-MANIFEST-PQC-V1|{}", canonical_json_value(&manifest));
+        let pqc_sig = dsa_sk.try_sign(pqc_msg.as_bytes(), &[]).unwrap();
+
+        let envelope = json!({
+            "manifest": manifest,
+            "signature": {
+                "algorithm": "ed25519-minisign-v1",
+                "trustedComment": trusted_comment,
+                "signatureB64": B64_STD.encode(ed_sig.as_ref()),
+                "publicKeyPem": pub_pem,
+            },
+            "pqcSignature": {
+                "alg": "ML-DSA-65",
+                "keyId": key_id,
+                "dsaPublicKeyB64": dsa_b64,
+                "signatureB64": B64_STD.encode(pqc_sig),
+            }
+        });
+
+        let info = verify_official_manifest_json(&envelope, Some(&pub_pem), Some(&dsa_b64)).unwrap();
+        assert_eq!(info.snapshot_sha256, good_sha);
+        assert_eq!(info.pqc_dsa_pub, Some(dsa_raw));
+
+        // Tampering manifest sha256 fails closed
+        let mut tampered = envelope.clone();
+        tampered["manifest"]["files"]["snapshot"]["sha256"] = json!("b".repeat(64));
+        assert!(verify_official_manifest_json(&tampered, Some(&pub_pem), Some(&dsa_b64)).is_err());
+
+        // Stripping signatures when pinned key is active fails closed
+        let unsigned = json!({ "manifest": envelope["manifest"].clone(), "signature": null, "pqcSignature": null });
+        assert!(verify_official_manifest_json(&unsigned, Some(&pub_pem), None).is_err());
+
+        // Unsigned fixture without pinned keys succeeds only when sha256 is valid
+        let unsigned_ok = verify_official_manifest_json(&unsigned, None, None).unwrap();
+        assert_eq!(unsigned_ok.snapshot_sha256, good_sha);
+
+        // 404 manifest fetch must return Err instead of bypassing verification
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let url = format!("http://{addr}/market-manifest.json");
+        let client = reqwest::blocking::Client::new();
+        assert!(fetch_official_manifest_sha256(&client, &url).is_err());
+        let _ = handle.join();
     }
 }

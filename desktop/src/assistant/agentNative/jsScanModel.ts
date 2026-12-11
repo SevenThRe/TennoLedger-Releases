@@ -20,18 +20,40 @@ const DECL_OR_EXPR_BLOCK_KEYWORDS = new Set(['function', 'class']);
 
 function isIdentStart(ch: string): boolean {
   const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    code === 36 ||
-    code >= 0x80
-  );
+  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36) {
+    return true;
+  }
+  return code >= 0x80 && /^[$_\p{ID_Start}]$/u.test(ch);
 }
 
 function isIdentPart(ch: string): boolean {
   const code = ch.charCodeAt(0);
-  return isIdentStart(ch) || (code >= 48 && code <= 57);
+  if (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 ||
+    code === 36
+  ) {
+    return true;
+  }
+  return code >= 0x80 && /^[$_\u200c\u200d\p{ID_Continue}]$/u.test(ch);
+}
+
+function isEcmaLineTerminator(ch: string): boolean {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
+
+function isEcmaWhiteSpace(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\v' ||
+    ch === '\f' ||
+    ch === '\u00a0' ||
+    ch === '\ufeff' ||
+    (ch.charCodeAt(0) > 0x7f && !isEcmaLineTerminator(ch) && /^\s$/u.test(ch))
+  );
 }
 
 function isHexDigit(ch: string): boolean {
@@ -77,6 +99,12 @@ function tryReadStringEscape(
   const n = src.length;
   if (pos + 1 >= n || src[pos] !== '\\') return null;
   const nxt = src[pos + 1];
+  if (nxt === '\r' && pos + 2 < n && src[pos + 2] === '\n') {
+    return { char: '', nextPos: pos + 3 };
+  }
+  if (nxt === '\n' || nxt === '\r' || nxt === '\u2028' || nxt === '\u2029') {
+    return { char: '', nextPos: pos + 2 };
+  }
   if (nxt === 'u') {
     return tryReadUnicodeEscape(src, pos);
   }
@@ -85,6 +113,16 @@ function tryReadStringEscape(
     if (/^[0-9a-fA-F]{2}$/.test(hex)) {
       return { char: String.fromCharCode(Number.parseInt(hex, 16)), nextPos: pos + 4 };
     }
+  }
+  if (nxt >= '0' && nxt <= '7') {
+    const maxDigits = nxt <= '3' ? 3 : 2;
+    let end = pos + 2;
+    const limit = Math.min(n, pos + 1 + maxDigits);
+    while (end < limit && src[end] >= '0' && src[end] <= '7') {
+      end += 1;
+    }
+    const code = Number.parseInt(src.slice(pos + 1, end), 8);
+    return { char: String.fromCharCode(code), nextPos: end };
   }
   return null;
 }
@@ -136,17 +174,90 @@ function wrapFoldedLiteral(merged: string): string {
   return JSON.stringify(merged);
 }
 
+const STATIC_LITERAL_TOKEN_RE =
+  /^\s*(?:(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*/;
+
+const ARRAY_LITERAL_PREFIX_KEYWORDS = new Set([
+  'return',
+  'typeof',
+  'void',
+  'await',
+  'yield',
+  'delete',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'else',
+  'export',
+  'default',
+  'do',
+]);
+
+function isArrayLiteralAt(source: string, bracketOffset: number): boolean {
+  let i = bracketOffset - 1;
+  while (i >= 0 && /\s/.test(source[i])) {
+    i -= 1;
+  }
+  if (i < 0) return true;
+  const prev = source[i];
+  if (/[=([,:;?{!+\-*/%&|^~<>]/.test(prev)) {
+    return true;
+  }
+  if (/[A-Za-z0-9_$]/.test(prev)) {
+    let start = i;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1])) {
+      start -= 1;
+    }
+    const ident = source.slice(start, i + 1);
+    return ARRAY_LITERAL_PREFIX_KEYWORDS.has(ident);
+  }
+  return false;
+}
+
+function extractStaticStringList(listSource: string): string[] | null {
+  let rest = listSource.trim();
+  if (!rest) return null;
+  const parts: string[] = [];
+  while (rest.length > 0) {
+    const match = rest.match(STATIC_LITERAL_TOKEN_RE);
+    if (!match) return null;
+    parts.push(match[2] ?? match[3] ?? '');
+    rest = rest.slice(match[0].length);
+    if (rest.length === 0) break;
+    if (rest[0] !== ',') return null;
+    rest = rest.slice(1).trimStart();
+  }
+  return parts.length > 0 ? parts : null;
+}
+
 function foldConcatenatedStringLiterals(raw: string): string {
   const staticTemplateInterpPattern =
     /`((?:\\.|(?!\$\{)[^\\`])*)\$\{\s*(?:(['"])((?:\\.|(?!\2)[^\\\r\n])*)\2|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*\}((?:\\.|[^\\`])*)`/g;
+  const redundantParenLiteralPattern =
+    /(^|[=:,([?+\-*/!&|^~;{}\s])\s*\(\s*(?:(['"])((?:\\.|(?!\2)[^\\\r\n])*)\2|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*\)/g;
   const concatPattern =
     /(?:(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*\+\s*(?:(['"])((?:\\.|(?!\4)[^\\\r\n])*)\4|`((?:\\.|(?!\$\{)[^\\`])*)`)/g;
+  const arrayJoinPattern =
+    /\[([^\[\]]{1,4096})\]\s*(?:(?:\?\.\s*|\.\s*)join\b|(?:\?\.\s*)?\[\s*(?:(['"])join\2|`join`)\s*\])\s*\(\s*(?:(['"])\3|``)\s*\)/g;
+  const stringConcatPattern =
+    /(?:(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1|`((?:\\.|(?!\$\{)[^\\`])*)`)\s*(?:(?:\?\.\s*|\.\s*)concat\b|(?:\?\.\s*)?\[\s*(?:(['"])concat\4|`concat`)\s*\])\s*\(([^()]{0,4096})\)/g;
   let current = raw;
-  for (let pass = 0; pass < 8; pass += 1) {
+  for (let pass = 0; pass < 12; pass += 1) {
     let next = current.replace(
       staticTemplateInterpPattern,
       (_m, head: string, _q: string | undefined, qBody: string | undefined, tBody: string | undefined, tail: string) =>
         `\`${head}${qBody ?? tBody ?? ''}${tail}\``,
+    );
+    next = next.replace(
+      redundantParenLiteralPattern,
+      (
+        _m,
+        prefix: string,
+        _q: string | undefined,
+        qBody: string | undefined,
+        tBody: string | undefined,
+      ) => `${prefix}${wrapFoldedLiteral(qBody ?? tBody ?? '')}`,
     );
     next = next.replace(
       concatPattern,
@@ -159,6 +270,34 @@ function foldConcatenatedStringLiterals(raw: string): string {
         body2: string | undefined,
         tpl2: string | undefined,
       ) => wrapFoldedLiteral(`${body1 ?? tpl1 ?? ''}${body2 ?? tpl2 ?? ''}`),
+    );
+    next = next.replace(
+      arrayJoinPattern,
+      (full: string, itemsSource: string, _jq: string | undefined, _sq: string | undefined, offset: number, whole: string) => {
+        if (!isArrayLiteralAt(whole, offset)) return full;
+        const parts = extractStaticStringList(itemsSource);
+        if (!parts) return full;
+        return wrapFoldedLiteral(parts.join(''));
+      },
+    );
+    next = next.replace(
+      stringConcatPattern,
+      (
+        full: string,
+        _q1: string | undefined,
+        qBody: string | undefined,
+        tBody: string | undefined,
+        _cq: string | undefined,
+        argsStr: string,
+      ) => {
+        const head = qBody ?? tBody ?? '';
+        if (!argsStr.trim()) {
+          return wrapFoldedLiteral(head);
+        }
+        const parts = extractStaticStringList(argsStr);
+        if (!parts) return full;
+        return wrapFoldedLiteral(`${head}${parts.join('')}`);
+      },
     );
     if (next === current) break;
     current = next;
@@ -196,10 +335,10 @@ export function stripJsCommentsForSecurityScan(src: string): {
     const nxt = i + 1 < n ? src[i + 1] : '';
 
     if (inLineComment) {
-      if (ch === '\n') {
+      if (isEcmaLineTerminator(ch)) {
         inLineComment = false;
-        rawOut.push('\n');
-        maskedOut.push('\n');
+        rawOut.push(ch);
+        maskedOut.push(ch);
       } else {
         rawOut.push(' ');
         maskedOut.push(' ');
@@ -214,9 +353,9 @@ export function stripJsCommentsForSecurityScan(src: string): {
         rawOut.push('  ');
         maskedOut.push('  ');
         i += 2;
-      } else if (ch === '\n') {
-        rawOut.push('\n');
-        maskedOut.push('\n');
+      } else if (isEcmaLineTerminator(ch)) {
+        rawOut.push(ch);
+        maskedOut.push(ch);
         i += 1;
       } else {
         rawOut.push(' ');
@@ -235,7 +374,7 @@ export function stripJsCommentsForSecurityScan(src: string): {
               ? src.slice(i, decoded.nextPos)
               : decoded.char;
           rawOut.push(safeDecoded);
-          maskedOut.push(' '.repeat(decoded.nextPos - i));
+          maskedOut.push(src.slice(i, decoded.nextPos).replace(/[^\n]/g, ' '));
           i = decoded.nextPos;
           continue;
         }
@@ -337,7 +476,7 @@ export function stripJsCommentsForSecurityScan(src: string): {
       continue;
     }
 
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+    if (isEcmaWhiteSpace(ch) || isEcmaLineTerminator(ch)) {
       rawOut.push(ch);
       maskedOut.push(ch);
       i += 1;

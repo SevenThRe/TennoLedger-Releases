@@ -2,13 +2,16 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { native } from '../../api.ts';
 import {
   ORDIS_AGENT_NATIVE_EVENTS,
+  ORDIS_AGENT_NATIVE_SDK_VERSION,
   type OrdisStandingWatcherRecord,
   type StandingWatcherEvaluationValue,
   type StandingWatcherEventKind,
 } from './contractsModel.ts';
 import {
+  MAX_SANDBOX_CODE_LENGTH,
   MIN_STANDING_WATCHER_COOLDOWN_MS,
   createEmptySandboxTrace,
+  scanForbiddenSandboxConstructs,
   validateStandingWatcherEvaluationShape,
   validateStandingWatcherTriggerEvents,
   type SandboxExecutorFn,
@@ -232,6 +235,34 @@ export async function evaluateStandingWatchersForEvent(params: {
     params.inFlightWatcherIds?.add(watcher.id);
     try {
       evaluatedCount += 1;
+      if (
+        watcher.sdkVersion !== ORDIS_AGENT_NATIVE_SDK_VERSION ||
+        watcher.conditionCode.length > MAX_SANDBOX_CODE_LENGTH
+      ) {
+        failedCount += 1;
+        countedFailure = true;
+        await recordStandingWatcherEvaluation({
+          accountScope: params.accountScope,
+          id: watcher.id,
+          evaluatedAtMs: nowMs,
+          triggered: false,
+          adapter: params.adapter,
+        });
+        continue;
+      }
+      const forbiddenHits = scanForbiddenSandboxConstructs(watcher.conditionCode);
+      if (forbiddenHits.length > 0) {
+        failedCount += 1;
+        countedFailure = true;
+        await recordStandingWatcherEvaluation({
+          accountScope: params.accountScope,
+          id: watcher.id,
+          evaluatedAtMs: nowMs,
+          triggered: false,
+          adapter: params.adapter,
+        });
+        continue;
+      }
       const scopeStr = (params.accountScope ?? watcher.accountScope ?? '').trim() || 'default';
       const execResult = await executor({
         code: watcher.conditionCode,

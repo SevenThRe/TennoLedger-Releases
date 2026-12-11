@@ -369,13 +369,33 @@ export function createCloudSyncServer(options = {}) {
         if (req.method === 'GET' && action === 'pull') {
           const sinceSeq = parsePositiveInt(url.searchParams.get('sinceSeq'), 0, { min: 0 });
           const limit = parsePositiveInt(url.searchParams.get('limit'), 100, { min: 1, max: 500 });
-          const rows = pullRecordsStmt.all(vaultId, sinceSeq, limit);
+          let snapVault;
+          let rowsPlusOne;
+          db.exec('BEGIN');
+          try {
+            snapVault = getVaultStmt.get(vaultId);
+            if (!snapVault || !constantTimeHashMatch(token, snapVault.authHash)) {
+              db.exec('ROLLBACK');
+              respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+              return;
+            }
+            rowsPlusOne = pullRecordsStmt.all(vaultId, sinceSeq, limit + 1);
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          const hasMore = rowsPlusOne.length > limit;
+          const rows = hasMore ? rowsPlusOne.slice(0, limit) : rowsPlusOne;
+          const nextSinceSeq = rows.length > 0 ? Number(rows[rows.length - 1].seq) : sinceSeq;
           respond(req, res, startedAt, 200, {
             ok: true,
             vaultId,
-            headSeq: Number(vault.headSeq),
-            kdfSaltB64: vault.kdfSaltB64,
-            kdfParams: JSON.parse(vault.kdfParamsJson),
+            headSeq: Number(snapVault.headSeq),
+            kdfSaltB64: snapVault.kdfSaltB64,
+            kdfParams: JSON.parse(snapVault.kdfParamsJson),
+            hasMore,
+            nextSinceSeq,
             deltas: rows.map(r => ({
               recordKey: r.recordKey,
               seq: Number(r.seq),

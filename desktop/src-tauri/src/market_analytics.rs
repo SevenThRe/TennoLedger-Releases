@@ -1,7 +1,7 @@
 use crate::price_engine::PriceEngine;
 use crate::price_feed::{
-    clear_saved_auth_key, generate_strong_auth_key, probe_custom_server, store_saved_auth_key,
-    GeneratedFeedKeyDto, PriceFeedConfig, PriceFeedProbeResult, PriceFeedStatus,
+    generate_strong_auth_key, probe_custom_server, store_saved_auth_key, GeneratedFeedKeyDto,
+    PriceFeedConfig, PriceFeedProbeResult, PriceFeedStatus,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -43,10 +43,7 @@ pub async fn market_price_warm(
     state: tauri::State<'_, Arc<PriceEngine>>,
 ) -> Result<(), String> {
     if slugs.len() > 1000 {
-        return Err(crate::i18n_error::with_detail(
-            "PRICE_FEED_TASK_FAILED",
-            "Too many price targets",
-        ));
+        return Err(crate::i18n_error::code("PRICE_ENGINE_TOO_MANY_TARGETS"));
     }
     let service = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || service.request_many(&slugs, &platform))
@@ -116,8 +113,7 @@ pub async fn market_price_feed_clear_key(
             .path()
             .app_data_dir()
             .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
-        clear_saved_auth_key(&dir, url.as_deref())?;
-        service.feed_status()
+        service.clear_feed_key(&dir, url.as_deref())
     })
     .await
     .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?

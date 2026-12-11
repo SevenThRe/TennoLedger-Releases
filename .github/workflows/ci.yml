@@ -44,6 +44,21 @@ jobs:
       - name: Prepare verified build resources
         run: python tools/prepare_resources.py
 
+      - name: Refresh bounty catalog if build-resources predates Tau Fornax
+        run: |
+          python -c "import json, pathlib, subprocess, sys; p = pathlib.Path('desktop/public/bounty-catalog.json'); tags = {s.get('tag') for s in json.loads(p.read_text('utf-8')).get('syndicates', [])} if p.is_file() else set(); ('TauFornaxJunkyard' in tags) or subprocess.check_call([sys.executable, 'tools/build_bounty_reference.py'])"
+
+      - name: Install ruff and lint Python code
+        run: |
+          python -m pip install ruff
+          ruff check collector tools
+
+      - name: Run collector Python unit tests
+        run: python -m unittest discover -s collector -p "test_*.py"
+
+      - name: Run tools Python unit tests
+        run: python -m unittest discover -s tools -p "test_*.py"
+
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci
@@ -147,14 +162,16 @@ jobs:
             pkg-config
 
       - name: Set up Python
-        if: runner.os == 'Windows'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Prepare verified build resources (Windows Tauri)
-        if: runner.os == 'Windows'
+      - name: Prepare verified build resources
         run: python tools/prepare_resources.py
+
+      - name: Refresh bounty catalog if build-resources predates Tau Fornax
+        run: |
+          python -c "import json, pathlib, subprocess, sys; p = pathlib.Path('desktop/public/bounty-catalog.json'); tags = {s.get('tag') for s in json.loads(p.read_text('utf-8')).get('syndicates', [])} if p.is_file() else set(); ('TauFornaxJunkyard' in tags) or subprocess.check_call([sys.executable, 'tools/build_bounty_reference.py'])"
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -168,12 +185,28 @@ jobs:
             desktop/src-tauri -> target
             collector-rs -> target
 
+      - name: Run desktop/src-tauri cargo test, clippy, and diagnostics checks (Linux)
+        if: runner.os == 'Linux'
+        working-directory: desktop/src-tauri
+        shell: bash
+        run: |
+          mkdir -p collector-bin/myframe-collector
+          if [ ! -f icons/icon.png ] && [ -f icons/tenno-ledger.png ]; then
+            cp icons/tenno-ledger.png icons/icon.png
+          fi
+          cargo test --locked --bin myframe-desktop
+          cargo clippy --locked --bin myframe-desktop -- -D clippy::correctness
+          cargo test --locked --features diagnostics --bin helper-probe
+          cargo clippy --locked --features diagnostics --bin helper-probe -- -D clippy::correctness
+          cargo check --locked --features diagnostics --bins
+
       - name: Run desktop/src-tauri cargo test, clippy, and diagnostics checks (Windows)
         if: runner.os == 'Windows'
         working-directory: desktop/src-tauri
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path collector-bin/myframe-collector -Force | Out-Null
           cargo test --locked --bin myframe-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked --bin myframe-desktop -- -D clippy::correctness
@@ -214,23 +247,34 @@ jobs:
             }
           }
 
-      - name: Run collector-rs cargo test (Linux)
+      - name: Run collector-rs cargo test and clippy (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           if [ -f collector-rs/Cargo.toml ]; then
-            (cd collector-rs && cargo test)
+            (
+              cd collector-rs
+              cargo test --locked --lib --bins --test ported_tests
+              cargo clippy --locked --all-targets -- -D clippy::correctness
+            )
           else
             echo "collector-rs/Cargo.toml not present yet; skipping."
           fi
 
-      - name: Run collector-rs cargo test (Windows)
+      - name: Run collector-rs cargo test and clippy (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if (Test-Path collector-rs/Cargo.toml) {
             Push-Location collector-rs
-            try { cargo test } finally { Pop-Location }
+            try {
+              cargo test --locked --lib --bins --test ported_tests
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cargo clippy --locked --all-targets -- -D clippy::correctness
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
           } else {
             Write-Host "collector-rs/Cargo.toml not present yet; skipping."
           }

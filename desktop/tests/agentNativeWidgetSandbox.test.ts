@@ -857,6 +857,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: otherWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('navigate', { page: 'market' }),
       expectedBridgeToken: token,
       gate,
@@ -870,6 +871,21 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'https://evil.example',
+      rawEventData: makeMsg('navigate', { page: 'market' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 1_000,
+      navigatorUserActivationActive: true,
+    }),
+    { ok: false, reason: 'source_mismatch' },
+  );
+
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('navigate', { page: 'market' }, wrongToken),
       expectedBridgeToken: token,
       gate,
@@ -883,6 +899,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('ready', {}),
       expectedBridgeToken: token,
       gate,
@@ -901,6 +918,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
       validateWidgetHostMessageEvent({
         eventSource: frameWindow,
         expectedSource: frameWindow,
+        eventOrigin: 'null',
         rawEventData: gated,
         expectedBridgeToken: token,
         gate,
@@ -916,6 +934,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('navigate', { page: 'market' }),
       expectedBridgeToken: token,
       gate,
@@ -927,6 +946,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('open_item', { itemIdOrQuery: 'Torid' }),
       expectedBridgeToken: token,
       gate,
@@ -938,6 +958,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('copy_text', { text: '125p' }),
       expectedBridgeToken: token,
       gate,
@@ -949,6 +970,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('copy_text', { text: 'burst-4' }),
       expectedBridgeToken: token,
       gate,
@@ -961,6 +983,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('navigate', { page: 'foundry' }),
       expectedBridgeToken: token,
       gate,
@@ -976,10 +999,24 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     riskTier: 'local_reversible',
     payload: { page: 'market' },
   };
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      eventOrigin: 'null',
+      rawEventData: makeMsg('ask_ordis', { prompt: 'Unactivated prompt' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 10_000,
+    }),
+    { ok: false, reason: 'missing_user_activation' },
+  );
+  gate.recordActivation(10_000);
   assert.equal(
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('stage_action', stagePayload),
       expectedBridgeToken: token,
       gate,
@@ -991,6 +1028,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('ask_ordis', { prompt: 'Summarize spread' }),
       expectedBridgeToken: token,
       gate,
@@ -1002,6 +1040,7 @@ test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoof
     validateWidgetHostMessageEvent({
       eventSource: frameWindow,
       expectedSource: frameWindow,
+      eventOrigin: 'null',
       rawEventData: makeMsg('ask_ordis', { prompt: 'Automated spam 3' }),
       expectedBridgeToken: token,
       gate,

@@ -14,6 +14,9 @@ mod assistant_proxy {
 }
 #[path = "../price_engine.rs"]
 mod price_engine;
+#[allow(dead_code)]
+#[path = "../price_feed.rs"]
+mod price_feed;
 #[path = "../wm_rate.rs"]
 mod wm_rate;
 use std::{

@@ -306,6 +306,8 @@ export default function StarChart3DCanvas({
     cs.pos.copy(cs.renderedPos);
     cs.look.copy(cs.renderedLook);
     if (planetChanged) {
+      dragRef.current = null;
+      suppressClickRef.current = false;
       cs.zoomMult = 1;
       cs.targetZoomMult = 1;
       cs.panX = 0;
@@ -445,6 +447,7 @@ export default function StarChart3DCanvas({
     camera.lookAt(camStateRef.current.look);
 
     let renderer: THREE.WebGLRenderer;
+    let contextLost = false;
     try {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -864,10 +867,12 @@ export default function StarChart3DCanvas({
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
+      contextLost = true;
       setWebglError('context-lost');
     };
 
     const onContextRestored = () => {
+      contextLost = false;
       setWebglError(null);
     };
 
@@ -1093,81 +1098,83 @@ export default function StarChart3DCanvas({
         }
       }
 
-      renderer.render(scene, camera);
+      if (!contextLost) {
+        renderer.render(scene, camera);
 
-      // 3. Project 3D positions -> crisp 2D screen coordinates (zero React re-renders!)
-      const cw = renderer.domElement.clientWidth;
-      const ch = renderer.domElement.clientHeight;
+        // 3. Project 3D positions -> crisp 2D screen coordinates (zero React re-renders!)
+        const cw = renderer.domElement.clientWidth;
+        const ch = renderer.domElement.clientHeight;
 
-      if (!curPlanetKey) {
-        for (const b of bundles) {
-          const el = planetLabelRefs.current.get(b.def.key);
-          if (!el) continue;
-          // Anchor wide-tracked planet title cleanly above the 3D sphere's top rim!
-          const topLift = b.def.hasUranusRing
-            ? b.def.radius3d * 2.05
-            : b.def.kind === 'zariman-tear'
-              ? b.def.radius3d * 1.45
-              : b.def.radius3d * 1.38;
-          tmpVec.set(b.def.x, b.def.y + topLift, b.def.z);
-          tmpVec.project(camera);
-          const visible = tmpVec.z > -1 && tmpVec.z < 1;
-          if (!visible) {
-            el.style.opacity = '0';
-            el.style.pointerEvents = 'none';
-            continue;
-          }
-          const sx = (tmpVec.x * 0.5 + 0.5) * cw;
-          const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-          el.style.opacity = '1';
-          el.style.pointerEvents = 'auto';
-        }
-        const activeHoverKey = lastHoveredKey ?? hoveredPlanetTagRef.current;
-        if (hoverRingRef.current) {
-          const hoveredKey = activeHoverKey ?? hoveredPlanetKeyRef.current;
-          const hoveredBundle = hoveredKey ? bundles.find(x => x.def.key === hoveredKey) : null;
-          if (hoveredBundle) {
-            tmpVec.set(hoveredBundle.def.x, hoveredBundle.def.y, hoveredBundle.def.z);
-            tmpVec.project(camera);
-            const sx = (tmpVec.x * 0.5 + 0.5) * cw;
-            const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-            hoverRingRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-            hoverRingRef.current.style.opacity = '1';
-          } else {
-            hoverRingRef.current.style.opacity = '0';
-          }
-        }
-      } else if (curNodeMap) {
-        if (hoverRingRef.current) hoverRingRef.current.style.opacity = '0';
-        const pDef = STAR_CHART_PLANET_BY_KEY.get(curPlanetKey);
-        if (pDef) {
-          // Project Planet North-Pole wide-tracked heading
-          if (headingRef.current) {
-            tmpVec.set(pDef.x, pDef.y + pDef.radius3d * 1.18, pDef.z);
-            tmpVec.project(camera);
-            const sx = (tmpVec.x * 0.5 + 0.5) * cw;
-            const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-            headingRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-          }
-
-          // Project each 3D surface node & Junction gate onto screen space
-          const r = pDef.radius3d;
-          for (const node of curNodeMap.nodes) {
-            const el = nodeLabelRefs.current.get(node.id);
+        if (!curPlanetKey) {
+          for (const b of bundles) {
+            const el = planetLabelRefs.current.get(b.def.key);
             if (!el) continue;
-            tmpVec.set(pDef.x + node.lx * r, pDef.y + node.ly * r, pDef.z + node.lz * r);
+            // Anchor wide-tracked planet title cleanly above the 3D sphere's top rim!
+            const topLift = b.def.hasUranusRing
+              ? b.def.radius3d * 2.05
+              : b.def.kind === 'zariman-tear'
+                ? b.def.radius3d * 1.45
+                : b.def.radius3d * 1.38;
+            tmpVec.set(b.def.x, b.def.y + topLift, b.def.z);
             tmpVec.project(camera);
+            const visible = tmpVec.z > -1 && tmpVec.z < 1;
+            if (!visible) {
+              el.style.opacity = '0';
+              el.style.pointerEvents = 'none';
+              continue;
+            }
             const sx = (tmpVec.x * 0.5 + 0.5) * cw;
             const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-            const rightSide = node.lx >= 0;
-            const iconHalf = node.active ? 11 : node.kind === 'junction' ? 10 : 5;
-            el.style.transform = rightSide
-              ? `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(${-iconHalf}px, -50%)`
-              : `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(calc(-100% + ${iconHalf}px), -50%)`;
-            const nodeVisible = tmpVec.z > -1 && tmpVec.z < 1;
-            el.style.opacity = nodeVisible ? '1' : '0';
-            el.style.pointerEvents = nodeVisible ? 'auto' : 'none';
+            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+            el.style.opacity = '1';
+            el.style.pointerEvents = 'auto';
+          }
+          const activeHoverKey = lastHoveredKey ?? hoveredPlanetTagRef.current;
+          if (hoverRingRef.current) {
+            const hoveredKey = activeHoverKey ?? hoveredPlanetKeyRef.current;
+            const hoveredBundle = hoveredKey ? bundles.find(x => x.def.key === hoveredKey) : null;
+            if (hoveredBundle) {
+              tmpVec.set(hoveredBundle.def.x, hoveredBundle.def.y, hoveredBundle.def.z);
+              tmpVec.project(camera);
+              const sx = (tmpVec.x * 0.5 + 0.5) * cw;
+              const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
+              hoverRingRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+              hoverRingRef.current.style.opacity = '1';
+            } else {
+              hoverRingRef.current.style.opacity = '0';
+            }
+          }
+        } else if (curNodeMap) {
+          if (hoverRingRef.current) hoverRingRef.current.style.opacity = '0';
+          const pDef = STAR_CHART_PLANET_BY_KEY.get(curPlanetKey);
+          if (pDef) {
+            // Project Planet North-Pole wide-tracked heading
+            if (headingRef.current) {
+              tmpVec.set(pDef.x, pDef.y + pDef.radius3d * 1.18, pDef.z);
+              tmpVec.project(camera);
+              const sx = (tmpVec.x * 0.5 + 0.5) * cw;
+              const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
+              headingRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+            }
+
+            // Project each 3D surface node & Junction gate onto screen space
+            const r = pDef.radius3d;
+            for (const node of curNodeMap.nodes) {
+              const el = nodeLabelRefs.current.get(node.id);
+              if (!el) continue;
+              tmpVec.set(pDef.x + node.lx * r, pDef.y + node.ly * r, pDef.z + node.lz * r);
+              tmpVec.project(camera);
+              const sx = (tmpVec.x * 0.5 + 0.5) * cw;
+              const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
+              const rightSide = node.lx >= 0;
+              const iconHalf = node.active ? 11 : node.kind === 'junction' ? 10 : 5;
+              el.style.transform = rightSide
+                ? `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(${-iconHalf}px, -50%)`
+                : `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(calc(-100% + ${iconHalf}px), -50%)`;
+              const nodeVisible = tmpVec.z > -1 && tmpVec.z < 1;
+              el.style.opacity = nodeVisible ? '1' : '0';
+              el.style.pointerEvents = nodeVisible ? 'auto' : 'none';
+            }
           }
         }
       }

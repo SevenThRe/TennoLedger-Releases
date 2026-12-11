@@ -6,21 +6,21 @@
  *   - Ducat/Platinum arbitrage ranking
  *   - Independent Riven valuation model fusing stat synergy, disposition, rolls, and auction comps
  */
-import {
+import * as nodeCrypto from 'node:crypto';
+
+const {
   createCipheriv,
   createDecipheriv,
   createHash,
   createPrivateKey,
   createPublicKey,
-  decapsulate,
-  encapsulate,
   generateKeyPairSync,
   hkdfSync,
   randomBytes,
-  sign as cryptoSign,
+  sign: cryptoSign,
   timingSafeEqual,
-  verify as cryptoVerify,
-} from 'node:crypto';
+  verify: cryptoVerify,
+} = nodeCrypto;
 
 export const ALLOWED_RANGES = Object.freeze(
   Object.assign(Object.create(null), {
@@ -356,9 +356,12 @@ export function verifyFeedPayloadPqc(payload, pinnedDsaPublicKeyB64 = null) {
 }
 
 export function encapsulatePqcEnvelope(plaintextObj, { keyId, kemPublicKeyB64 }) {
+  if (typeof nodeCrypto.encapsulate !== 'function') {
+    throw new Error('Node.js >= 24.7 with ML-KEM support is required for encapsulate');
+  }
   const kemRaw = Buffer.from(String(kemPublicKeyB64 ?? ''), 'base64');
   const kemPub = mlKem768PublicKeyFromRaw(kemRaw);
-  const { ciphertext, sharedKey } = encapsulate(kemPub);
+  const { ciphertext, sharedKey } = nodeCrypto.encapsulate(kemPub);
   const iv = randomBytes(12);
   const aesKey = Buffer.from(
     hkdfSync(
@@ -384,6 +387,9 @@ export function encapsulatePqcEnvelope(plaintextObj, { keyId, kemPublicKeyB64 })
 }
 
 export function decapsulatePqcEnvelope(envelope, pqcIdentity) {
+  if (typeof nodeCrypto.decapsulate !== 'function') {
+    throw new Error('Node.js >= 24.7 with ML-KEM support is required for decapsulate');
+  }
   if (!envelope || typeof envelope !== 'object') {
     throw new Error('Invalid PQC envelope');
   }
@@ -401,7 +407,7 @@ export function decapsulatePqcEnvelope(envelope, pqcIdentity) {
   }
   const kemPriv =
     pqcIdentity._kemPrivKeyObj ?? createPrivateKey(pqcIdentity.kemPrivateKeyPem);
-  const sharedKey = decapsulate(kemPriv, kemCt);
+  const sharedKey = nodeCrypto.decapsulate(kemPriv, kemCt);
   const aesKey = Buffer.from(
     hkdfSync(
       'sha256',
@@ -587,28 +593,90 @@ export function computeAntiManipulationStats(rawPrices) {
   };
 }
 
+function isZeroOrUnset(val) {
+  if (val === undefined || val === null) return true;
+  if (typeof val === 'boolean') return false;
+  const text = typeof val === 'string' ? val.trim() : String(val);
+  if (text === '') return false;
+  const num = Number(text);
+  return Number.isInteger(num) && num === 0;
+}
+
+function isBaseSubtype(val) {
+  if (val === undefined || val === null) return true;
+  if (typeof val !== 'string') return false;
+  const clean = val.trim().toLowerCase();
+  return clean === '' || clean === 'intact';
+}
+
+function isBaseCharges(val) {
+  if (val === undefined || val === null) return true;
+  if (typeof val === 'boolean') return false;
+  const text = typeof val === 'string' ? val.trim() : String(val);
+  if (text === '') return false;
+  const num = Number(text);
+  return Number.isInteger(num) && num === 3;
+}
+
+export function isBaseVariantOrder(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.visible === false) return false;
+  if (!isZeroOrUnset(order.rank)) return false;
+  if (!isZeroOrUnset(order.amberStars)) return false;
+  if (!isZeroOrUnset(order.cyanStars)) return false;
+  if (!isBaseSubtype(order.subtype)) return false;
+  if (!isBaseCharges(order.charges)) return false;
+  return true;
+}
+
 export function normalizeWfmOrders(orders) {
   if (!Array.isArray(orders)) return [];
   const out = [];
   for (const order of orders) {
-    if (!order || typeof order !== 'object') continue;
+    if (!isBaseVariantOrder(order)) continue;
     const slug = normalizeSlug(order.slug ?? order.itemSlug ?? order.item_slug);
-    const platinum = Number(order.platinum ?? order.price);
-    const quantity = parsePositiveInt(order.quantity ?? 1, 1, { min: 1, max: 10_000 });
-    const orderType = String(order.orderType ?? order.order_type ?? 'sell').toLowerCase();
-    const userStatus = String(order.userStatus ?? order.status ?? 'ingame').toLowerCase();
-    if (!slug || !Number.isFinite(platinum) || platinum <= 0 || platinum > 1_000_000) continue;
+    const rawPlat = Number(order.packPlatinum ?? order.platinum ?? order.price);
+    const quantity = parsePositiveInt(order.quantity ?? 1, 0, { min: 1, max: 99_999 });
+    const perTrade = parsePositiveInt(order.perTrade ?? 1, 0, { min: 1, max: 6 });
+    const orderType = String(
+      order.type ?? order.orderType ?? order.order_type ?? 'sell',
+    ).toLowerCase();
+    const rawStatus = String(
+      order.user?.status ?? order.userStatus ?? order.status ?? 'ingame',
+    )
+      .trim()
+      .toLowerCase();
+    const userStatus = rawStatus === 'in_game' ? 'ingame' : rawStatus;
+    if (!slug || !Number.isFinite(rawPlat) || rawPlat <= 0 || rawPlat > 1_000_000) continue;
+    if (!quantity || !perTrade || perTrade > quantity) continue;
     if (orderType !== 'sell' && orderType !== 'buy') continue;
-    if (userStatus === 'offline') continue;
-    const tsMs = order.ts ? Date.parse(order.ts) : Date.now();
-    out.push({
+    if (userStatus !== 'ingame' && userStatus !== 'online') continue;
+    const unitPrice = rawPlat / perTrade;
+    const tsRaw = order.ts ?? order.updatedAt ?? order.createdAt;
+    const tsMs = tsRaw ? Date.parse(tsRaw) : Date.now();
+    const rawSeller =
+      typeof order.user?.id === 'string' && order.user.id.trim()
+        ? order.user.id.trim()
+        : typeof order.sellerId === 'string' && order.sellerId.trim()
+          ? order.sellerId.trim()
+          : typeof order.userId === 'string' && order.userId.trim()
+            ? order.userId.trim()
+            : undefined;
+    const normalized = {
       slug,
-      platinum: Number(platinum.toFixed(2)),
+      platinum: Number(unitPrice.toFixed(2)),
+      unitPrice,
+      packPlatinum: rawPlat,
       quantity,
+      perTrade,
       orderType,
       userStatus,
       ts: Number.isFinite(tsMs) ? new Date(tsMs).toISOString() : new Date().toISOString(),
-    });
+    };
+    if (rawSeller !== undefined) {
+      normalized.sellerId = rawSeller;
+    }
+    out.push(normalized);
   }
   return out;
 }
@@ -899,25 +967,20 @@ export function calculateOrderbookQuote(
 
   for (let idx = 0; idx < rawOrders.length; idx += 1) {
     const o = rawOrders[idx];
-    if (!o || typeof o !== 'object') continue;
-    if (o.visible === false) continue;
+    if (!isBaseVariantOrder(o)) continue;
 
-    const rawStatus = String(o.user?.status ?? o.userStatus ?? o.status ?? 'ingame').toLowerCase();
+    const rawStatus = String(o.user?.status ?? o.userStatus ?? o.status ?? 'ingame')
+      .trim()
+      .toLowerCase();
     const isIngame = rawStatus === 'ingame' || rawStatus === 'in_game';
     const isOnline = rawStatus === 'online';
     if (!isIngame && !isOnline) continue;
-
-    if (o.rank !== undefined && o.rank !== null && Number(o.rank) !== 0) continue;
-    if (o.amberStars !== undefined && o.amberStars !== null && Number(o.amberStars) !== 0) continue;
-    if (o.cyanStars !== undefined && o.cyanStars !== null && Number(o.cyanStars) !== 0) continue;
-    if (o.subtype !== undefined && o.subtype !== null && o.subtype !== '') continue;
-    if (o.charges !== undefined && o.charges !== null && Number(o.charges) !== 3) continue;
 
     const qty = parsePositiveInt(o.quantity ?? 1, 0, { min: 1, max: 99999 });
     const perTrade = parsePositiveInt(o.perTrade ?? 1, 0, { min: 1, max: 6 });
     if (!qty || !perTrade || perTrade > qty) continue;
 
-    const plat = Number(o.platinum ?? o.price);
+    const plat = Number(o.packPlatinum ?? o.platinum ?? o.price);
     if (!Number.isFinite(plat) || plat <= 0 || plat > 900_000) continue;
 
     const unitPrice = plat / perTrade;
@@ -929,7 +992,7 @@ export function calculateOrderbookQuote(
     }
     if (side !== 'sell') continue;
 
-    const sellerId = anonymizeSellerId(o.user?.id ?? o.sellerId ?? `idx_${idx}`, idx);
+    const sellerId = anonymizeSellerId(o.user?.id ?? o.sellerId ?? o.userId ?? `idx_${idx}`, idx);
     const status = isIngame ? 'ingame' : 'online';
     const sample = {
       sellerId,

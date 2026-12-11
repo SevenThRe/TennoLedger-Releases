@@ -314,11 +314,12 @@ export default function Help({onNavigate}:{onNavigate:(page:string)=>void}){
   if(!update)return;
   pendingUpdateRef.current=null;
   setPendingUpdate(null);
-  setInstalling(true);setUpdateError('');
+  setInstalling(true);setUpdateText('');setUpdateError('');
   try{
    await installApplicationUpdate(update,{portable});
+   if(aliveRef.current)setUpdateText('');
   }catch(e){
-   if(aliveRef.current)setUpdateError(safeUpdateError(e));
+   if(aliveRef.current){setUpdateText('');setUpdateError(safeUpdateError(e));}
   }finally{
    if(aliveRef.current)setInstalling(false);
   }

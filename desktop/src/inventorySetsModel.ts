@@ -1,10 +1,11 @@
 import type {InventoryViewPreferences} from './inventoryViewModel.ts';
+import {isInventoryAvailable} from './resourceDemand.ts';
 export function inventorySetResultWindow<T>(rows:readonly T[],fullInventoryExperienceEnabled:boolean,showAllMatches:boolean){
  const limited=!fullInventoryExperienceEnabled&&!showAllMatches&&rows.length>100;
  return {items:limited?rows.slice(0,100):rows,limited};
 }
 export type InventorySet={id:string;slug:string;parentId:string|null;name:string;imageUrl?:string;parts:{itemId:string;quantity:number;slug:string;ducats:number|null;countPolicy?:'count'|'unranked-instance';name?:string|null;imageUrl?:string}[]|null;unverifiedReason:string|null};
-export type InventorySetSnapshot={complete:boolean;counts:Record<string,number|null>;unrankedEquipmentCounts?:Record<string,number|null>|null};
+export type InventorySetSnapshot={complete:boolean;missingOwnedGroups?:string[]|null;counts:Record<string,number|null>;unrankedEquipmentCounts?:Record<string,number|null>|null};
 export function inventorySetState(set:InventorySet,snapshot:InventorySetSnapshot|null){
  const quantities=new Map<string,{quantity:number;ducats:number|null;countPolicy:'count'|'unranked-instance';name?:string|null;imageUrl?:string}>();
  for(const p of set.parts??[]){
@@ -12,8 +13,9 @@ export function inventorySetState(set:InventorySet,snapshot:InventorySetSnapshot
   if(!p.itemId||!Number.isSafeInteger(p.quantity)||p.quantity<=0||!Number.isSafeInteger(quantity)||!['count','unranked-instance'].includes(policy)||old&&old.countPolicy!==policy)return {parts:[],ready:null,completion:null,ducats:null};
   quantities.set(p.itemId,{quantity,ducats:old&&old.ducats!==p.ducats?null:p.ducats,countPolicy:policy,name:p.name,imageUrl:p.imageUrl});
  }
+ const inventoryAvailable=isInventoryAvailable(snapshot);
  const parts=[...quantities].map(([id,p])=>{
-  const aggregate=snapshot&&Object.hasOwn(snapshot.counts,id)?snapshot.counts[id]:snapshot?.complete?0:null;
+  const aggregate=snapshot&&Object.hasOwn(snapshot.counts,id)?snapshot.counts[id]:inventoryAvailable?0:null;
   let n=aggregate;
   if(p.countPolicy==='unranked-instance'){
    const exact=snapshot?.unrankedEquipmentCounts;
@@ -28,7 +30,9 @@ export function inventorySetState(set:InventorySet,snapshot:InventorySetSnapshot
  });
  const known=!!set.parts?.length&&parts.length>0&&parts.every(p=>p.owned!==null);
  const ready=known?Math.min(...parts.map(p=>Math.floor(p.owned!/p.quantity))):null;
- const completion=known?parts.filter(p=>p.owned!>=p.quantity).length/parts.length:null;
+ const totalUnits=known?parts.reduce((n,p)=>n+p.quantity,0):0;
+ const ownedUnits=known?parts.reduce((n,p)=>n+Math.min(p.owned!,p.quantity),0):0;
+ const completion=known&&totalUnits>0?ownedUnits/totalUnits:null;
  const ducats=set.parts?.length&&parts.every(p=>p.ducats!==null&&Number.isSafeInteger(p.ducats)&&p.ducats!>=0)?parts.reduce((n,p)=>n+p.quantity*p.ducats!,0):null;
  return {parts,ready:ready!==null&&Number.isSafeInteger(ready)?ready:null,completion,ducats:ducats!==null&&Number.isSafeInteger(ducats)?ducats:null};
 }

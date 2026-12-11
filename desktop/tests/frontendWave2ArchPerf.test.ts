@@ -587,6 +587,7 @@ test('AssistantDrawer isolates composer keystrokes from turn list renders and de
                     export const runAssistantTurnStream = async () => ({ text: '', cards: [], followUps: [], telemetry: { totalDurationMs: 1 } });
                     export const runBackgroundMemoryConsolidationLlm = async () => null;
                     export const fetchProviderModels = async () => ({ models: [], source: 'remote', fetchedAt: '' });
+                    export const createAssistantFetch = () => fetch;
                   `,
                 };
               case 'assistantMarketRuntime':
@@ -1303,6 +1304,7 @@ test('AssistantDrawer prunes truncated descendant forks in React state so later 
                     });
                     export const runBackgroundMemoryConsolidationLlm = async () => null;
                     export const fetchProviderModels = async () => ({ models: [], source: 'remote', fetchedAt: '' });
+                    export const createAssistantFetch = () => fetch;
                   `,
                 };
               case 'assistantMarketRuntime':
@@ -1340,6 +1342,7 @@ test('AssistantDrawer prunes truncated descendant forks in React state so later 
                     export const recordOrdisEmotionEvent = async () => ({ mood: 'idle', valence: 0, energy: 0.5, glitchIntensity: 0 });
                     export const subscribeOrdisMemoryAndEmotion = () => () => {};
                     export const getMemoryScopeEpoch = () => 1;
+                    export const isMemoryWriteStale = () => false;
                     export const getLastShipLog = () => null;
                     export const getLastAutoSleepReflectionAt = () => 0;
                     export const setLastAutoSleepReflectionAt = () => {};

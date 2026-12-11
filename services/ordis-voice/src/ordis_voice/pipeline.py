@@ -27,7 +27,9 @@ from .models import (
     VoiceMode,
 )
 from .parser import MarkupParseError, parse_markup, split_segments_for_streaming
-from .tts import TTSBackend, create_backend
+from .tts import TTSBackend, TTSError, create_backend
+
+DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024
 
 
 class VoicePipeline:
@@ -39,23 +41,62 @@ class VoicePipeline:
         backend: TTSBackend | None = None,
         *,
         cache_size: int = 64,
+        max_cache_bytes: int = DEFAULT_MAX_CACHE_BYTES,
     ) -> None:
         self.config = config
         self._owns_backend = backend is None
         self.backend: TTSBackend = create_backend(config) if backend is None else backend
         self._closed = False
+        self._backend_closed = False
         self._cache_size = max(0, int(cache_size))
+        self._max_cache_bytes = max(0, int(max_cache_bytes))
         self._wav_cache: OrderedDict[tuple[str, str, bool], bytes] = OrderedDict()
         self._stream_cache: OrderedDict[
             tuple[str, str, bool, int], tuple[SynthesisStreamFrame, ...]
         ] = OrderedDict()
+        self._lru_order: OrderedDict[tuple[str, tuple[object, ...]], int] = OrderedDict()
+        self._cache_bytes = 0
         self._cache_hits = 0
         self._cache_misses = 0
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise TTSError("VoicePipeline is closed")
+
+    @staticmethod
+    def _stream_frames_byte_size(frames: tuple[SynthesisStreamFrame, ...]) -> int:
+        return sum(len(frame.wav_bytes) for frame in frames)
+
+    def _remove_wav_entry(self, key: tuple[str, str, bool]) -> None:
+        self._wav_cache.pop(key, None)
+        removed_bytes = self._lru_order.pop(("wav", key), 0)
+        self._cache_bytes = max(0, self._cache_bytes - removed_bytes)
+
+    def _remove_stream_entry(self, key: tuple[str, str, bool, int]) -> None:
+        self._stream_cache.pop(key, None)
+        removed_bytes = self._lru_order.pop(("stream", key), 0)
+        self._cache_bytes = max(0, self._cache_bytes - removed_bytes)
+
+    def _evict_cache_to_limits(self) -> None:
+        while len(self._wav_cache) > self._cache_size:
+            oldest_key = next(iter(self._wav_cache))
+            self._remove_wav_entry(oldest_key)
+        while len(self._stream_cache) > self._cache_size:
+            oldest_key = next(iter(self._stream_cache))
+            self._remove_stream_entry(oldest_key)
+        while self._cache_bytes > self._max_cache_bytes and self._lru_order:
+            (kind, raw_key), _size = next(iter(self._lru_order.items()))
+            if kind == "wav":
+                self._remove_wav_entry(raw_key)  # type: ignore[arg-type]
+            else:
+                self._remove_stream_entry(raw_key)  # type: ignore[arg-type]
 
     def cache_stats(self) -> dict[str, int]:
         """Return current LRU synthesis cache statistics."""
         return {
             "capacity": self._cache_size,
+            "max_bytes": self._max_cache_bytes,
+            "bytes": self._cache_bytes,
             "wav_entries": len(self._wav_cache),
             "stream_entries": len(self._stream_cache),
             "hits": self._cache_hits,
@@ -66,35 +107,65 @@ class VoicePipeline:
         """Clear all cached synthesis audio entries."""
         self._wav_cache.clear()
         self._stream_cache.clear()
+        self._lru_order.clear()
+        self._cache_bytes = 0
 
-    def _wav_cache_get(self, key: tuple[str, str, bool]) -> bytes | None:
-        if self._cache_size <= 0:
+    def _wav_cache_peek(self, key: tuple[str, str, bool]) -> bytes | None:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
             return None
         cached = self._wav_cache.get(key)
         if cached is not None:
             self._wav_cache.move_to_end(key)
+            if ("wav", key) in self._lru_order:
+                self._lru_order.move_to_end(("wav", key))
             self._cache_hits += 1
+            return cached
+        return None
+
+    def _wav_cache_get(self, key: tuple[str, str, bool]) -> bytes | None:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
+            return None
+        cached = self._wav_cache_peek(key)
+        if cached is not None:
             return cached
         self._cache_misses += 1
         return None
 
     def _wav_cache_put(self, key: tuple[str, str, bool], wav_bytes: bytes) -> None:
-        if self._cache_size <= 0:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
+            return
+        entry_bytes = len(wav_bytes)
+        self._remove_wav_entry(key)
+        if entry_bytes > self._max_cache_bytes:
             return
         self._wav_cache[key] = wav_bytes
         self._wav_cache.move_to_end(key)
-        while len(self._wav_cache) > self._cache_size:
-            self._wav_cache.popitem(last=False)
+        self._lru_order[("wav", key)] = entry_bytes
+        self._lru_order.move_to_end(("wav", key))
+        self._cache_bytes += entry_bytes
+        self._evict_cache_to_limits()
 
-    def _stream_cache_get(
+    def _stream_cache_peek(
         self, key: tuple[str, str, bool, int]
     ) -> tuple[SynthesisStreamFrame, ...] | None:
-        if self._cache_size <= 0:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
             return None
         cached = self._stream_cache.get(key)
         if cached is not None:
             self._stream_cache.move_to_end(key)
+            if ("stream", key) in self._lru_order:
+                self._lru_order.move_to_end(("stream", key))
             self._cache_hits += 1
+            return cached
+        return None
+
+    def _stream_cache_get(
+        self, key: tuple[str, str, bool, int]
+    ) -> tuple[SynthesisStreamFrame, ...] | None:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
+            return None
+        cached = self._stream_cache_peek(key)
+        if cached is not None:
             return cached
         self._cache_misses += 1
         return None
@@ -102,12 +173,43 @@ class VoicePipeline:
     def _stream_cache_put(
         self, key: tuple[str, str, bool, int], frames: tuple[SynthesisStreamFrame, ...]
     ) -> None:
-        if self._cache_size <= 0:
+        if self._cache_size <= 0 or self._max_cache_bytes <= 0:
+            return
+        entry_bytes = self._stream_frames_byte_size(frames)
+        self._remove_stream_entry(key)
+        if entry_bytes > self._max_cache_bytes:
             return
         self._stream_cache[key] = frames
         self._stream_cache.move_to_end(key)
-        while len(self._stream_cache) > self._cache_size:
-            self._stream_cache.popitem(last=False)
+        self._lru_order[("stream", key)] = entry_bytes
+        self._lru_order.move_to_end(("stream", key))
+        self._cache_bytes += entry_bytes
+        self._evict_cache_to_limits()
+
+    def get_cached_wav(
+        self,
+        text: str,
+        *,
+        preset_name: str | None = None,
+        strict_markup: bool = False,
+    ) -> bytes | None:
+        """Return cached WAV bytes if present without triggering synthesis."""
+        self._ensure_open()
+        preset = self.config.get_preset(preset_name)
+        return self._wav_cache_peek((text, preset.name, strict_markup))
+
+    def get_cached_stream(
+        self,
+        text: str,
+        *,
+        preset_name: str | None = None,
+        strict_markup: bool = False,
+        max_chars: int = 80,
+    ) -> tuple[SynthesisStreamFrame, ...] | None:
+        """Return cached stream frames if present without triggering synthesis."""
+        self._ensure_open()
+        preset = self.config.get_preset(preset_name)
+        return self._stream_cache_peek((text, preset.name, strict_markup, max_chars))
 
     async def __aenter__(self) -> Self:
         return self
@@ -121,12 +223,11 @@ class VoicePipeline:
         await self.aclose()
 
     async def aclose(self, *, close_backend: bool = False) -> None:
-        """Close the underlying TTS backend if owned or explicitly requested."""
-        if self._closed:
-            return
-        if self._owns_backend or close_backend:
+        """Mark the pipeline closed and close the backend if owned or explicitly requested."""
+        self._closed = True
+        if not self._backend_closed and (self._owns_backend or close_backend):
+            self._backend_closed = True
             await self.backend.aclose()
-            self._closed = True
 
     def _prepare_segments(
         self,
@@ -216,6 +317,7 @@ class VoicePipeline:
         strict_markup: bool = False,
     ) -> AudioBuffer:
         """Synthesize full markup text into a mastered AudioBuffer."""
+        self._ensure_open()
         preset, segments = self._prepare_segments(
             text,
             preset_name=preset_name,
@@ -249,6 +351,7 @@ class VoicePipeline:
         strict_markup: bool = False,
     ) -> tuple[bytes, bool]:
         """Synthesize markup text and return `(wav_bytes, cache_hit)`."""
+        self._ensure_open()
         preset = self.config.get_preset(preset_name)
         cache_key = (text, preset.name, strict_markup)
         cached = self._wav_cache_get(cache_key)
@@ -285,8 +388,10 @@ class VoicePipeline:
         preset_name: str | None = None,
         strict_markup: bool = False,
         max_chars: int = 80,
+        segment_semaphore: asyncio.Semaphore | None = None,
     ) -> AsyncIterator[SynthesisStreamFrame]:
         """Yield ready-to-play WAV frames for streaming synthesis."""
+        self._ensure_open()
         preset, chunks = self.prepare_stream_segments(
             text,
             preset_name=preset_name,
@@ -306,50 +411,59 @@ class VoicePipeline:
         prev_mode: VoiceMode | None = None
 
         for seg in chunks:
-            if prev_mode is not None and prev_mode != seg.mode and preset.transition.enabled:
-                zap = await asyncio.to_thread(
-                    generate_transition_zap,
-                    self.config.sample_rate,
-                    preset.transition,
-                    seed=self.config.dsp_seed + 1000 + seg.index,
-                )
-                if zap.num_samples > 0:
-                    limited_zap, zap_wav = await asyncio.to_thread(
-                        self._limit_and_encode_sync,
-                        zap,
-                        preset.mastering.limiter_ceiling_db,
+            zap_frame: SynthesisStreamFrame | None = None
+            if segment_semaphore is not None:
+                await segment_semaphore.acquire()
+            try:
+                if prev_mode is not None and prev_mode != seg.mode and preset.transition.enabled:
+                    zap = await asyncio.to_thread(
+                        generate_transition_zap,
+                        self.config.sample_rate,
+                        preset.transition,
+                        seed=self.config.dsp_seed + 1000 + seg.index,
                     )
-                    zap_frame = SynthesisStreamFrame(
-                        index=frame_index,
-                        mode=seg.mode,
-                        text="",
-                        sample_rate=limited_zap.sample_rate,
-                        duration_sec=limited_zap.duration_sec,
-                        wav_bytes=zap_wav,
-                        is_transition=True,
-                    )
-                    produced.append(zap_frame)
-                    yield zap_frame
-                    frame_index += 1
+                    if zap.num_samples > 0:
+                        limited_zap, zap_wav = await asyncio.to_thread(
+                            self._limit_and_encode_sync,
+                            zap,
+                            preset.mastering.limiter_ceiling_db,
+                        )
+                        zap_frame = SynthesisStreamFrame(
+                            index=frame_index,
+                            mode=seg.mode,
+                            text="",
+                            sample_rate=limited_zap.sample_rate,
+                            duration_sec=limited_zap.duration_sec,
+                            wav_bytes=zap_wav,
+                            is_transition=True,
+                        )
+                        produced.append(zap_frame)
+                        frame_index += 1
 
-            leveled = await self._render_segment(seg, preset)
-            limited, seg_wav = await asyncio.to_thread(
-                self._limit_and_encode_sync,
-                leveled,
-                preset.mastering.limiter_ceiling_db,
-            )
-            seg_frame = SynthesisStreamFrame(
-                index=frame_index,
-                mode=seg.mode,
-                text=seg.text,
-                sample_rate=limited.sample_rate,
-                duration_sec=limited.duration_sec,
-                wav_bytes=seg_wav,
-                is_transition=False,
-            )
-            produced.append(seg_frame)
+                leveled = await self._render_segment(seg, preset)
+                limited, seg_wav = await asyncio.to_thread(
+                    self._limit_and_encode_sync,
+                    leveled,
+                    preset.mastering.limiter_ceiling_db,
+                )
+                seg_frame = SynthesisStreamFrame(
+                    index=frame_index,
+                    mode=seg.mode,
+                    text=seg.text,
+                    sample_rate=limited.sample_rate,
+                    duration_sec=limited.duration_sec,
+                    wav_bytes=seg_wav,
+                    is_transition=False,
+                )
+                produced.append(seg_frame)
+                frame_index += 1
+            finally:
+                if segment_semaphore is not None:
+                    segment_semaphore.release()
+
+            if zap_frame is not None:
+                yield zap_frame
             yield seg_frame
-            frame_index += 1
             prev_mode = seg.mode
 
         if produced:

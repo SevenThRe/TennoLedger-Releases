@@ -10,7 +10,7 @@ export function buildParentIndex(items:Iterable<UpstreamItem>):Map<string,Upstre
  for(const item of items){
   names.set(item.id,item.name);
   const parts=item.recipe?.parts;
-  if(!parts?.length)continue;
+  if(!parts?.length||parts.some(p=>p.itemId.endsWith('ResourceBlueprint')))continue;
   // Merge repeated parts on a single parent recipe (e.g. Akbolto requires 2x Bolto).
   const consumed=new Map<string,number>();
   for(const part of parts){

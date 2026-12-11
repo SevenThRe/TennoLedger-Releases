@@ -140,7 +140,7 @@ export function createWikiRagServer(options = {}) {
   const upstreamTimeoutMs = parsePositiveInt(options.upstreamTimeoutMs, 20_000);
   const fetchImpl = options.fetchImpl ?? null;
   const httpsRequestImpl = options.httpsRequestImpl;
-  const dnsLookupImpl = options.dnsLookup ?? (fetchImpl ? null : defaultDnsLookup);
+  const dnsLookupImpl = options.dnsLookup ?? defaultDnsLookup;
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 

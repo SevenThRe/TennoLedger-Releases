@@ -1,6 +1,6 @@
 import {reserveCraftingStock,type CraftStock,type SaleRecipe} from './saleCrafting.ts';
 import {craftingProgress} from './craftingProgress.ts';
-import type {DemandSnapshot} from './resourceDemand.ts';
+import {isInventoryAvailable,type DemandSnapshot} from './resourceDemand.ts';
 
 type SaleItem={id:string;maxRank?:number};
 /** Reference InventoryHelpers completion rules, with explicit unknown capture states. */
@@ -31,9 +31,10 @@ export function saleSnapshot<T extends CraftStock>(rows:readonly T[],recipes:rea
   remaining.set(row.id,rem-take);
   return {...row,owned:row.owned-take};
  });
+ const inventoryAvailable=isInventoryAvailable(snapshot);
  const count=(id:string)=>{
   const n=snapshot?.counts[id];
-  return n===undefined?(snapshot?.complete?0:null):Number.isSafeInteger(n)&&n>=0?n:null;
+  return n===undefined?(inventoryAvailable?0:null):Number.isSafeInteger(n)&&n>=0?n:null;
  };
- return reserveCraftingStock(available,snapshot?.complete?recipes:null,r=>saleGoalCompleted(r.id,items,snapshot,onlyFavorites),count,pending,pendingCounts);
+ return reserveCraftingStock(available,inventoryAvailable?recipes:null,r=>saleGoalCompleted(r.id,items,snapshot,onlyFavorites),count,pending,pendingCounts);
 }

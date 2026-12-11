@@ -7,14 +7,14 @@ export function readInventoryView(raw:string|null):InventoryViewPreferences{
 }
 export type InventorySortRow={id:string;name:string;amount:number|null;price:number|null;ducats:number|null;completion:number|null};
 const valid=(n:number|null)=>n!==null&&Number.isFinite(n)&&n>=0;
-/** Reference InventoryHelpers uses the share of component kinds whose required quantity is met. */
+/** Weight completion by required part units so multi-unit components show partial progress cleanly. */
 export function inventoryCompletion(parts:readonly {itemId:string;quantity:number}[]|undefined,count:(id:string)=>number|null):number|null{
  if(!parts?.length)return null;
  const quantities=new Map<string,number>();
  for(const part of parts){if(!Number.isSafeInteger(part.quantity)||part.quantity<=0)return null;const total=(quantities.get(part.itemId)??0)+part.quantity;if(!part.itemId||!Number.isSafeInteger(total))return null;quantities.set(part.itemId,total);}
- let satisfied=0;
- for(const [id,needed] of quantities){const n=count(id);if(!valid(n))return null;if(n!>=needed)satisfied++;}
- return satisfied/quantities.size;
+ let totalUnits=0,ownedUnits=0;
+ for(const [id,needed] of quantities){const n=count(id);if(!valid(n))return null;totalUnits+=needed;ownedUnits+=Math.min(n!,needed);}
+ return totalUnits>0?ownedUnits/totalUnits:null;
 }
 export function inventoryScore(row:InventorySortRow,order:InventoryOrder):number|null{
  if(order==='ducanator')return valid(row.ducats)&&valid(row.price)?Math.fround(row.ducats!)/Math.max(row.price!,0.0001):null;

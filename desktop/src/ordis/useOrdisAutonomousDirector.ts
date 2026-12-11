@@ -196,13 +196,16 @@ import type { Relic } from '../relicModel';
 import {
   FORMA_BLUEPRINT_ID,
   buildIntactChanceMap,
+  buildIntactChanceRangeMap,
   collectParentBlueprintIds,
   isRelicRewardInFoundry,
   mergeRelicRewardPrices,
   rankRelicRewardChoices,
+  type IntactChanceRange,
   type LiveRewardQuoteLike,
   type RelicRewardCandidate,
 } from '../relicRewardAdvisorModel';
+import { isInventoryAvailable } from '../resourceDemand';
 import { rewardPrices } from '../rewardPrices';
 import type { LiveCollection } from '../useCollectionSnapshot';
 import type { TodoSummaryCounts } from '../useTodos';
@@ -290,6 +293,7 @@ type RelicAdvisorStaticData = {
   slugs: Record<string, string>;
   ducats: Record<string, number | null>;
   intactChances: Record<string, number>;
+  intactChanceRanges: Record<string, IntactChanceRange>;
 };
 
 let relicAdvisorStaticPromise: Promise<RelicAdvisorStaticData> | null = null;
@@ -309,10 +313,11 @@ function loadRelicAdvisorStaticData(): Promise<RelicAdvisorStaticData> {
       const slugs = Object.fromEntries(rewards.filter(w => w.marketSlug).map(w => [w.id, w.marketSlug!]));
       const ducats = Object.fromEntries(rewards.map(w => [w.id, w.ducats ?? null]));
       const intactChances = buildIntactChanceMap(relics);
+      const intactChanceRanges = buildIntactChanceRangeMap(relics);
       if (items.size === 0) {
         relicAdvisorStaticPromise = null;
       }
-      return { items, sets, slugs, ducats, intactChances };
+      return { items, sets, slugs, ducats, intactChances, intactChanceRanges };
     });
   }
   return relicAdvisorStaticPromise;
@@ -4839,8 +4844,9 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           itemId,
           parentBlueprintIds,
         });
+        const inventoryReady = isInventoryAvailable(snapshot);
         const parentOwnedCount = parentId
-          ? (snapshot?.counts[parentId] ?? (snapshot?.complete ? 0 : null))
+          ? (snapshot?.counts[parentId] ?? (inventoryReady ? 0 : null))
           : null;
         const parentRank =
           parentId &&
@@ -4849,7 +4855,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
             ? snapshot.ranks[parentId]
             : null;
         const partOwnedCount = itemId
-          ? (snapshot?.counts[itemId] ?? (snapshot?.complete ? 0 : null))
+          ? (snapshot?.counts[itemId] ?? (inventoryReady ? 0 : null))
           : null;
         const partNeededCount = set?.parts?.find(p => p.itemId === itemId)?.quantity ?? 1;
         const qtyPrefix = typeof c.quantity === 'number' && c.quantity > 1 ? `${c.quantity}× ` : '';
@@ -4873,6 +4879,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
           price: itemId ? (mergedPrices[itemId] ?? null) : null,
           ducats: itemId ? (staticData.ducats[itemId] ?? null) : null,
           intactChance: itemId ? (staticData.intactChances[itemId] ?? null) : null,
+          intactChanceRange: itemId ? (staticData.intactChanceRanges[itemId] ?? null) : null,
         };
       });
 

@@ -510,11 +510,18 @@ export function computeSlotDrain(params: {
     return { effectiveDrain: raw, match: 'neutral' };
   }
 
+  if (
+    (slotPolarity === 'universal' && modPolarity === 'umbra') ||
+    (modPolarity === 'universal' && slotPolarity === 'umbra')
+  ) {
+    return { effectiveDrain: raw, match: 'neutral' };
+  }
+
   const matches =
     slotPolarity === modPolarity ||
     slotPolarity === 'universal' ||
-    (isBonusSlot && slotPolarity === 'aura') ||
-    (slotKind === 'aura' && modPolarity === 'aura');
+    modPolarity === 'universal' ||
+    (isBonusSlot && (slotPolarity === 'aura' || modPolarity === 'aura'));
 
   if (matches) {
     return {
@@ -888,6 +895,15 @@ const EXPLICIT_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
   'critical delay': 'point_strike',
   'critical deceleration': 'blunderbuss',
   'creeping bullseye': 'pistol_gambit',
+  'parasitic vitality': 'vitality',
+  'spectral serration': 'serration',
+  'galvanized scope': 'argon_scope',
+  'galvanized crosshairs': 'hydraulic_crosshairs',
+  'galvanized reflex': 'corrupt_charge',
+  'galvanized elementalist': 'melee_elementalist',
+  'galvanized shot': 'sure_shot',
+  'galvanized savvy': 'shotgun_savvy',
+  'galvanized acceleration': 'fatal_acceleration',
 };
 
 const BASE_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
@@ -937,10 +953,19 @@ const BASE_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
   'chilling grasp': 'chilling_grasp',
   convulsion: 'convulsion',
   'deep freeze': 'deep_freeze',
+  'argon scope': 'argon_scope',
+  'hydraulic crosshairs': 'hydraulic_crosshairs',
+  'corrupt charge': 'corrupt_charge',
+  'melee elementalist': 'melee_elementalist',
+  'sure shot': 'sure_shot',
+  'shotgun savvy': 'shotgun_savvy',
+  'fatal acceleration': 'fatal_acceleration',
 };
 
 const MOD_VARIANT_PREFIX_RE =
   /^(?:primed|umbral|archon|galvanized|amalgam|sacrificial|flawed)\s+/i;
+
+const FACTION_MOD_RE = /^(?:primed\s+)?((?:bane\s+of|cleanse|expel|smite)\s+[a-z]+)$/;
 
 export function getModExclusionFamily(nameEn: string): string | null {
   if (!nameEn || typeof nameEn !== 'string') return null;
@@ -953,6 +978,11 @@ export function getModExclusionFamily(nameEn: string): string | null {
 
   const explicit = EXPLICIT_MOD_EXCLUSION_FAMILIES[normalized];
   if (explicit) return explicit;
+
+  const factionMatch = normalized.match(FACTION_MOD_RE);
+  if (factionMatch) {
+    return factionMatch[1].replace(/\s+/g, '_');
+  }
 
   const stripped = normalized.replace(MOD_VARIANT_PREFIX_RE, '').trim();
   return BASE_MOD_EXCLUSION_FAMILIES[stripped] ?? null;
@@ -2617,10 +2647,18 @@ export function computeLoadoutStatSummary(
       electricity: 0,
       toxin: 0,
     };
+    const moddedElemPctByKind: Record<'heat' | 'cold' | 'electricity' | 'toxin', number> = {
+      heat: 0,
+      cold: 0,
+      electricity: 0,
+      toxin: 0,
+    };
 
     const pushElement = (kind: 'heat' | 'cold' | 'electricity' | 'toxin', pct: number) => {
+      if (pct <= 0) return;
       elementalPctTotal += pct;
-      elemPctByKind[kind] += Math.max(0, pct);
+      elemPctByKind[kind] += pct;
+      moddedElemPctByKind[kind] += pct;
       if (!elemOrder.includes(kind)) elemOrder.push(kind);
     };
 
@@ -2808,7 +2846,13 @@ export function computeLoadoutStatSummary(
     const baseStatsKnown = realDmg !== undefined || realCc !== undefined;
 
     let baseDmg = realDmg !== undefined ? Math.round(realDmg * 10) / 10 : 100;
+    const hasValenceBonus = Boolean(options?.valenceBonus && options.valenceBonus.pct > 0);
     if (options?.valenceBonus && options.valenceBonus.pct > 0) {
+      if (!hasRealBreakdown) {
+        rawBreakdown.impact = (baseDmg * 20) / 100;
+        rawBreakdown.puncture = (baseDmg * 30) / 100;
+        rawBreakdown.slash = (baseDmg * 50) / 100;
+      }
       const clampedValence = Math.max(25, Math.min(60, options.valenceBonus.pct));
       const valenceAdded = Math.round(baseDmg * (clampedValence / 100) * 100) / 100;
       rawBreakdown[options.valenceBonus.element] =
@@ -2907,7 +2951,7 @@ export function computeLoadoutStatSummary(
     const statusChancePct = Math.max(0, Math.round(baseSc * (1 + statusChancePctBonus / 100) * 10) / 10);
 
     const ipsExtraFrac =
-      hasRealBreakdown
+      hasRealBreakdown || hasValenceBonus
         ? (innateIpsRatio.impact * Math.max(-100, ipsPctBonus.impact) +
             innateIpsRatio.puncture * Math.max(-100, ipsPctBonus.puncture) +
             innateIpsRatio.slash * Math.max(-100, ipsPctBonus.slash)) /
@@ -2934,17 +2978,28 @@ export function computeLoadoutStatSummary(
       templateId !== 'melee' && vigilanteCount > 0 ? vigilanteCount * 0.05 * (critMultiplier - 1) : 0;
     const avgCritMult = Math.round((critProfile.expectedMultiplier + vigilanteUpgradeBonus) * 100) / 100;
 
-    const ipsWeightsForProcs = hasRealBreakdown
-      ? {
-          impact: innateIpsRatio.impact * Math.max(0, 1 + ipsPctBonus.impact / 100),
-          puncture: innateIpsRatio.puncture * Math.max(0, 1 + ipsPctBonus.puncture / 100),
-          slash: innateIpsRatio.slash * Math.max(0, 1 + ipsPctBonus.slash / 100),
-        }
-      : { impact: 20, puncture: 30, slash: 50 };
+    const ipsWeightsForProcs =
+      hasRealBreakdown || hasValenceBonus
+        ? {
+            impact: innateIpsRatio.impact * Math.max(0, 1 + ipsPctBonus.impact / 100),
+            puncture: innateIpsRatio.puncture * Math.max(0, 1 + ipsPctBonus.puncture / 100),
+            slash: innateIpsRatio.slash * Math.max(0, 1 + ipsPctBonus.slash / 100),
+          }
+        : { impact: 20, puncture: 30, slash: 50 };
+
+    const actualIpsPct =
+      ipsWeightsForProcs.impact + ipsWeightsForProcs.puncture + ipsWeightsForProcs.slash;
+    const elementalBonusesForProcs =
+      (hasRealBreakdown || hasValenceBonus) && actualIpsPct > 0
+        ? combinedElementBonuses.map(entry => ({
+            ...entry,
+            pct: (entry.pct / actualIpsPct) * 100,
+          }))
+        : combinedElementBonuses;
 
     const procDist = computeStatusProcDistribution({
       ipsWeights: ipsWeightsForProcs,
-      elementalBonuses: combinedElementBonuses,
+      elementalBonuses: elementalBonusesForProcs,
       statusChancePct,
       multishotMult,
       fireRate: effectiveFireRate,
@@ -3002,9 +3057,9 @@ export function computeLoadoutStatSummary(
 
     const modBaseHit = baseDmg * Math.max(0.2, coDamage.dotTickMultiplier) * avgCritMult;
     const slashBleedDps = procDist.slashBleedProcsPerSecond * (0.35 * modBaseHit) * 6;
-    const heatElemMult = 1 + (elemPctByKind.heat ?? 0) / 100;
-    const toxinElemMult = 1 + (elemPctByKind.toxin ?? 0) / 100;
-    const elecElemMult = 1 + (elemPctByKind.electricity ?? 0) / 100;
+    const heatElemMult = 1 + (moddedElemPctByKind.heat ?? 0) / 100;
+    const toxinElemMult = 1 + (moddedElemPctByKind.toxin ?? 0) / 100;
+    const elecElemMult = 1 + (moddedElemPctByKind.electricity ?? 0) / 100;
     const heatDotDps =
       procDist.heatProcsPerSecond * (0.5 * modBaseHit * heatElemMult) * 6 * armorMitigation.effectiveDamageMultiplier;
     const toxinDotDps =
@@ -3205,15 +3260,38 @@ function fromBase64Url(encoded: string): string {
 
 export function encodeLoadoutShareCode(draft: LoadoutDraft): string {
   const compactSlots: [number, string, number, string?][] = [];
+  const customRivens: [number, string, string, number, [string, number, number][]][] = [];
   for (const s of draft.slots) {
-    if (!s.itemId && s.slotPolarity === 'none') continue;
+    if (!s.itemId && !s.customRiven && s.slotPolarity === 'none') continue;
     const pol = POLARITY_TO_SHORT[s.slotPolarity] || '';
     compactSlots.push(
       pol
         ? [s.slotIndex, s.itemId ?? '', s.targetRank, pol]
         : [s.slotIndex, s.itemId ?? '', s.targetRank],
     );
+    if (s.slotKind === 'main' && s.customRiven) {
+      const rPol = s.customRiven.polarity ? POLARITY_TO_SHORT[s.customRiven.polarity] || '' : '';
+      const rRank =
+        typeof s.customRiven.rank === 'number' && Number.isFinite(s.customRiven.rank)
+          ? Math.max(0, Math.min(8, Math.round(s.customRiven.rank)))
+          : 8;
+      const attrs: [string, number, number][] = (s.customRiven.attributes ?? [])
+        .filter(a => a && typeof a.slug === 'string' && a.slug.trim() && Number.isFinite(a.value))
+        .slice(0, 4)
+        .map(a => [a.slug.trim(), a.value, a.positive ? 1 : 0]);
+      customRivens.push([
+        s.slotIndex,
+        (s.customRiven.name ?? '').trim().slice(0, 60),
+        rPol,
+        rRank,
+        attrs,
+      ]);
+    }
   }
+  const customShards: [string, number, string][] = (draft.customShards ?? [])
+    .filter(sh => sh && typeof sh.color === 'string' && typeof sh.effectKey === 'string' && sh.effectKey.trim())
+    .slice(0, 5)
+    .map(sh => [sh.color, sh.tau ? 1 : 0, sh.effectKey.trim().slice(0, 40)]);
   const payload = {
     v: 1,
     eq: draft.equipmentId,
@@ -3221,6 +3299,8 @@ export function encodeLoadoutShareCode(draft: LoadoutDraft): string {
     ...(draft.hasCatalystOrReactor ? {} : { o: 0 }),
     ...(draft.valenceBonus ? { vb: [draft.valenceBonus.element, draft.valenceBonus.pct] } : {}),
     ...(draft.helminth ? { hm: [draft.helminth.replacedSlot, draft.helminth.abilityName] } : {}),
+    ...(customShards.length > 0 ? { cs: customShards } : {}),
+    ...(customRivens.length > 0 ? { cr: customRivens } : {}),
     ...(draft.tags && draft.tags.length > 0 ? { tg: draft.tags.slice(0, 6) } : {}),
     ...(draft.notes?.trim() ? { nt: draft.notes.trim().slice(0, 500) } : {}),
     s: compactSlots,
@@ -3245,6 +3325,8 @@ export function decodeLoadoutShareCode(
       o?: unknown;
       vb?: unknown;
       hm?: unknown;
+      cs?: unknown;
+      cr?: unknown;
       tg?: unknown;
       nt?: unknown;
       s?: unknown;
@@ -3278,6 +3360,75 @@ export function decodeLoadoutShareCode(
           if (allowed) {
             targetSlot.slotPolarity = decodedPolarity;
           }
+        }
+      }
+    }
+    if (Array.isArray(parsed.cr)) {
+      for (const entry of parsed.cr) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'number') continue;
+        const targetSlot = slots.find(s => s.slotIndex === entry[0] && s.slotKind === 'main');
+        if (!targetSlot) continue;
+        const rawAttrs = Array.isArray(entry[4]) ? entry[4] : [];
+        const attributes: LoadoutCustomRivenAttr[] = [];
+        for (const rawAttr of rawAttrs.slice(0, 4)) {
+          if (
+            Array.isArray(rawAttr) &&
+            typeof rawAttr[0] === 'string' &&
+            rawAttr[0].trim() &&
+            typeof rawAttr[1] === 'number' &&
+            Number.isFinite(rawAttr[1])
+          ) {
+            attributes.push({
+              slug: rawAttr[0].trim(),
+              value: rawAttr[1],
+              positive: Boolean(rawAttr[2]),
+            });
+          }
+        }
+        const rawPol = typeof entry[2] === 'string' ? entry[2] : '';
+        const polarity =
+          rawPol && Object.hasOwn(SHORT_TO_POLARITY, rawPol)
+            ? SHORT_TO_POLARITY[rawPol]
+            : normalizePolarity(rawPol);
+        const rank =
+          typeof entry[3] === 'number' && Number.isFinite(entry[3])
+            ? Math.max(0, Math.min(8, Math.round(entry[3])))
+            : 8;
+        const name = typeof entry[1] === 'string' && entry[1].trim() ? entry[1].trim().slice(0, 60) : undefined;
+        targetSlot.itemId = null;
+        targetSlot.rivenId = null;
+        targetSlot.targetRank = rank;
+        targetSlot.customRiven = {
+          ...(name ? { name } : {}),
+          ...(polarity !== 'none' ? { polarity } : {}),
+          rank,
+          attributes,
+        };
+      }
+    }
+    const validShardColors = new Set<LoadoutCustomShard['color']>([
+      'red',
+      'yellow',
+      'blue',
+      'green',
+      'orange',
+      'purple',
+    ]);
+    const customShards: LoadoutCustomShard[] = [];
+    if (Array.isArray(parsed.cs)) {
+      for (const rawShard of parsed.cs.slice(0, 5)) {
+        if (
+          Array.isArray(rawShard) &&
+          typeof rawShard[0] === 'string' &&
+          validShardColors.has(rawShard[0] as LoadoutCustomShard['color']) &&
+          typeof rawShard[2] === 'string' &&
+          rawShard[2].trim()
+        ) {
+          customShards.push({
+            color: rawShard[0] as LoadoutCustomShard['color'],
+            tau: Boolean(rawShard[1]),
+            effectKey: rawShard[2].trim().slice(0, 40),
+          });
         }
       }
     }
@@ -3339,6 +3490,7 @@ export function decodeLoadoutShareCode(
       hasCatalystOrReactor: parsed.o !== 0,
       ...(valenceBonus ? { valenceBonus } : {}),
       ...(helminth ? { helminth } : {}),
+      ...(customShards.length > 0 ? { customShards } : {}),
       ...(tags && tags.length > 0 ? { tags } : {}),
       ...(notes ? { notes } : {}),
       sourceLabel: en ? 'Share code import' : '分享码导入',

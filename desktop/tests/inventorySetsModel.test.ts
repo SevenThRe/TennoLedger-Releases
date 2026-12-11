@@ -15,7 +15,7 @@ test('set count divides actual tradeable part counts by required quantities, nev
  const a=inventorySetState(set,{complete:true,counts:{barrel:5,blueprint:3,builtWeapon:999}});
  assert.equal(a.ready,2);assert.equal(a.completion,1);assert.equal(a.ducats,55);
  assert.equal(inventorySetState(set,{complete:true,counts:{builtWeapon:999}}).ready,0);
- assert.equal(inventorySetState(set,{complete:true,counts:{barrel:1,blueprint:3}}).completion,0.5);
+ assert.equal(inventorySetState(set,{complete:true,counts:{barrel:1,blueprint:3}}).completion,2/3);
 });
 test('unknown components and partial inventories stay unknown rather than zero or complete',()=>{
  assert.equal(inventorySetState({...set,parts:null},{complete:true,counts:{}}).ready,null);

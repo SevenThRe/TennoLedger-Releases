@@ -281,9 +281,9 @@ fn n(v: &Value, k: &str) -> Option<u32> {
 pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
     let cat = riven_catalog();
     let mut seen = BTreeSet::new();
-    let mut out = vec![];
+    let mut out: Vec<OwnedRiven> = vec![];
     for group in ["Upgrades", "RawUpgrades"] {
-        for e in input[group].as_array().into_iter().flatten() {
+        for (idx, e) in input[group].as_array().into_iter().flatten().enumerate() {
             let Some(kind) = e["ItemType"].as_str() else {
                 continue;
             };
@@ -299,12 +299,42 @@ pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
                 .as_str()
                 .or_else(|| e["ItemId"]["$oid"].as_str())
                 .or_else(|| e["ItemId"]["oid"].as_str())
-                .or_else(|| e["ItemId"]["OID"].as_str());
-            let id = item_id
+                .or_else(|| e["ItemId"]["OID"].as_str())
+                .filter(|s| !s.is_empty());
+            let qty = if group == "Upgrades" {
+                1
+            } else {
+                e["ItemCount"]
+                    .as_u64()
+                    .or_else(|| e["ItemCount"].as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    .unwrap_or(0)
+            };
+            let base_id = item_id
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{kind}%%PREVEILED"));
+            let mut id = base_id.clone();
             if !seen.insert(id.clone()) {
-                continue;
+                if item_id.is_none() && (group == "RawUpgrades" || !fp.is_object()) {
+                    if let Some(existing) = out.iter_mut().find(|r| r.id == base_id) {
+                        if group == "RawUpgrades" && (existing.quantity == 0 || qty == 0) {
+                            // Never let a valid stack mask a missing/zero broken ItemCount.
+                            existing.quantity = 0;
+                        } else {
+                            existing.quantity = existing
+                                .quantity
+                                .checked_add(qty)
+                                .unwrap_or(1_000_000_001);
+                        }
+                    }
+                    continue;
+                }
+                if item_id.is_none() && group == "Upgrades" && fp.is_object() {
+                    // Distinct unveiled / challenge-bearing cards without ItemId must not be collapsed.
+                    id = format!("{kind}%%PREVEILED#{idx}");
+                    seen.insert(id.clone());
+                } else {
+                    continue;
+                }
             }
             let invalid_fingerprint = !kind.contains("/Raw") && !fp.is_object();
             let veiled = !fp["challenge"].is_null() || kind.contains("/Raw");
@@ -340,7 +370,7 @@ pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
                 // Upgrades contains individual owned instances; ItemCount is not a stack size.
                 // A raw stack must supply its count. Zero is an invalid sentinel rejected
                 // by validate; never fabricate an owned card from a missing/broken count.
-                quantity: if group == "Upgrades" { 1 } else { e["ItemCount"].as_u64().unwrap_or(0) },
+                quantity: qty,
                 challenge: veiled.then(||veiled_challenge(&fp,t,kind.contains("/Raw"))),
                 weapon_previews: vec![],
             };
@@ -670,22 +700,71 @@ mod tests {
     }
     #[test]
     fn raw_stack_counts_must_be_explicit_positive_integers() {
-        for count in [Value::Null, serde_json::json!("4"), serde_json::json!(-1),
-            serde_json::json!(1.5), serde_json::json!(true), serde_json::json!(0),
-            serde_json::json!(1_000_000_001u64)] {
+        for count in [Value::Null, serde_json::json!("0"), serde_json::json!("bad"),
+            serde_json::json!(-1), serde_json::json!(1.5), serde_json::json!(true),
+            serde_json::json!(0), serde_json::json!(1_000_000_001u64)] {
             let mut entry = serde_json::json!({"ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod"});
             if !count.is_null() { entry["ItemCount"] = count; }
             let rows = normalize(&serde_json::json!({"RawUpgrades":[entry]}));
             assert_eq!(rows.len(), 1);
             assert_eq!(validate(&rows).unwrap_err(), "ERR::RIVEN_QUANTITY_INVALID");
         }
-        for count in [1, 4, 1_000_000_000u64] {
+        for (count, expected) in [
+            (serde_json::json!(1), 1),
+            (serde_json::json!(4), 4),
+            (serde_json::json!("4"), 4),
+            (serde_json::json!(1_000_000_000u64), 1_000_000_000),
+        ] {
             let rows = normalize(&serde_json::json!({"RawUpgrades":[{
                 "ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod", "ItemCount":count
             }]}));
-            assert_eq!(rows[0].quantity, count);
+            assert_eq!(rows[0].quantity, expected);
             validate(&rows).unwrap();
         }
+    }
+    #[test]
+    fn empty_item_ids_become_preveiled_and_accumulate_quantities() {
+        let input = serde_json::json!({
+            "Upgrades": [
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare","ItemId":"","UpgradeFingerprint":"broken"},
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare","ItemId":{"$oid":""},"UpgradeFingerprint":"broken"}
+            ],
+            "RawUpgrades": [
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod","ItemId":"","ItemCount":"3"},
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod","ItemId":{"$oid":""},"ItemCount":4}
+            ]
+        });
+        let rows = normalize(&input);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare%%PREVEILED");
+        assert_eq!(rows[0].quantity, 2);
+        assert_eq!(rows[1].id, "/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod%%PREVEILED");
+        assert_eq!(rows[1].quantity, 7);
+        validate(&rows).unwrap();
+    }
+    #[test]
+    fn zero_raw_stack_is_never_masked_and_distinct_upgrades_keep_entries() {
+        let masked_zero = serde_json::json!({
+            "RawUpgrades": [
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod","ItemCount":0},
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/RawRifleRandomMod","ItemCount":4}
+            ]
+        });
+        let rows = normalize(&masked_zero);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].quantity, 0);
+        assert_eq!(validate(&rows).unwrap_err(), "ERR::RIVEN_QUANTITY_INVALID");
+
+        let distinct_upgrades = serde_json::json!({
+            "Upgrades": [
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare","UpgradeFingerprint":"{\"lvl\":0}"},
+                {"ItemType":"/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare","UpgradeFingerprint":"{\"lvl\":8}"}
+            ]
+        });
+        let urows = normalize(&distinct_upgrades);
+        assert_eq!(urows.len(), 2);
+        assert_eq!(urows[0].rank, 0);
+        assert_eq!(urows[1].rank, 8);
     }
     #[test]
     fn known_fingerprint_decodes_current_rank_and_name() {

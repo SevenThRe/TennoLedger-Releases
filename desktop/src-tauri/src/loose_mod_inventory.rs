@@ -15,6 +15,8 @@ const MODDABLE_EQUIPMENT_GROUPS: &[&str] = &[
     "SpaceMelee",
     "KubrowPets",
     "MoaPets",
+    "Scoops",
+    "BeastClaws",
     "Hoverboards",
     "MechSuits",
     "CrewShipHarnesses",
@@ -78,6 +80,11 @@ pub fn parse_used_by(value: &Value) -> Option<ModUsedBy> {
                     if let Some(&mod_type) = instance_to_mod.get(oid) {
                         used_by
                             .entry(mod_type.to_owned())
+                            .or_default()
+                            .insert(equip_type.to_owned());
+                    } else if valid_lotus_id(oid) {
+                        used_by
+                            .entry(oid.to_owned())
                             .or_default()
                             .insert(equip_type.to_owned());
                     }
@@ -264,5 +271,21 @@ mod tests {
   assert_eq!(parse_used_by(&json!({"Upgrades":[],"Suits":[]})).unwrap(),BTreeMap::new());
   assert!(validate_used_by(&BTreeMap::from([("5f0000000000000000000001".into(),vec!["/Lotus/Suits/A".into()])])).is_err());
   assert!(validate_used_by(&BTreeMap::from([("/Lotus/Mod".into(),vec!["5f0000000000000000000001".into()])])).is_err());
+ }
+ #[test]
+ fn mod_used_by_supports_beast_claws_and_direct_lotus_ids(){
+  let raw=json!({
+   "Upgrades":[],
+   "Scoops":[{"ItemType":"/Lotus/Types/Friendly/Pets/KavatClaws","Configs":[{"Upgrades":["/Lotus/Upgrades/Mods/Sentinel/Kubrow/KubrowCritMod"]}]}],
+   "BeastClaws":[{"ItemType":"/Lotus/Types/Friendly/Pets/KubrowClaws","Configs":[{"Upgrades":["/Lotus/Upgrades/Mods/Sentinel/Kubrow/KubrowCritMod"]}]}]
+  });
+  let used_by=parse_used_by(&raw).unwrap();
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/Sentinel/Kubrow/KubrowCritMod"],
+   vec![
+    "/Lotus/Types/Friendly/Pets/KavatClaws",
+    "/Lotus/Types/Friendly/Pets/KubrowClaws"
+   ]
+  );
  }
 }

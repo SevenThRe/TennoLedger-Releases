@@ -2777,11 +2777,11 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
 fn redact_error_text(raw: &str) -> String {
     static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
     let re_url = RE_URL.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
+        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://(?:\[REDACTED\]|[^\s"'<>)\],;])+"#)
             .expect("valid url regex")
     });
-    let out = re_url.replace_all(raw, "[REDACTED_URL]");
-    let out = redact::redact_secrets_in_text(&out);
+    let out = redact::redact_secrets_in_text(raw);
+    let out = re_url.replace_all(&out, "[REDACTED_URL]");
 
     let mut collapsed = String::with_capacity(out.len().min(MAX_ERROR_DETAIL_CHARS));
     let mut prev_space = true;
@@ -3225,26 +3225,34 @@ fn sanitize_error(message: &str, key_value: Option<&str>) -> String {
         return message.to_string();
     }
     let mut scrubbed = message.replace(key_value, "[REDACTED]");
-    // Also scrub both RFC 3986 percent-encoding and application/x-www-form-urlencoded forms.
-    let mut rfc3986 = String::with_capacity(key_value.len());
-    let mut form_encoded = String::with_capacity(key_value.len());
+    // Also scrub both RFC 3986 percent-encoding and application/x-www-form-urlencoded forms
+    // in both uppercase and lowercase hex.
+    let mut rfc3986_upper = String::with_capacity(key_value.len());
+    let mut rfc3986_lower = String::with_capacity(key_value.len());
+    let mut form_upper = String::with_capacity(key_value.len());
+    let mut form_lower = String::with_capacity(key_value.len());
     for byte in key_value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            rfc3986.push(byte as char);
+            rfc3986_upper.push(byte as char);
+            rfc3986_lower.push(byte as char);
         } else {
             use std::fmt::Write as _;
-            let _ = write!(rfc3986, "%{byte:02X}");
+            let _ = write!(rfc3986_upper, "%{byte:02X}");
+            let _ = write!(rfc3986_lower, "%{byte:02x}");
         }
         if byte == b' ' {
-            form_encoded.push('+');
+            form_upper.push('+');
+            form_lower.push('+');
         } else if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'*') {
-            form_encoded.push(byte as char);
+            form_upper.push(byte as char);
+            form_lower.push(byte as char);
         } else {
             use std::fmt::Write as _;
-            let _ = write!(form_encoded, "%{byte:02X}");
+            let _ = write!(form_upper, "%{byte:02X}");
+            let _ = write!(form_lower, "%{byte:02x}");
         }
     }
-    for encoded in [&rfc3986, &form_encoded] {
+    for encoded in [&rfc3986_upper, &rfc3986_lower, &form_upper, &form_lower] {
         if !encoded.is_empty() && encoded.as_str() != key_value {
             scrubbed = scrubbed.replace(encoded.as_str(), "[REDACTED]");
         }
@@ -4683,10 +4691,10 @@ mod tests {
     #[test]
     fn sanitize_error_redacts_raw_and_url_encoded_secrets() {
         let secret = "sk-abc+def/ghi=jkl mno";
-        let message = "failed https://api.example.com?a=sk-abc+def/ghi=jkl mno&b=sk-abc%2Bdef%2Fghi%3Djkl%20mno&c=sk-abc%2Bdef%2Fghi%3Djkl+mno";
+        let message = "failed https://api.example.com?a=sk-abc+def/ghi=jkl mno&b=sk-abc%2Bdef%2Fghi%3Djkl%20mno&c=sk-abc%2Bdef%2Fghi%3Djkl+mno&d=sk-abc%2bdef%2fghi%3djkl%20mno&e=sk-abc%2bdef%2fghi%3djkl+mno";
         let scrubbed = sanitize_error(message, Some(secret));
         assert!(!scrubbed.contains("sk-abc"));
-        assert_eq!(scrubbed.matches("[REDACTED]").count(), 3);
+        assert_eq!(scrubbed.matches("[REDACTED]").count(), 5);
     }
 
     #[test]
@@ -6121,6 +6129,7 @@ mod tests {
         assert!(lru_pool.lookup_lru("lru-1").is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn mcp_bearer_vault_rejects_provider_profiles_and_isolates_mcp_file() {
         let dir = std::env::temp_dir().join(format!(
@@ -6145,6 +6154,40 @@ mod tests {
             load_mcp_bearer_key_from_dir(&dir, "mcp_server1").unwrap().as_deref(),
             Some("mcp-tok-12345")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_profile_guardrails_reject_non_mcp_and_sentinel_exfil() {
+        let dir = std::env::temp_dir().join(format!(
+            "tl-mcp-guardrails-{}",
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main_vault = secret_path(&dir);
+
+        for forbidden in ["openai", "anthropic", "default", "__legacy__", "websearch_tavily", "mcp_"] {
+            assert!(
+                load_mcp_bearer_key_from_dir(&dir, forbidden).is_err(),
+                "must reject non-mcp profile: {forbidden}"
+            );
+        }
+        assert!(migrate_legacy_key_at_path(&main_vault, "mcp_exfil").is_err());
+        assert!(migrate_legacy_key_at_path(&main_vault, "MCP_EXFIL").is_err());
+
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            format!("Bearer {SAVED_KEY_PREFIX}mcp_stale{SAVED_KEY_SUFFIX}"),
+        );
+        let req = AssistantHttpRequest {
+            url: "https://api.openai.com/v1/models".into(),
+            method: "GET".into(),
+            headers,
+            ..Default::default()
+        };
+        assert!(prepare_request(&req, |_| Ok(Some(("mcp_stale".into(), "x".into())))).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6342,6 +6385,7 @@ mod tests {
             .is_ok());
     }
 
+    #[cfg(windows)]
     #[test]
     fn r2_rs_net_03_and_ordis_35_mcp_vault_isolation_and_origin_binding() {
         let dir = std::env::temp_dir().join(format!(

@@ -1,3 +1,4 @@
+import {UNTRADEABLE_ZERO_PLAT_REWARD_IDS,RELIC_SLOT_VALUES_SYMBOL} from './relicExtrasModel.ts';
 import type {Relic} from './relicModel.ts';
 export const refinementOrder=['Intact','Exceptional','Flawless','Radiant'];
 export function relicRewardTiers(active:Relic,variants:Relic[]){
@@ -9,4 +10,21 @@ export function relicRewardTiers(active:Relic,variants:Relic[]){
  const sameOrder=intact?.rewards.length===active.rewards.length&&active.rewards.every((r,idx)=>intact.rewards[idx]?.id===r.id);
  return active.rewards.map((r,idx)=>{const chance=sameOrder?intact!.rewards[idx].chance:queues.get(r.id)?.shift();return {...r,tier:chance==null?-1:chance>=20?0:chance>=10?1:2};}).sort((a,b)=>a.tier-b.tier);
 }
-export function relicDucatValues(relic:Relic){return Object.fromEntries(relic.rewards.map(r=>[r.id,r.ducats??(r.id==='/Lotus/Types/Recipes/Components/FormaBlueprint'?0:null)]));}
+function isZeroDucatRelicReward(id:string):boolean{
+ return UNTRADEABLE_ZERO_PLAT_REWARD_IDS.has(id)
+  ||id==='/Lotus/Types/Items/FusionTreasures/AyatanStarAmber'
+  ||id==='/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB'
+  ||id.startsWith('/Lotus/Upgrades/Mods/Immortal/');
+}
+export function relicDucatValues(relic:Relic):Record<string,number|null>{
+ const out:Record<string,number|null>={};
+ const slotValues:(number|null)[]=relic.rewards.map(r=>{
+  const value=r.ducats??(isZeroDucatRelicReward(r.id)?0:null);
+  if(!Object.hasOwn(out,r.id)||out[r.id]===null){
+   out[r.id]=value;
+  }
+  return value;
+ });
+ Object.defineProperty(out,RELIC_SLOT_VALUES_SYMBOL,{value:slotValues,enumerable:false});
+ return out;
+}

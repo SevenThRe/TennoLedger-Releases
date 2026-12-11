@@ -1138,7 +1138,7 @@ export function parseStoredAssistantConfig(raw: string | null | undefined): Assi
     const rawBaseUrl =
       typeof obj.baseUrl === 'string' ? obj.baseUrl.trim().slice(0, 1024) : (preset?.baseUrl ?? '');
     const cleanedBaseUrl = stripPastedAssistantEndpointSuffix(rawBaseUrl, protocol);
-    const baseUrl = cleanedBaseUrl.strippedSuffix ? cleanedBaseUrl.url : rawBaseUrl;
+    const baseUrl = cleanedBaseUrl.url;
     const model =
       typeof obj.model === 'string' ? obj.model.trim().slice(0, 256) : (preset?.defaultModel ?? '');
     const requiresApiKey =
@@ -1648,7 +1648,19 @@ export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
     clean === 'metadata.goog' ||
     clean.endsWith('.metadata.goog') ||
     clean === 'instance-data' ||
-    clean.endsWith('.instance-data')
+    clean.endsWith('.instance-data') ||
+    clean === 'nip.io' ||
+    clean.endsWith('.nip.io') ||
+    clean === 'sslip.io' ||
+    clean.endsWith('.sslip.io') ||
+    clean === 'xip.io' ||
+    clean.endsWith('.xip.io') ||
+    clean === 'localtest.me' ||
+    clean.endsWith('.localtest.me') ||
+    clean === 'lvh.me' ||
+    clean.endsWith('.lvh.me') ||
+    clean === 'vcap.me' ||
+    clean.endsWith('.vcap.me')
   ) {
     return true;
   }
@@ -1738,7 +1750,7 @@ export function buildCustomRelaySwitchPatch(
     activeProfile.baseUrl,
     activeProfile.protocol,
   );
-  const baseUrl = cleanedBase.strippedSuffix ? cleanedBase.url : activeProfile.baseUrl;
+  const baseUrl = cleanedBase.url;
   const isLocalOrLan =
     isLoopbackBaseUrl(baseUrl) ||
     (Boolean(activeProfile.allowPrivateNetwork) && isPrivateLanBaseUrl(baseUrl));
@@ -1866,6 +1878,9 @@ export function stripPastedAssistantEndpointSuffix(
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   const match = cleanPath.match(PASTED_ASSISTANT_ENDPOINT_SUFFIX_RE);
   if (!match) {
+    parsed.pathname = cleanPath || '/';
+    parsed.search = '';
+    parsed.hash = '';
     return { url: parsed.toString().replace(/\/+$/, '') };
   }
   const strippedSuffix = match[0];
@@ -2307,23 +2322,31 @@ export function buildModelsEndpointRequest(
   const trimmedBaseUrl = urlCheck.normalizedUrl;
   const key = (apiKey ?? '').trim();
 
+  const parsed = new URL(trimmedBaseUrl);
+
   if (config.protocol === 'anthropic') {
     const headers: Record<string, string> = {
       'anthropic-version': '2023-06-01',
     };
     if (key) headers['x-api-key'] = key;
+    const fallbackUrls =
+      parsed.pathname === '/' ? [`${trimmedBaseUrl}/v1/models?limit=100`] : [];
     return {
       url: `${trimmedBaseUrl}/models?limit=100`,
       headers,
+      ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
     };
   }
 
   if (config.protocol === 'google') {
     const headers: Record<string, string> = {};
     if (key) headers['x-goog-api-key'] = key;
+    const fallbackUrls =
+      parsed.pathname === '/' ? [`${trimmedBaseUrl}/v1beta/models?pageSize=100`] : [];
     return {
       url: `${trimmedBaseUrl}/models?pageSize=100`,
       headers,
+      ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
     };
   }
 
@@ -2332,7 +2355,6 @@ export function buildModelsEndpointRequest(
     headers.Authorization = `Bearer ${key}`;
   }
 
-  const parsed = new URL(trimmedBaseUrl);
   const fallbackUrls: string[] = [];
   if (parsed.pathname === '/') {
     fallbackUrls.push(`${trimmedBaseUrl}/v1/models`);

@@ -5,7 +5,7 @@
  * Aggregates WFM v2 orderbook snapshots, OHLCV 30d/90d/365d candles, Ducat/Plat
  * arbitrage rankings, and independent Riven valuations.
  */
-import { X509Certificate, createHash, createPrivateKey } from 'node:crypto';
+import { X509Certificate, createHash, createPrivateKey, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -110,6 +110,18 @@ function openMarketDb(dbPath) {
       PRIMARY KEY (slug, platform)
     );
     CREATE INDEX IF NOT EXISTS idx_poll_schedule_due ON poll_schedule(platform, next_due_ms, tier);
+    CREATE INDEX IF NOT EXISTS idx_poll_schedule_all_due ON poll_schedule(tier, next_due_ms);
+
+    CREATE TABLE IF NOT EXISTS catalog_meta (
+      slug TEXT PRIMARY KEY,
+      max_rank INTEGER,
+      has_intact INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS server_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
   return db;
 }
@@ -274,13 +286,32 @@ export function createMarketEdgeServer(options = {}) {
   }
   const isTlsEnabled = Boolean(tlsCertPem && tlsKeyPem);
   const nowFn = options.now ?? Date.now;
+  const maxSeenPqcJti = parsePositiveInt(options.maxSeenPqcJti, 20_000, { min: 1, max: 100_000 });
   const logger = options.logger === undefined ? defaultLogger : options.logger;
+
+  const pollPlatformsRaw = Array.isArray(options.pollPlatforms)
+    ? options.pollPlatforms
+    : String(process.env.WFM_POLL_PLATFORMS ?? 'pc')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+  const pollPlatforms = [...new Set(pollPlatformsRaw.map(p => normalizePlatform(p)).filter(Boolean))];
+  if (pollPlatforms.length === 0) pollPlatforms.push('pc');
 
   const db = openMarketDb(dbPath);
   const limiter = new SlidingWindowRateLimiter(rateLimitPerMin, 60_000);
   const authFailLimiter = new SlidingWindowRateLimiter(10, 60_000);
   const snapshotCache = new Map();
   const seenPqcJti = new Map();
+  const existingInstanceRow = db.prepare("SELECT value FROM server_meta WHERE key = 'instance_id'").get();
+  const instanceId =
+    existingInstanceRow && typeof existingInstanceRow.value === 'string' && existingInstanceRow.value.trim()
+      ? existingInstanceRow.value.trim()
+      : (() => {
+          const id = randomBytes(12).toString('hex');
+          db.prepare("INSERT OR REPLACE INTO server_meta (key, value) VALUES ('instance_id', ?)").run(id);
+          return id;
+        })();
   let lastClientActivityMs = nowFn();
   let lastTickPruneMs = 0;
 
@@ -288,6 +319,15 @@ export function createMarketEdgeServer(options = {}) {
     db.prepare('SELECT COALESCE(MAX(revision), 0) AS rev FROM item_quotes').get()?.rev ?? 0,
   );
   const minTrackedRevision = new Map();
+  if (options.minTrackedRevision && typeof options.minTrackedRevision === 'object') {
+    for (const [plat, rev] of Object.entries(options.minTrackedRevision)) {
+      const p = normalizePlatform(plat);
+      const r = Number(rev);
+      if (p && Number.isSafeInteger(r) && r > 0) {
+        minTrackedRevision.set(p, r);
+      }
+    }
+  }
 
   const insertTickStmt = db.prepare(
     'INSERT INTO item_ticks (slug, order_type, platinum, quantity, ts) VALUES (?, ?, ?, ?, ?)',
@@ -339,25 +379,58 @@ export function createMarketEdgeServer(options = {}) {
        last_price = COALESCE(excluded.last_price, poll_schedule.last_price)`,
   );
   const nextDuePollStmt = db.prepare(
-    'SELECT slug, tier, last_price AS lastPrice FROM poll_schedule WHERE platform = ? AND next_due_ms <= ? ORDER BY tier ASC, next_due_ms ASC LIMIT 1',
+    'SELECT slug, platform, tier, last_price AS lastPrice FROM poll_schedule WHERE next_due_ms <= ? ORDER BY tier ASC, next_due_ms ASC LIMIT 1',
+  );
+  const upsertCatalogMetaStmt = db.prepare(
+    `INSERT INTO catalog_meta (slug, max_rank, has_intact)
+     VALUES (?, ?, ?)
+     ON CONFLICT(slug) DO UPDATE SET
+       max_rank = excluded.max_rank,
+       has_intact = excluded.has_intact`,
+  );
+  const getCatalogMetaStmt = db.prepare(
+    'SELECT max_rank AS maxRank, has_intact AS hasIntact FROM catalog_meta WHERE slug = ?',
   );
 
-  const checkPqcReplayAndDecrypt = (envelopeObj, expectedPurpose = null) => {
+  const checkPqcReplayAndDecrypt = (envelopeObj, expectedPurpose, expectedToken) => {
+    if (typeof expectedPurpose !== 'string' || !expectedPurpose.trim()) {
+      const err = new Error('Expected PQC purpose is required');
+      err.statusCode = 401;
+      throw err;
+    }
     const inner = decapsulatePqcEnvelope(envelopeObj, pqcKeyring);
     if (!inner || typeof inner !== 'object') {
-      throw new Error('Invalid PQC inner payload');
+      const err = new Error('Invalid PQC inner payload');
+      err.statusCode = 401;
+      throw err;
+    }
+    if (typeof inner.purpose !== 'string' || inner.purpose !== expectedPurpose) {
+      const err = new Error('PQC envelope purpose mismatch');
+      err.statusCode = 401;
+      throw err;
     }
     const nowMs = nowFn();
     const tsMs = Number(inner.tsMs);
     if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > 120_000) {
-      throw new Error('PQC envelope timestamp out of window');
+      const err = new Error('PQC envelope timestamp out of window');
+      err.statusCode = 401;
+      throw err;
     }
     const jti = typeof inner.jti === 'string' ? inner.jti.trim() : '';
-    if (jti.length < 16 || jti.length > 96) {
-      throw new Error('Invalid PQC envelope jti');
+    if (jti.length < 16 || jti.length > 96 || /[\x00-\x20\x7f]/.test(jti)) {
+      const err = new Error('Invalid PQC envelope jti');
+      err.statusCode = 401;
+      throw err;
     }
-    if (expectedPurpose && inner.purpose && inner.purpose !== expectedPurpose) {
-      throw new Error('PQC envelope purpose mismatch');
+    const providedAuthKey = typeof inner.authKey === 'string' ? inner.authKey.trim() : '';
+    const allowedTokens = Array.isArray(expectedToken) ? expectedToken : [expectedToken];
+    const authorized = allowedTokens.some(
+      tok => typeof tok === 'string' && tok.length > 0 && constantTimeTokenEquals(providedAuthKey, tok),
+    );
+    if (!authorized) {
+      const err = new Error('Unauthorized PQC authKey');
+      err.statusCode = 401;
+      throw err;
     }
     for (const [seenKey, seenTs] of seenPqcJti.entries()) {
       if (nowMs - seenTs > 240_000) {
@@ -367,31 +440,47 @@ export function createMarketEdgeServer(options = {}) {
       }
     }
     if (seenPqcJti.has(jti)) {
-      throw new Error('Replayed PQC envelope');
+      const err = new Error('Replayed PQC envelope');
+      err.statusCode = 401;
+      throw err;
     }
-    if (seenPqcJti.size >= 20_000) {
-      const oldest = seenPqcJti.keys().next().value;
-      if (oldest !== undefined) seenPqcJti.delete(oldest);
+    if (seenPqcJti.size >= maxSeenPqcJti) {
+      const err = new Error('PQC replay protection cache saturated; retry shortly');
+      err.statusCode = 503;
+      throw err;
     }
     seenPqcJti.set(jti, nowMs);
     return inner;
   };
 
-  const extractHeaderPqcAuthKey = (req, expectedPurpose = null) => {
+  const extractHeaderPqcAuthKey = (req, expectedPurpose, expectedToken) => {
     const rawHeader = req.headers['x-tl-pqc-envelope'];
-    if (typeof rawHeader !== 'string' || !rawHeader.trim()) return null;
+    if (rawHeader === undefined) return null;
+    if (typeof rawHeader !== 'string' || !rawHeader.trim()) return '';
     try {
       const envJson = JSON.parse(Buffer.from(rawHeader.trim(), 'base64').toString('utf8'));
-      const inner = checkPqcReplayAndDecrypt(envJson, expectedPurpose);
+      const inner = checkPqcReplayAndDecrypt(envJson, expectedPurpose, expectedToken);
       return typeof inner.authKey === 'string' ? inner.authKey.trim() : '';
-    } catch {
+    } catch (err) {
+      if (err?.statusCode === 503 || err?.statusCode === 429) {
+        throw err;
+      }
       return '';
     }
   };
 
   const checkReadAuth = (req, preverifiedAuthKey = null) => {
-    if (!readToken) return true;
-    const pqcKey = preverifiedAuthKey ?? extractHeaderPqcAuthKey(req);
+    if (!readToken) {
+      if (preverifiedAuthKey !== null) {
+        return Boolean(preverifiedAuthKey);
+      }
+      if (req.headers['x-tl-pqc-envelope'] !== undefined) {
+        const pqcKey = extractHeaderPqcAuthKey(req, 'feed-read', contributeToken);
+        return Boolean(pqcKey);
+      }
+      return true;
+    }
+    const pqcKey = preverifiedAuthKey ?? extractHeaderPqcAuthKey(req, 'feed-read', readToken);
     if (pqcKey !== null) {
       return constantTimeTokenEquals(pqcKey, readToken);
     }
@@ -400,7 +489,7 @@ export function createMarketEdgeServer(options = {}) {
 
   const checkContributeAuth = (req, preverifiedAuthKey = null) => {
     if (!contributeToken) return false;
-    const pqcKey = preverifiedAuthKey ?? extractHeaderPqcAuthKey(req);
+    const pqcKey = preverifiedAuthKey ?? extractHeaderPqcAuthKey(req, 'feed-contribute', contributeToken);
     if (pqcKey !== null) {
       return constantTimeTokenEquals(pqcKey, contributeToken);
     }
@@ -484,7 +573,7 @@ export function createMarketEdgeServer(options = {}) {
 
     currentRevision += 1;
     if (!minTrackedRevision.has(platform)) {
-      minTrackedRevision.set(platform, currentRevision);
+      minTrackedRevision.set(platform, Math.max(0, currentRevision - 1));
     }
     upsertQuoteStmt.run(
       slug,
@@ -537,6 +626,8 @@ export function createMarketEdgeServer(options = {}) {
     const payload = {
       schemaVersion: 2,
       revision: rev,
+      instanceId,
+      minTrackedRevision: minTrackedRevision.get(platform) ?? 0,
       platform,
       algorithm: 'median-online-sell-v1',
       source: 'tennoledger-market-edge-v2',
@@ -825,7 +916,8 @@ export function createMarketEdgeServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/feed/status') {
-        const pqcHeaderKey = extractHeaderPqcAuthKey(req);
+        const expectedStatusTokens = readToken ? [readToken] : contributeToken ? [contributeToken] : [];
+        const pqcHeaderKey = extractHeaderPqcAuthKey(req, 'feed-read', expectedStatusTokens);
         if (!checkReadAuth(req, pqcHeaderKey)) {
           const authRate = authFailLimiter.allow(ip, nowFn());
           respond(
@@ -856,7 +948,7 @@ export function createMarketEdgeServer(options = {}) {
         if (hasAuthAttempt) {
           if (checkContributeAuth(req, pqcHeaderKey)) {
             canContribute = true;
-          } else {
+          } else if (!readToken) {
             const authRate = authFailLimiter.allow(ip, nowFn());
             if (!authRate.allowed) {
               respond(
@@ -879,6 +971,8 @@ export function createMarketEdgeServer(options = {}) {
           schemaVersion: 2,
           platform,
           revision: currentRevision,
+          minTrackedRevision: minTrackedRevision.get(platform) ?? 0,
+          instanceId,
           itemCount: Number(stats.total ?? 0),
           freshCount: Number(stats.fresh ?? 0),
           readAuthRequired: Boolean(readToken),
@@ -972,7 +1066,14 @@ export function createMarketEdgeServer(options = {}) {
         lastClientActivityMs = nowFn();
         const sinceRaw = url.searchParams.get('since');
         const since = parsePositiveInt(sinceRaw, 0, { min: 0, max: Number.MAX_SAFE_INTEGER });
-        if (since <= 0 || since > currentRevision) {
+        const clientPqcKeyId = String(url.searchParams.get('pqcKeyId') ?? '').trim();
+        const clientInstanceId = String(url.searchParams.get('instanceId') ?? '').trim();
+        const platformMinRev = minTrackedRevision.get(platform) ?? 0;
+        const pqcMismatch = Boolean(clientPqcKeyId && clientPqcKeyId !== pqcPublicIdentity.keyId);
+        const instanceMismatch = Boolean(clientInstanceId && clientInstanceId !== instanceId);
+        const belowMinTracked = platformMinRev > 0 && since < platformMinRev;
+        const staleAboveHead = since > currentRevision;
+        if (since <= 0 || staleAboveHead || belowMinTracked || pqcMismatch || instanceMismatch) {
           const generatedAt = new Date(nowFn()).toISOString();
           respond(req, res, startedAt, 200, {
             ok: true,
@@ -980,7 +1081,14 @@ export function createMarketEdgeServer(options = {}) {
             platform,
             fromRevision: since,
             revision: currentRevision,
-            fullResetRequired: currentRevision > 0,
+            minTrackedRevision: platformMinRev,
+            instanceId,
+            fullResetRequired:
+              currentRevision > 0 ||
+              staleAboveHead ||
+              belowMinTracked ||
+              pqcMismatch ||
+              instanceMismatch,
             itemCount: 0,
             generatedAt,
             items: {},
@@ -1007,6 +1115,8 @@ export function createMarketEdgeServer(options = {}) {
           platform,
           fromRevision: since,
           revision: currentRevision,
+          minTrackedRevision: platformMinRev,
+          instanceId,
           fullResetRequired: false,
           itemCount: Object.keys(items).length,
           generatedAt,
@@ -1067,8 +1177,19 @@ export function createMarketEdgeServer(options = {}) {
         const envelopeObj = body?.envelope && typeof body.envelope === 'object' ? body.envelope : body;
         let inner;
         try {
-          inner = checkPqcReplayAndDecrypt(envelopeObj, 'feed-contribute');
-        } catch {
+          inner = checkPqcReplayAndDecrypt(envelopeObj, 'feed-contribute', contributeToken);
+        } catch (err) {
+          if (err?.statusCode === 503 || err?.statusCode === 429) {
+            respond(
+              req,
+              res,
+              startedAt,
+              err.statusCode,
+              { ok: false, error: err.message },
+              { 'Retry-After': '5' },
+            );
+            return;
+          }
           const authRate = authFailLimiter.allow(ip, nowFn());
           respond(
             req,
@@ -1076,19 +1197,6 @@ export function createMarketEdgeServer(options = {}) {
             startedAt,
             authRate.allowed ? 401 : 429,
             { ok: false, error: authRate.allowed ? 'Invalid PQC envelope' : 'Too many auth failures' },
-            authRate.allowed ? {} : { 'Retry-After': String(authRate.retryAfterSec) },
-          );
-          return;
-        }
-        const providedKey = typeof inner.authKey === 'string' ? inner.authKey.trim() : '';
-        if (!constantTimeTokenEquals(providedKey, contributeToken)) {
-          const authRate = authFailLimiter.allow(ip, nowFn());
-          respond(
-            req,
-            res,
-            startedAt,
-            authRate.allowed ? 401 : 429,
-            { ok: false, error: authRate.allowed ? 'Unauthorized' : 'Too many auth failures' },
             authRate.allowed ? {} : { 'Retry-After': String(authRate.retryAfterSec) },
           );
           return;
@@ -1161,11 +1269,25 @@ export function createMarketEdgeServer(options = {}) {
 
       respond(req, res, startedAt, 404, { ok: false, error: 'Not found' });
     } catch (err) {
-      const status = err?.statusCode === 413 ? 413 : err?.statusCode === 400 ? 400 : 500;
-      respond(req, res, startedAt, status, {
-        ok: false,
-        error: status < 500 ? err.message : 'Internal server error',
-      });
+      const status =
+        err?.statusCode === 413 ||
+        err?.statusCode === 400 ||
+        err?.statusCode === 429 ||
+        err?.statusCode === 503
+          ? err.statusCode
+          : 500;
+      const extraHeaders = status === 503 || status === 429 ? { 'Retry-After': '5' } : {};
+      respond(
+        req,
+        res,
+        startedAt,
+        status,
+        {
+          ok: false,
+          error: status < 500 || status === 503 ? err.message : 'Internal server error',
+        },
+        extraHeaders,
+      );
     }
   };
 
@@ -1228,10 +1350,19 @@ export function createMarketEdgeServer(options = {}) {
                   const ducats = parsePositiveInt(it?.ducats, 0, { min: 1, max: 500 });
                   const name = String(it?.i18n?.en?.name ?? slug).slice(0, 120);
                   if (ducats > 0) upsertDucatStmt.run(slug, name, ducats);
+                  const maxRank = Number.isInteger(it?.maxRank) ? it.maxRank : null;
+                  const hasIntact =
+                    Array.isArray(it?.subtypes) &&
+                    it.subtypes.some(s => String(s).trim().toLowerCase() === 'intact')
+                      ? 1
+                      : 0;
+                  upsertCatalogMetaStmt.run(slug, maxRank, hasIntact);
                   const tier = classifyCatalogTier({ slug, tags: it?.tags, ducats });
                   // Stagger initial poll window gently across 60 minutes so startup never bursts WFM
                   const jitterMs = (i % 1200) * 3000;
-                  upsertPollScheduleStmt.run(slug, 'pc', tier, nowMs + jitterMs, null);
+                  for (const plat of pollPlatforms) {
+                    upsertPollScheduleStmt.run(slug, plat, tier, nowMs + jitterMs, null);
+                  }
                 }
                 db.exec('COMMIT');
                 catalogInitialized = true;
@@ -1242,15 +1373,26 @@ export function createMarketEdgeServer(options = {}) {
             }
           }
         } else {
-          const job = nextDuePollStmt.get('pc', nowMs);
+          const job = nextDuePollStmt.get(nowMs);
           if (job) {
+            const jobPlatform = normalizePlatform(job.platform || 'pc') || 'pc';
+            const meta = getCatalogMetaStmt.get(job.slug);
+            const params = new URLSearchParams();
+            if (meta && meta.maxRank !== null && meta.maxRank !== undefined) {
+              params.set('rank', '0');
+            }
+            if (meta && meta.hasIntact) {
+              params.set('subtype', 'intact');
+            }
+            const qs = params.toString();
             const topRes = await fetchImpl(
-              `https://api.warframe.market/v2/orders/item/${encodeURIComponent(job.slug)}/top`,
+              `https://api.warframe.market/v2/orders/item/${encodeURIComponent(job.slug)}/top${qs ? `?${qs}` : ''}`,
               {
                 headers: {
                   'User-Agent': 'TennoLedger-MarketEdge/2.0 (self-hosted gentle cache)',
                   Accept: 'application/json',
-                  Platform: 'pc',
+                  Platform: jobPlatform,
+                  Crossplay: 'true',
                   Language: 'en',
                 },
               },
@@ -1273,7 +1415,7 @@ export function createMarketEdgeServer(options = {}) {
                 if (quote.price !== null || quote.maximumBuy !== null) {
                   ingestCalculatedQuote({
                     slug: job.slug,
-                    platform: 'pc',
+                    platform: jobPlatform,
                     quote,
                     ordersForTicks:
                       quote.price !== null
@@ -1285,7 +1427,7 @@ export function createMarketEdgeServer(options = {}) {
                 }
                 upsertPollScheduleStmt.run(
                   job.slug,
-                  'pc',
+                  jobPlatform,
                   Number(job.tier ?? 2),
                   nowFn() + delaySec * 1000,
                   quote.price,
@@ -1296,7 +1438,13 @@ export function createMarketEdgeServer(options = {}) {
                 throw e;
               }
             } else {
-              upsertPollScheduleStmt.run(job.slug, 'pc', Number(job.tier ?? 2), nowFn() + 3600_000, job.lastPrice);
+              upsertPollScheduleStmt.run(
+                job.slug,
+                jobPlatform,
+                Number(job.tier ?? 2),
+                nowFn() + 3600_000,
+                job.lastPrice,
+              );
             }
           }
         }
@@ -1316,6 +1464,7 @@ export function createMarketEdgeServer(options = {}) {
   startAdaptivePoller();
 
   server.pqcPublicIdentity = pqcPublicIdentity;
+  server.instanceId = instanceId;
   server.bootstrappedKeyInfo = bootstrappedKeyInfo ? { keyFilePath: bootstrappedKeyInfo.keyFilePath, created: bootstrappedKeyInfo.created } : null;
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;

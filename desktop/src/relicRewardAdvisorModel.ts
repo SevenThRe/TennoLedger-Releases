@@ -2,6 +2,11 @@ export const FORMA_BLUEPRINT_ID = '/Lotus/Types/Recipes/Components/FormaBlueprin
 
 export type RelicRewardRarity = 'gold' | 'silver' | 'bronze' | 'forma' | 'unknown';
 
+export type IntactChanceRange = {
+  minChance: number;
+  maxChance: number;
+};
+
 export type RelicRewardCandidate = {
   index: number;
   itemId: string | null;
@@ -21,6 +26,7 @@ export type RelicRewardCandidate = {
   price?: number | null;
   ducats?: number | null;
   intactChance?: number | null;
+  intactChanceRange?: IntactChanceRange | null;
 };
 
 export type EvaluatedRelicReward = {
@@ -28,6 +34,7 @@ export type EvaluatedRelicReward = {
   index: number;
   itemId: string | null;
   label: string;
+  quantity: number;
   isForma: boolean;
   rarity: RelicRewardRarity;
   rarityRank: number;
@@ -130,12 +137,70 @@ export function inferRelicRewardRarity(
   itemId: string | null | undefined,
   ducats?: number | null,
   intactChance?: number | null,
+  intactChanceRange?: IntactChanceRange | null,
 ): { rarity: RelicRewardRarity; rank: number } {
   if (itemId === FORMA_BLUEPRINT_ID) {
     return { rarity: 'forma', rank: 0 };
   }
   const d = finitePositiveNumber(ducats);
   const c = finitePositiveNumber(intactChance);
+  const minC = finitePositiveNumber(intactChanceRange?.minChance);
+  const maxC = finitePositiveNumber(intactChanceRange?.maxChance);
+  const spansRareUncommon =
+    minC !== null && maxC !== null && minC <= 3.5 && maxC > 3.5;
+  const spansUncommonCommon =
+    minC !== null && maxC !== null && minC <= 13 && maxC > 13;
+
+  if (d === 65) {
+    if (intactChanceRange && minC !== null && maxC !== null) {
+      if (maxC <= 3.5) {
+        return { rarity: 'gold', rank: 3 };
+      }
+      if (spansRareUncommon) {
+        if (c !== null && c <= 2.5) {
+          return { rarity: 'gold', rank: 3 };
+        }
+        if (c !== null && c === maxC) {
+          return { rarity: 'silver', rank: 2 };
+        }
+        return { rarity: 'silver', rank: 2.5 };
+      }
+      return { rarity: 'silver', rank: 2 };
+    }
+    if (c !== null && c <= 3.5) {
+      return { rarity: 'gold', rank: 3 };
+    }
+    if (c === null || (c > 3.5 && c < 9)) {
+      return { rarity: 'silver', rank: 2.5 };
+    }
+    return { rarity: 'silver', rank: 2 };
+  }
+
+  if (d === 25) {
+    if (intactChanceRange && minC !== null && maxC !== null) {
+      if (maxC <= 13) {
+        return { rarity: 'silver', rank: 2 };
+      }
+      if (spansUncommonCommon) {
+        if (c !== null && c >= 10 && c <= 12 && c === minC) {
+          return { rarity: 'silver', rank: 2 };
+        }
+        if (c !== null && c >= 25 && c === maxC) {
+          return { rarity: 'bronze', rank: 1 };
+        }
+        return { rarity: 'bronze', rank: 1.5 };
+      }
+      return { rarity: 'bronze', rank: 1 };
+    }
+    if (c !== null && c <= 13) {
+      return { rarity: 'silver', rank: 2 };
+    }
+    if (c === null || (c > 13 && c < 22)) {
+      return { rarity: 'bronze', rank: 1.5 };
+    }
+    return { rarity: 'bronze', rank: 1 };
+  }
+
   if ((d !== null && d >= 90) || (c !== null && c <= 3.5)) {
     return { rarity: 'gold', rank: 3 };
   }
@@ -146,6 +211,30 @@ export function inferRelicRewardRarity(
     return { rarity: 'bronze', rank: 1 };
   }
   return { rarity: 'unknown', rank: 0 };
+}
+
+export function buildIntactChanceRangeMap(
+  relics: readonly RelicCatalogEntryLike[] | null | undefined,
+): Record<string, IntactChanceRange> {
+  if (!Array.isArray(relics) || relics.length === 0) return {};
+  const ranges: Record<string, IntactChanceRange> = {};
+  for (const relic of relics) {
+    if (relic?.refinement !== 'Intact' || !Array.isArray(relic.rewards)) continue;
+    for (const reward of relic.rewards) {
+      if (!reward?.id || reward.id === FORMA_BLUEPRINT_ID) continue;
+      if (typeof reward.chance !== 'number' || !Number.isFinite(reward.chance) || reward.chance <= 0) {
+        continue;
+      }
+      const prev = ranges[reward.id];
+      if (prev) {
+        prev.minChance = Math.min(prev.minChance, reward.chance);
+        prev.maxChance = Math.max(prev.maxChance, reward.chance);
+      } else {
+        ranges[reward.id] = { minChance: reward.chance, maxChance: reward.chance };
+      }
+    }
+  }
+  return ranges;
 }
 
 export function buildIntactChanceMap(
@@ -244,11 +333,22 @@ function evaluateCandidate(candidate: RelicRewardCandidate): EvaluatedRelicRewar
     ? candidate.itemId.trim()
     : null;
   const isForma = itemId === FORMA_BLUEPRINT_ID;
-  const { rarity, rank: rarityRank } = inferRelicRewardRarity(
+  const quantity =
+    typeof candidate.quantity === 'number' &&
+    Number.isFinite(candidate.quantity) &&
+    candidate.quantity >= 1
+      ? Math.round(candidate.quantity)
+      : 1;
+  const inferred = inferRelicRewardRarity(
     itemId,
     candidate.ducats,
     candidate.intactChance,
+    candidate.intactChanceRange,
   );
+  const { rarity, rank: rarityRank } =
+    isForma && quantity >= 2
+      ? ({ rarity: 'silver' as const, rank: 2 })
+      : inferred;
 
   const maxRank = finitePositiveNumber(candidate.parentMaxRank);
   const rank = finiteNonNegativeNumber(candidate.parentRank);
@@ -280,14 +380,19 @@ function evaluateCandidate(candidate: RelicRewardCandidate): EvaluatedRelicRewar
     !parentInFoundry &&
     !partSufficient;
 
-  const effectivePrice = isForma ? null : finitePositiveNumber(candidate.price);
-  const effectiveDucats = isForma ? null : finitePositiveNumber(candidate.ducats);
+  const unitPrice = isForma ? null : finitePositiveNumber(candidate.price);
+  const unitDucats = isForma ? null : finitePositiveNumber(candidate.ducats);
+  const effectivePrice =
+    unitPrice !== null ? Math.round(unitPrice * quantity * 100) / 100 : null;
+  const effectiveDucats =
+    unitDucats !== null ? Math.round(unitDucats * quantity) : null;
 
   return {
     candidate,
     index: candidate.index,
     itemId,
     label: candidate.label.trim() || itemId || '',
+    quantity,
     isForma,
     rarity,
     rarityRank,
@@ -350,6 +455,7 @@ function compareProgressionNeeded(
   const dB = b.effectiveDucats ?? 0;
   if (dA !== dB) return dB - dA;
   if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+  if (a.quantity !== b.quantity) return b.quantity - a.quantity;
   return a.index - b.index;
 }
 
@@ -378,6 +484,7 @@ function compareOwnedOrFallback(a: EvaluatedRelicReward, b: EvaluatedRelicReward
 
   if (a.rarityRank !== b.rarityRank) return b.rarityRank - a.rarityRank;
   if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+  if (a.quantity !== b.quantity) return b.quantity - a.quantity;
   return a.index - b.index;
 }
 

@@ -706,20 +706,18 @@ export function buildModelMessagesForTurn(params: {
 
   // Strict endpoints (Anthropic, deepseek-reasoner) require conversations to start with a user turn.
   // Drop leading assistant messages BEFORE coalescing so every dropped message is recorded accurately.
-  if (!summaryBlock) {
-    while (
-      selectedReversed.length > 0 &&
-      selectedReversed[selectedReversed.length - 1].role === 'assistant'
+  while (
+    selectedReversed.length > 0 &&
+    selectedReversed[selectedReversed.length - 1].role === 'assistant'
+  ) {
+    selectedReversed.pop();
+    droppedCount += 1;
+    if (
+      droppedEndExclusive < cleanHistory.length &&
+      cleanHistory[droppedEndExclusive]?.msg.role === 'assistant'
     ) {
-      selectedReversed.pop();
-      droppedCount += 1;
-      if (
-        droppedEndExclusive < cleanHistory.length &&
-        cleanHistory[droppedEndExclusive]?.msg.role === 'assistant'
-      ) {
-        droppedMessages.push(cleanHistory[droppedEndExclusive].msg);
-        droppedEndExclusive += 1;
-      }
+      droppedMessages.push(cleanHistory[droppedEndExclusive].msg);
+      droppedEndExclusive += 1;
     }
   }
 

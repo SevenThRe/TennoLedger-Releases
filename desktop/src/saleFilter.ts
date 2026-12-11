@@ -100,7 +100,12 @@ export function resolveListedForItem(
  const slug=normalizeSlug(explicitSlug??tradeSlugs[id]);
  if(!slug)return 0;
  if(typeof rank==='number'&&Number.isInteger(rank)&&rank>=0&&listedBySlug.byRank){
-  return listedBySlug.byRank.get(`${slug}::${rank}`)??0;
+  const byRankQty=listedBySlug.byRank.get(`${slug}::${rank}`)??0;
+  if(rank===0&&listedBySlug.unrankedFieldBySlug){
+   const untypedQty=listedBySlug.unrankedFieldBySlug.get(slug)??0;
+   return Math.min(cap,byRankQty+untypedQty);
+  }
+  return byRankQty;
  }
  return listedBySlug.get(slug)??0;
 }

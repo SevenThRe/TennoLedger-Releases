@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import {
+  canonicalJson,
   generateEd25519Keypair,
   verifyManifestSignature,
 } from '../services/refpack-pipeline/model.mjs';
@@ -255,3 +256,106 @@ test('static data feed preserves null ducats and weights rolling daily history b
   assert.equal(merged.candles.serration[0].samples, 11);
   assert.equal(merged.candles.serration[0].median, 109.09);
 });
+
+test('buildMarketStaticFeed drops non-base/empty quotes instead of falling back, prices intact relics & perTrade packs cleanly', () => {
+  const { snapshot } = buildMarketStaticFeed({
+    ordersBySlug: {
+      // Only rank 10 orders -> must NOT leak maxed-rank prices into base feed
+      maxed_only_mod: [
+        { platinum: 500, quantity: 1, rank: 10, orderType: 'sell', user: { id: 's1', status: 'ingame' } },
+      ],
+      // Only buy orders -> quote.price is null -> must be skipped cleanly
+      buy_only_item: [
+        { platinum: 20, quantity: 1, orderType: 'buy', user: { id: 'b1', status: 'ingame' } },
+      ],
+      // Intact Void Relic must be priced while ignoring radiant
+      lith_g1_relic: [
+        { platinum: 50, quantity: 1, subtype: 'radiant', orderType: 'sell', user: { id: 'r1', status: 'ingame' } },
+        { platinum: 8, quantity: 1, subtype: 'intact', orderType: 'sell', user: { id: 'r2', status: 'ingame' } },
+        { platinum: 10, quantity: 1, subtype: 'Intact', orderType: 'sell', user: { id: 'r3', status: 'ingame' } },
+      ],
+      // Pack orders with perTrade=5 divide unit price to 10p while preserving raw platinum=50 for desktop audit
+      bulk_ayatan_star: [
+        { platinum: 50, quantity: 10, perTrade: 5, orderType: 'sell', user: { id: 'p1', status: 'ingame' } },
+        { platinum: 50, quantity: 10, perTrade: 5, orderType: 'sell', user: { id: 'p2', status: 'ingame' } },
+      ],
+    },
+    itemsMeta: {
+      lith_g1_relic: { name: 'Lith G1 Relic', ducats: null },
+      bulk_ayatan_star: { name: 'Bulk Ayatan Star', ducats: null },
+    },
+    nowIso: '2026-12-10T12:00:00Z',
+  });
+
+  assert.equal(snapshot.items.maxed_only_mod, undefined);
+  assert.equal(snapshot.items.buy_only_item, undefined);
+  assert.equal(snapshot.items.lith_g1_relic.quote.price, 9);
+  assert.equal(snapshot.items.bulk_ayatan_star.quote.price, 10);
+  assert.equal(snapshot.items.bulk_ayatan_star.quote.samples[0].platinum, 50);
+  assert.equal(snapshot.items.bulk_ayatan_star.quote.samples[0].perTrade, 5);
+});
+
+test('fetchLiveWfmBatch passes ?rank=0/?subtype=intact and writeStaticFeedBundle signs manifests with canonicalJson PQC', async () => {
+  const seenUrls = [];
+  const mockFetch = async url => {
+    const u = String(url);
+    if (u.endsWith('/v2/items')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [
+            { slug: 'primed_flow', maxRank: 10, tags: ['mod'], i18n: { en: { name: 'Primed Flow' } } },
+            { slug: 'axi_k1_relic', subtypes: ['intact', 'radiant'], tags: ['relic'], i18n: { en: { name: 'Axi K1 Relic' } } },
+          ],
+        }),
+      };
+    }
+    seenUrls.push(u);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          sell: [
+            { platinum: 25, quantity: 1, user: { id: 'u1', status: 'ingame' } },
+            { platinum: 27, quantity: 1, user: { id: 'u2', status: 'ingame' } },
+          ],
+          buy: [],
+        },
+      }),
+    };
+  };
+
+  const batch = await fetchLiveWfmBatch({ maxItems: 5, delayMs: 0, fetchImpl: mockFetch });
+  assert.ok(seenUrls.some(u => u.endsWith('/primed_flow/top?rank=0')));
+  assert.ok(seenUrls.some(u => u.endsWith('/axi_k1_relic/top?subtype=intact')));
+  assert.equal(Object.keys(batch.ordersBySlug).length, 2);
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'tennoledger-pqc-manifest-'));
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync('ml-dsa-65');
+    const pqcPrivPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const outDir = path.join(tmp, 'out');
+    await writeStaticFeedBundle({
+      mode: 'market',
+      outDir,
+      delayMs: 0,
+      fetchImpl: mockFetch,
+      pqcSigningKeyPem: pqcPrivPem,
+      nowIso: '2026-12-10T12:00:00Z',
+    });
+    const env = JSON.parse(readFileSync(path.join(outDir, 'market-manifest.json'), 'utf8'));
+    assert.equal(env.pqcSignature.alg, 'ML-DSA-65');
+    const verified = cryptoVerify(
+      null,
+      Buffer.from(`TL-MANIFEST-PQC-V1|${canonicalJson(env.manifest)}`, 'utf8'),
+      publicKey,
+      Buffer.from(env.pqcSignature.signatureB64, 'base64'),
+    );
+    assert.equal(verified, true);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

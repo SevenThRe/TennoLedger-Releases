@@ -16,6 +16,7 @@ import {
   encodePairingCode,
   evaluateRiven,
   generateStrongFeedKey,
+  normalizeWfmOrders,
   rankDucatArbitrage,
   verifyFeedPayloadPqc,
   verifyPqcPublicIdentity,
@@ -661,4 +662,429 @@ test('install.sh preserves strict LF line endings, passes bash -n, and blocks in
   assert.throws(() =>
     execFileSync(bashBin, [scriptPath, '--dry-run', '--key', 'too-short-key'], { stdio: 'pipe' }),
   );
+  const ipv6DryOut = execFileSync(
+    bashBin,
+    [scriptPath, '--dry-run', '--ip', '[2001:db8::1]', '--port', '8791'],
+    { encoding: 'utf8', stdio: 'pipe' },
+  );
+  assert.match(ipv6DryOut, /Endpoint\s+:\s+https:\/\/\[2001:db8::1\]:8791/);
+  assert.throws(() =>
+    execFileSync(bashBin, [scriptPath, '--dry-run', '--ip', 'deadbeef'], { stdio: 'pipe' }),
+  );
+  assert.throws(() =>
+    execFileSync(bashBin, [scriptPath, '--dry-run', '--ip', '999.0.0.1'], { stdio: 'pipe' }),
+  );
+  assert.throws(() =>
+    execFileSync(bashBin, [scriptPath, '--dry-run', '--ip', '192.168.01.1'], { stdio: 'pipe' }),
+  );
 });
+
+test('PQC purpose separation, pre-auth replay immunity, public-read jti consumption, and fail-closed replay capacity', async () => {
+  let clock = Date.parse('2026-12-10T12:00:00Z');
+  const readToken = generateStrongFeedKey();
+  const contributeToken = generateStrongFeedKey();
+  const sharedApp = await start({
+    readToken,
+    contributeToken,
+    maxSeenPqcJti: 3,
+    now: () => clock,
+  });
+  try {
+    const pqc = sharedApp.server.pqcPublicIdentity;
+    const mkHdr = payload =>
+      Buffer.from(JSON.stringify(encapsulatePqcEnvelope(payload, pqc)), 'utf8').toString('base64');
+
+    // 1. Unauthorized token or wrong/blank purpose must fail BEFORE consuming jti
+    const wrongKeyHdr = mkHdr({
+      authKey: 'wrong_key_01234567890123456789012345',
+      tsMs: clock,
+      jti: 'jti_poison_attempt_01',
+      purpose: 'feed-read',
+    });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': wrongKeyHdr } })).status,
+      401,
+    );
+
+    const wrongPurposeHdr = mkHdr({
+      authKey: readToken,
+      tsMs: clock,
+      jti: 'jti_wrong_purpose_01',
+      purpose: 'feed-contribute',
+    });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': wrongPurposeHdr } })).status,
+      401,
+    );
+
+    const blankPurposeRes = await fetch(`${sharedApp.baseUrl}/api/v1/feed/pqc-observations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: encapsulatePqcEnvelope(
+          { authKey: contributeToken, tsMs: clock, jti: 'jti_blank_purpose_01', purpose: '', slugs: ['volt_prime_set'] },
+          pqc,
+        ),
+      }),
+    });
+    assert.equal(blankPurposeRes.status, 401);
+
+    // 2. Same jti previously sent with wrong purpose/key was NOT poisoned into seenPqcJti, and valid purpose succeeds once
+    const goodSameJtiHdr = mkHdr({
+      authKey: readToken,
+      tsMs: clock,
+      jti: 'jti_poison_attempt_01',
+      purpose: 'feed-read',
+    });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': goodSameJtiHdr } })).status,
+      200,
+    );
+
+    // 3. Fill replay cache to capacity (3 live entries total: jti_poison_attempt_01 + 2 more)
+    const liveHdr2 = mkHdr({ authKey: readToken, tsMs: clock, jti: 'jti_live_slot_00002', purpose: 'feed-read' });
+    const liveHdr3 = mkHdr({ authKey: readToken, tsMs: clock, jti: 'jti_live_slot_00003', purpose: 'feed-read' });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': liveHdr2 } })).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': liveHdr3 } })).status,
+      200,
+    );
+
+    // 4. Fourth distinct unexpired envelope MUST fail closed (503) rather than evicting live jti entries
+    const overflowHdr = mkHdr({ authKey: readToken, tsMs: clock, jti: 'jti_live_slot_00004', purpose: 'feed-read' });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': overflowHdr } })).status,
+      503,
+    );
+    // Live entry #1 is still in cache and rejected as replay (within window -> 401)
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': goodSameJtiHdr } })).status,
+      401,
+    );
+
+    // 5. Advance past 240s expiry window -> expired entries evict and new valid request succeeds
+    clock += 245_000;
+    const afterExpiryHdr = mkHdr({ authKey: readToken, tsMs: clock, jti: 'jti_after_expiry_005', purpose: 'feed-read' });
+    assert.equal(
+      (await fetch(`${sharedApp.baseUrl}/api/v1/feed/status?platform=pc`, { headers: { 'X-TL-PQC-Envelope': afterExpiryHdr } })).status,
+      200,
+    );
+  } finally {
+    await sharedApp.close();
+  }
+
+  // 6. Public-read server (!readToken) still consumes jti when X-TL-PQC-Envelope is attached and rejects cross-endpoint replay
+  const pubApp = await start({ readToken: '', contributeToken, now: () => clock });
+  try {
+    const pqc = pubApp.server.pqcPublicIdentity;
+    const readHdr = Buffer.from(
+      JSON.stringify(
+        encapsulatePqcEnvelope(
+          { authKey: contributeToken, tsMs: clock, jti: 'jti_pub_read_00001', purpose: 'feed-read' },
+          pqc,
+        ),
+      ),
+      'utf8',
+    ).toString('base64');
+    assert.equal(
+      (await fetch(`${pubApp.baseUrl}/api/v1/feed/snapshot?platform=pc`, { headers: { 'X-TL-PQC-Envelope': readHdr } })).status,
+      200,
+    );
+    // Replaying same read envelope on /snapshot or /observations is rejected
+    assert.equal(
+      (await fetch(`${pubApp.baseUrl}/api/v1/feed/snapshot?platform=pc`, { headers: { 'X-TL-PQC-Envelope': readHdr } })).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${pubApp.baseUrl}/api/v1/feed/observations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-TL-PQC-Envelope': readHdr },
+          body: JSON.stringify({ platform: 'pc', slugs: ['volt_prime_set'] }),
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    await pubApp.close();
+  }
+});
+
+test('normalizeWfmOrders & calculateOrderbookQuote filter base variants, support intact relics, deduplicate sellers, and divide by perTrade', async () => {
+  const normalized = normalizeWfmOrders([
+    { slug: 'primed_flow', platinum: 450, quantity: 1, rank: 10, orderType: 'sell', user: { id: 'u1', status: 'ingame' } },
+    { slug: 'primed_flow', platinum: 25, quantity: 1, rank: 0, orderType: 'sell', user: { id: 'u2', status: 'ingame' } },
+    { slug: 'axi_a1_relic', platinum: 90, quantity: 1, subtype: 'radiant', orderType: 'sell', user: { id: 'u3', status: 'ingame' } },
+    { slug: 'axi_a1_relic', platinum: 10, quantity: 1, subtype: 'intact', orderType: 'sell', user: { id: 'u4', status: 'ingame' } },
+    { slug: 'axi_a1_relic', platinum: 12, quantity: 1, subtype: 'Intact', orderType: 'sell', user: { id: 'u5', status: 'ingame' } },
+    { slug: 'requiem_mod', platinum: 20, quantity: 1, charges: 1, orderType: 'sell', user: { id: 'u6', status: 'ingame' } },
+    { slug: 'requiem_mod', platinum: 14, quantity: 1, charges: 3, orderType: 'sell', user: { id: 'u7', status: 'ingame' } },
+    { slug: 'ayatan_anasa', platinum: 15, quantity: 1, amberStars: 2, orderType: 'sell', user: { id: 'u8', status: 'ingame' } },
+    { slug: 'bulk_parts', platinum: 50, quantity: 10, perTrade: 5, orderType: 'sell', user: { id: 'same_seller', status: 'ingame' } },
+    { slug: 'bulk_parts', platinum: 60, quantity: 10, perTrade: 5, orderType: 'sell', user: { id: 'same_seller', status: 'ingame' } },
+    { slug: 'hidden_item', platinum: 5, quantity: 1, visible: false, orderType: 'sell', user: { id: 'u9', status: 'ingame' } },
+  ]);
+
+  assert.deepEqual(
+    normalized.map(o => o.slug),
+    ['primed_flow', 'axi_a1_relic', 'axi_a1_relic', 'requiem_mod', 'bulk_parts', 'bulk_parts'],
+  );
+  assert.equal(normalized[4].unitPrice, 10);
+  assert.equal(normalized[4].packPlatinum, 50);
+  assert.equal(normalized[4].perTrade, 5);
+  assert.equal(normalized[4].sellerId, 'same_seller');
+
+  // Quote from normalized orders does NOT double-divide and deduplicates same_seller
+  const bulkQuote = calculateOrderbookQuote(normalized.filter(o => o.slug === 'bulk_parts'));
+  assert.equal(bulkQuote.price, 10);
+  assert.equal(bulkQuote.sampleCount, 1);
+  assert.equal(bulkQuote.samples[0].platinum, 50);
+  assert.equal(bulkQuote.samples[0].perTrade, 5);
+
+  // Intact Void Relic pricing ignores radiant
+  const relicQuote = calculateOrderbookQuote([
+    { platinum: 90, quantity: 1, subtype: 'radiant', orderType: 'sell', user: { id: 'r1', status: 'ingame' } },
+    { platinum: 10, quantity: 1, subtype: 'intact', orderType: 'sell', user: { id: 'r2', status: 'ingame' } },
+    { platinum: 12, quantity: 1, subtype: 'Intact', orderType: 'sell', user: { id: 'r3', status: 'ingame' } },
+  ]);
+  assert.equal(relicQuote.price, 11);
+  assert.equal(relicQuote.sampleCount, 2);
+
+  // HTTP /api/v1/ingest/wfm drops rank:10 orders so maxed rank never pollutes base snapshots
+  const adminToken = generateStrongFeedKey();
+  const app = await start({ adminToken });
+  try {
+    const ingestRes = await fetch(`${app.baseUrl}/api/v1/ingest/wfm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        platform: 'pc',
+        orders: [
+          { slug: 'primed_flow', platinum: 500, quantity: 1, rank: 10, orderType: 'sell', user: { id: 'm1', status: 'ingame' } },
+          { slug: 'primed_flow', platinum: 30, quantity: 1, rank: 0, orderType: 'sell', user: { id: 'm2', status: 'ingame' } },
+          { slug: 'primed_flow', platinum: 32, quantity: 1, rank: 0, orderType: 'sell', user: { id: 'm3', status: 'ingame' } },
+        ],
+      }),
+    });
+    assert.equal(ingestRes.status, 201);
+    const snap = await (await fetch(`${app.baseUrl}/api/v1/feed/snapshot?platform=pc`)).json();
+    assert.equal(snap.items.primed_flow.quote.price, 31);
+  } finally {
+    await app.close();
+  }
+});
+
+test('delta sync enforces minTrackedRevision, stale-above-head, pqcKeyId, and instanceId reset detection', async () => {
+  const adminToken = generateStrongFeedKey();
+  const app = await start({ adminToken, minTrackedRevision: { pc: 3 } });
+  try {
+    for (const platPrice of [10, 11, 12, 13]) {
+      const r = await fetch(`${app.baseUrl}/api/v1/ingest/wfm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          platform: 'pc',
+          orders: [{ slug: 'volt_prime_set', platinum: platPrice, quantity: 1, orderType: 'sell', user: { id: `u_${platPrice}`, status: 'ingame' } }],
+        }),
+      });
+      assert.equal(r.status, 201);
+    }
+
+    const pqcId = app.server.pqcPublicIdentity.keyId;
+    const instId = app.server.instanceId;
+
+    // Below minTrackedRevision (since=2 < 3) -> fullResetRequired: true
+    const belowMin = await (
+      await fetch(`${app.baseUrl}/api/v1/feed/delta?platform=pc&since=2&pqcKeyId=${pqcId}&instanceId=${instId}`)
+    ).json();
+    assert.equal(belowMin.fullResetRequired, true);
+
+    // Stale-above-head (since=99 > 4) -> fullResetRequired: true
+    const aboveHead = await (
+      await fetch(`${app.baseUrl}/api/v1/feed/delta?platform=pc&since=99&pqcKeyId=${pqcId}&instanceId=${instId}`)
+    ).json();
+    assert.equal(aboveHead.fullResetRequired, true);
+
+    // pqcKeyId mismatch -> fullResetRequired: true
+    const badPqc = await (
+      await fetch(`${app.baseUrl}/api/v1/feed/delta?platform=pc&since=3&pqcKeyId=pqc_wrong&instanceId=${instId}`)
+    ).json();
+    assert.equal(badPqc.fullResetRequired, true);
+
+    // instanceId mismatch -> fullResetRequired: true
+    const badInst = await (
+      await fetch(`${app.baseUrl}/api/v1/feed/delta?platform=pc&since=3&pqcKeyId=${pqcId}&instanceId=other_inst`)
+    ).json();
+    assert.equal(badInst.fullResetRequired, true);
+
+    // Exact match at since=3 returns revision 4 delta
+    const okDelta = await (
+      await fetch(`${app.baseUrl}/api/v1/feed/delta?platform=pc&since=3&pqcKeyId=${pqcId}&instanceId=${instId}`)
+    ).json();
+    assert.equal(okDelta.fullResetRequired, false);
+    assert.equal(okDelta.itemCount, 1);
+    assert.equal(okDelta.items.volt_prime_set.quote.price, 13);
+    assert.equal(okDelta.instanceId, instId);
+  } finally {
+    await app.close();
+  }
+});
+
+test('adaptive poller queries all scheduled platforms with Platform/Crossplay headers and ?rank=0/?subtype=intact', async () => {
+  const seenCalls = [];
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === 'https://api.warframe.market/v2/items') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [
+            { slug: 'primed_continuity', maxRank: 10, tags: ['mod'], i18n: { en: { name: 'Primed Continuity' } } },
+            { slug: 'axi_a1_relic', subtypes: ['intact', 'exceptional', 'flawless', 'radiant'], tags: ['relic'], i18n: { en: { name: 'Axi A1 Relic' } } },
+          ],
+        }),
+      };
+    }
+    seenCalls.push({ url: u, headers: init.headers || {} });
+    const isPs4 = init.headers?.Platform === 'ps4';
+    const platPrice = isPs4 ? 55 : 40;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          sell: [
+            { platinum: platPrice, quantity: 2, user: { id: `p1_${platPrice}`, status: 'ingame' } },
+            { platinum: platPrice + 2, quantity: 1, user: { id: `p2_${platPrice}`, status: 'ingame' } },
+          ],
+          buy: [],
+        },
+      }),
+    };
+  };
+
+  let clock = Date.parse('2026-12-10T12:00:00Z');
+  const app = await start({
+    enablePoller: true,
+    pollPlatforms: ['pc', 'ps4'],
+    pollIntervalMs: 380,
+    fetchImpl: mockFetch,
+    now: () => clock,
+  });
+  try {
+    // Advance virtual clock slightly after initial catalog seed jitter & let poller drain 4 jobs
+    const deadline = Date.now() + 5000;
+    while (seenCalls.length < 4 && Date.now() < deadline) {
+      clock += 6000;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    assert.ok(seenCalls.length >= 4, `expected >= 4 /top polls, saw ${seenCalls.length}`);
+    const contCall = seenCalls.find(c => c.url.includes('primed_continuity'));
+    const relicCall = seenCalls.find(c => c.url.includes('axi_a1_relic'));
+    assert.ok(contCall && contCall.url.endsWith('/top?rank=0'));
+    assert.ok(relicCall && relicCall.url.endsWith('/top?subtype=intact'));
+    assert.ok(seenCalls.some(c => c.headers.Platform === 'pc' && c.headers.Crossplay === 'true'));
+    assert.ok(seenCalls.some(c => c.headers.Platform === 'ps4' && c.headers.Crossplay === 'true'));
+
+    const ps4Snap = await (await fetch(`${app.baseUrl}/api/v1/feed/snapshot?platform=ps4`)).json();
+    assert.ok(ps4Snap.itemCount >= 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('install.sh verifies IPv4/IPv6 SAN canonicalization, umask-safe TLS perms, .env escaping, reinstall token preservation, and pairing JSON escaping', async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const scriptPath = join(here, 'install.sh');
+  const bashCandidates = ['C:\\Program Files\\Git\\bin\\bash.exe', '/bin/bash', '/usr/bin/bash'];
+  const bashBin = bashCandidates.find(p => existsSync(p));
+  if (!bashBin) return;
+
+  const tmp = await mkdtemp(join(tmpdir(), 'tl-install-unit-'));
+  try {
+    const out = execFileSync(
+      bashBin,
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        export TL_INSTALL_LIB_ONLY=1
+        source "$1"
+        INSTALL_DIR="$2"
+
+        # 1. PQC capability check
+        node_supports_pqc "$(command -v node)"
+
+        # 2. Strict IPv4 / IPv6 & canonical SAN matching
+        is_valid_ipv4 "203.0.113.10"
+        ! is_valid_ipv4 "192.168.01.1"
+        ! is_valid_ipv4 "256.1.1.1"
+        is_valid_ipv6 "2001:db8::1"
+        is_valid_ipv6 "::ffff:192.0.2.1"
+        ! is_valid_ipv6 "deadbeef"
+        ! is_valid_ipv6 "2001:db8:::1"
+        [ "$(canonical_ip '2001:0db8:0000:0000::0001')" = "2001:DB8:0:0:0:0:0:1" ]
+
+        # 3. Umask 077 cert gen + exact SAN check (192.168.1.100 must NOT match 192.168.1.1)
+        umask 077
+        generate_ip_tls_certs "192.168.1.100"
+        san_has_ip "\${INSTALL_DIR}/tls/server.crt" "192.168.1.100"
+        ! san_has_ip "\${INSTALL_DIR}/tls/server.crt" "192.168.1.1"
+        [ "$(stat -c '%a' "\${INSTALL_DIR}/tls")" = "755" ]
+        [ "$(stat -c '%a' "\${INSTALL_DIR}/tls/server.key")" = "644" ]
+        [ "$(stat -c '%a' "\${INSTALL_DIR}/tls/ca.key")" = "600" ]
+
+        # Regenerate for IPv6 and verify IP:::1 SAN & canonical compressed/expanded match
+        generate_ip_tls_certs "2001:db8::1"
+        san_has_ip "\${INSTALL_DIR}/tls/server.crt" "2001:0db8:0:0:0:0:0:1"
+        san_has_ip "\${INSTALL_DIR}/tls/server.crt" "::1"
+
+        # 4. .env special-character roundtrip + reinstall MARKET_READ_TOKEN preservation
+        CUSTOM_KEY='tlk_secret_with_$dollar_#hash_"dq"_'\''sq'\''_\\bs_0123456789'
+        PRIVATE_READ="true"
+        EXPLICIT_PRIVATE_READ="1"
+        PUBLIC_IP="2001:db8::1"
+        MODE="docker"
+        load_or_init_env_secrets
+        got_contrib="$(read_env_val MARKET_CONTRIBUTE_TOKEN)"
+        got_read="$(read_env_val MARKET_READ_TOKEN)"
+        [ "$got_contrib" = "$CUSTOM_KEY" ]
+        [ "$got_read" = "$CUSTOM_KEY" ]
+
+        # Simulate --yes reinstall without --private-read / --public-read: MARKET_READ_TOKEN must be preserved
+        CUSTOM_KEY=""
+        PRIVATE_READ="false"
+        EXPLICIT_PRIVATE_READ="0"
+        load_or_init_env_secrets
+        [ "$(read_env_val MARKET_READ_TOKEN)" = "$got_read" ]
+
+        # Simulate --public-read: MARKET_READ_TOKEN is cleared
+        EXPLICIT_PRIVATE_READ="1"
+        load_or_init_env_secrets
+        [ -z "$(read_env_val MARKET_READ_TOKEN)" ]
+
+        # 5. Pairing JSON escaping
+        build_pairing_code 'https://[2001:db8::1]:8791' 'tlk_quote"and\\slash_012345678901234567890123' "\${INSTALL_DIR}/tls/ca.crt"
+        `,
+        'install-unit-test',
+        scriptPath,
+        tmp,
+      ],
+      { encoding: 'utf8', stdio: 'pipe' },
+    ).trim();
+
+    const pairingCode = out.split(/\r?\n/).pop();
+    const decoded = decodePairingCode(pairingCode);
+    assert.equal(decoded.url, 'https://[2001:db8::1]:8791');
+    assert.equal(decoded.authKey, 'tlk_quote"and\\slash_012345678901234567890123');
+    assert.ok(decoded.caCertDer.length > 100);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+

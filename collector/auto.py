@@ -250,9 +250,15 @@ class Aliases:
             for values in item.get('names', {}).values():
                 names.extend(values)
             for name in names:
-                key = normalize(name)
+                if not isinstance(name, str):
+                    continue
+                cleaned = re.sub(r'<[^>]+>', '', name)
+                key = normalize(cleaned)
                 if key:
                     self.aliases.setdefault(key, set()).add(item['id'])
+                    stripped = key.removeprefix('archwing')
+                    if stripped and stripped != key:
+                        self.aliases.setdefault(stripped, set()).add(item['id'])
 
         by_id = {item['id']: item for item in items}
         generic = {
@@ -263,23 +269,26 @@ class Aliases:
         }
         generic_nested_bp = {'Harness Blueprint', 'Wings Blueprint', 'Systems Blueprint'}
         for parent in items:
-            parent_en = (parent.get('name') or '').strip()
+            parent_en = re.sub(r'<[^>]+>', '', parent.get('name') or '').strip()
             parent_zh = re.sub(r'<[^>]+>', '', parent.get('zh') or '').strip()
             for part in (parent.get('recipe') or {}).get('parts', []):
                 child = by_id.get(part['itemId'], {})
-                if child.get('name') in generic:
+                child_en = re.sub(r'<[^>]+>', '', child.get('name') or '').strip()
+                if child_en in generic:
+                    child_zh = re.sub(r'<[^>]+>', '', child.get('zh') or '').strip() or {'Blueprint': '蓝图'}.get(child_en, '')
                     for name in (
-                        parent_en + ' ' + child['name'],
-                        parent_zh + ' ' + (child.get('zh') or {'Blueprint': '蓝图'}.get(child.get('name'), '')),
+                        parent_en + ' ' + child_en,
+                        parent_zh + ' ' + child_zh,
                     ):
                         if normalize(name) and name.strip() not in (parent_zh, parent_en):
                             self.aliases.setdefault(normalize(name), set()).add(child['id'])
                 for sub in (child.get('recipe') or {}).get('parts', []):
                     bp = by_id.get(sub['itemId'], {})
-                    if bp.get('name') not in generic_nested_bp:
+                    bp_en = re.sub(r'<[^>]+>', '', bp.get('name') or '').strip()
+                    if bp_en not in generic_nested_bp:
                         continue
                     for name in (
-                        parent_en + ' ' + bp['name'],
+                        parent_en + ' ' + bp_en,
                         parent_zh + ' ' + re.sub(r'<[^>]+>', '', bp.get('zh') or '').strip(),
                     ):
                         if normalize(name) and name.strip() not in (parent_zh, parent_en):

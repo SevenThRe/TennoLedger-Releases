@@ -194,8 +194,7 @@ fn classify_transport_error(error: &reqwest::Error) -> &'static str {
 
 fn should_probe_direct_fallback(proxy_probe: &MirrorProbe) -> bool {
     !proxy_probe.reachable
-        && (proxy_probe.error_kind != Some("http")
-            || proxy_probe.status.is_some_and(|code| code >= 500))
+        && (proxy_probe.error_kind != Some("http") || proxy_probe.status != Some(404))
 }
 
 fn probe_endpoint_with_transport(
@@ -938,6 +937,30 @@ mod tests {
             assert_eq!(probe.error_kind, expect_kind);
             assert_eq!(probe.transport, Some(RouteTransport::Direct));
             server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn should_probe_direct_fallback_retries_proxy_blocks_but_not_404() {
+        let probe = |reachable: bool, error_kind: Option<&'static str>, status: Option<u16>| MirrorProbe {
+            id: MirrorId::Github,
+            reachable,
+            latency_ms: Some(10),
+            status,
+            error_kind,
+            release_url: MirrorId::Github.release_page_url(),
+            transport: Some(RouteTransport::Proxy),
+        };
+        assert!(!should_probe_direct_fallback(&probe(true, None, Some(200))));
+        assert!(!should_probe_direct_fallback(&probe(false, Some("http"), Some(404))));
+        for status in [403, 407, 408, 429, 500, 502, 503] {
+            assert!(
+                should_probe_direct_fallback(&probe(false, Some("http"), Some(status))),
+                "status {status} should fall back to Direct"
+            );
+        }
+        for kind in ["connect", "timeout", "tls"] {
+            assert!(should_probe_direct_fallback(&probe(false, Some(kind), None)));
         }
     }
 }

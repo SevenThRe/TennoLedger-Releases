@@ -2,11 +2,40 @@ import { unwrapMarketTraceError } from './backendErrorModel.ts';
 
 const REJECTED_MARKET_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429]);
 
+const DEFINITE_LOCAL_PRE_SEND_CODES = new Set([
+ 'WM_RATE_LIMIT_COOLDOWN',
+ 'MARKET_SESSION_CHANGED_PREVIEW',
+ 'MARKET_LOGIN_REQUIRED',
+ 'MARKET_PLATFORM_MISMATCH',
+ 'MARKET_ACCOUNT_NOT_VERIFIED',
+ 'MARKET_VERIFICATION_UNKNOWN',
+ 'MARKET_SLUG_INVALID',
+ 'MARKET_ORDER_OBJECT_REQUIRED',
+ 'MARKET_ORDER_ID_INVALID',
+ 'MARKET_ORDER_PRICE_INVALID',
+ 'MARKET_ORDER_QTY_INVALID',
+ 'MARKET_CLOSE_QUANTITY_REQUIRED',
+ 'MARKET_GROUP_UNSUPPORTED',
+ 'MARKET_ACTION_UNSUPPORTED',
+ 'MARKET_BULK_GUARD_INVALID',
+ 'MARKET_ORDERS_CHANGED_PREVIEW',
+ 'MARKET_INVENTORY_BUSY',
+ 'MARKET_INVENTORY_UNAVAILABLE',
+ 'MARKET_INVENTORY_MISSING',
+ 'MARKET_INVENTORY_INCOMPLETE',
+ 'MARKET_INVENTORY_CHANGED_PREVIEW',
+ 'MARKET_PRECHECK_FAILED',
+ 'MARKET_PRECHECK_REJECTED',
+ 'MARKET_LOCAL_PRE_SEND_ABORT',
+]);
+
 /** Synchronous latch: React's busy state may not have rendered before the next click. */
 export function marketWriteDefinitelyRejected(error:unknown):boolean{
  const { parsed, detail } = unwrapMarketTraceError(error);
  if (parsed) {
-  if (parsed.code === 'MARKET_BUSINESS_REJECTED') return true;
+  if (parsed.code === 'MARKET_BUSINESS_REJECTED' || DEFINITE_LOCAL_PRE_SEND_CODES.has(parsed.code)) {
+   return true;
+  }
   if (parsed.code.startsWith('MARKET_HTTP_')) {
    const rawStatus = parsed.params?.status;
    const status =

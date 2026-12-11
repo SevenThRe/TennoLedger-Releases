@@ -506,6 +506,23 @@ impl Collector {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 if !this.status().enabled {helper.reset();signals=Default::default();previous_pid=None;due=std::time::Instant::now();continue;}
+                let safety = crate::helper_inventory::cached_safety();
+                if safety.inventory_safe_mode {
+                    helper.reset();
+                    let mut r = this.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let active = app
+                        .try_state::<AppState>()
+                        .and_then(|state| state.0.lock().ok().and_then(|db| db.active_scope().ok()));
+                    r.sync_safe_scope(active.as_deref());
+                    let changed = !r.status.safe_mode || r.status.scan_code != "safe-mode-ocr-only";
+                    r.status.safe_mode = true;
+                    r.status.scan_code = "safe-mode-ocr-only".into();
+                    let gate_changed = r.sync_ocr_gate();
+                    if changed || gate_changed {
+                        let _ = app.emit("collector-updated", &r.status);
+                    }
+                    continue;
+                }
                 if let Some(local)=std::env::var_os("LOCALAPPDATA") {
                     let path=PathBuf::from(local).join("AlecaFrame/lastData.dat");
                     if let Ok(meta)=std::fs::metadata(&path) {
@@ -558,23 +575,6 @@ impl Collector {
                     continue;
                 }
                 this.0.lock().unwrap_or_else(|e|e.into_inner()).game_exiting=false;
-                let safety = crate::helper_inventory::cached_safety();
-                if safety.inventory_safe_mode {
-                    helper.reset();
-                    let mut r = this.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let active = app
-                        .try_state::<AppState>()
-                        .and_then(|state| state.0.lock().ok().and_then(|db| db.active_scope().ok()));
-                    r.sync_safe_scope(active.as_deref());
-                    let changed = !r.status.safe_mode || r.status.scan_code != "safe-mode-ocr-only";
-                    r.status.safe_mode = true;
-                    r.status.scan_code = "safe-mode-ocr-only".into();
-                    let gate_changed = r.sync_ocr_gate();
-                    if changed || gate_changed {
-                        let _ = app.emit("collector-updated", &r.status);
-                    }
-                    continue;
-                }
                 if std::time::Instant::now()<due {continue;}
                 last_attempt=Some(std::time::Instant::now());
                 let generation={let mut r=this.0.lock().unwrap_or_else(|e|e.into_inner());r.helper_active=true;r.status.safe_mode=false;r.status.scan_code="helper-fetching".into();r.status.scan=serde_json::json!({"provider":"warframe-api-helper","pid":pid,"refreshSeconds":120,"allowMemoryScanFallback":safety.allow_memory_scan_fallback});let _=app.emit("collector-updated",&r.status);r.token()};

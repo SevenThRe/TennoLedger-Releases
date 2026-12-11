@@ -36,13 +36,13 @@ else
   fail_with_fix "Python Static Lint (ruff)" "Install ruff in .venv or PATH (or install uv/uvx) so Stage 3 can run Python static linting."
 fi
 
-# Verify Node.js >= 22.6
+# Verify Node.js >= 24.7 (with ML-KEM crypto.encapsulate / crypto.decapsulate)
 if ! command -v node >/dev/null 2>&1; then
-  fail_with_fix "Node.js Toolchain" "Install Node.js >= 22.6 before running verify.sh."
+  fail_with_fix "Node.js Toolchain" "Install Node.js >= 24.7 before running verify.sh."
 fi
 NODE_VER="$(node -v | tr -d '\r\n')"
-if ! node -e 'const [maj, min] = process.versions.node.split(".").map(Number); process.exit(maj > 22 || (maj === 22 && min >= 6) ? 0 : 1);'; then
-  fail_with_fix "Node.js Toolchain" "Found Node $NODE_VER, but TennoLedger requires Node >= 22.6 for node:test and --experimental-strip-types."
+if ! node -e 'const c = require("node:crypto"); const [maj, min] = process.versions.node.split(".").map(Number); const ok = maj > 24 || (maj === 24 && min >= 7); process.exit(ok && typeof c.encapsulate === "function" && typeof c.decapsulate === "function" ? 0 : 1);'; then
+  fail_with_fix "Node.js Toolchain" "Found Node $NODE_VER, but TennoLedger requires Node >= 24.7 with crypto.encapsulate and crypto.decapsulate for node:test, --experimental-strip-types, and ML-KEM services."
 fi
 
 echo "=== [1/7] Hard Architectural Boundaries & Lint Checks ==="
@@ -153,9 +153,9 @@ echo "=== [3/7] Python Static Lint, Unit Tests & Services Tests ==="
 
 (cd "$ROOT_DIR" && "$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/tools" -p "test_*.py") || fail_with_fix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
 
-if [ -f "$ROOT_DIR/services/stats-share/test.mjs" ]; then
-  node "$ROOT_DIR/services/stats-share/test.mjs" || fail_with_fix "Stats Share Service Tests" "Fix failing Node.js assertions in services/stats-share/test.mjs."
-fi
+node "$ROOT_DIR/services/run-all-tests.mjs" || fail_with_fix "Backend Node Services Tests" "Fix failing Node.js assertions in services/*/test.mjs."
+
+node --test "$ROOT_DIR/tools/test_static_data_feed.mjs" || fail_with_fix "Static Data Feed Tests" "Fix failing Node.js assertions in tools/test_static_data_feed.mjs."
 
 echo "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ==="
 (
@@ -169,27 +169,52 @@ echo "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ==="
 
 echo "=== [5/7] Rust Backend Unit Tests, Clippy & Diagnostic Bins ==="
 (
-  cd "$ROOT_DIR/desktop/src-tauri"
-  if [ -n "${VSCMD_VER:-}" ]; then
-    cargo test --bin myframe-desktop &&
-    cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
-    cargo test --features diagnostics --bin helper-probe &&
-    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
-    cargo check --features diagnostics --bins
-  elif command -v powershell.exe >/dev/null 2>&1; then
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --bin myframe-desktop &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --features diagnostics --bin helper-probe &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo check --features diagnostics --bins
-  else
-    cargo test --bin myframe-desktop &&
-    cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
-    cargo test --features diagnostics --bin helper-probe &&
-    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
-    cargo check --features diagnostics --bins
+  (
+    cd "$ROOT_DIR/desktop/src-tauri"
+    mkdir -p collector-bin/myframe-collector
+    if [ ! -f icons/icon.png ] && [ -f icons/tenno-ledger.png ]; then
+      cp icons/tenno-ledger.png icons/icon.png
+    fi
+    if [ -n "${VSCMD_VER:-}" ]; then
+      cargo test --bin myframe-desktop &&
+      cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
+      cargo test --features diagnostics --bin helper-probe &&
+      cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+      cargo check --features diagnostics --bins
+    elif command -v powershell.exe >/dev/null 2>&1; then
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --bin myframe-desktop &&
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --features diagnostics --bin helper-probe &&
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo check --features diagnostics --bins
+    else
+      cargo test --bin myframe-desktop &&
+      cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
+      cargo test --features diagnostics --bin helper-probe &&
+      cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+      cargo check --features diagnostics --bins
+    fi
+  ) &&
+  if [ -f "$ROOT_DIR/collector-rs/Cargo.toml" ]; then
+    (
+      cd "$ROOT_DIR/collector-rs"
+      COLLECTOR_TEST_ARGS=(--lib --bins --test ported_tests)
+      if [ -f "$ROOT_DIR/collector/onnxruntime.dll" ] || [ -f "$ROOT_DIR/.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll" ]; then
+        COLLECTOR_TEST_ARGS=()
+      fi
+      if [ -n "${VSCMD_VER:-}" ]; then
+        cargo test "${COLLECTOR_TEST_ARGS[@]}" &&
+        cargo clippy --all-targets -- -D clippy::correctness
+      elif command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test "${COLLECTOR_TEST_ARGS[@]}" &&
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --all-targets -- -D clippy::correctness
+      else
+        cargo test "${COLLECTOR_TEST_ARGS[@]}" &&
+        cargo clippy --all-targets -- -D clippy::correctness
+      fi
+    )
   fi
-) || fail_with_fix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions, clippy::correctness errors, or broken diagnostic binaries in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0."
+) || fail_with_fix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions, clippy::correctness errors, or broken targets in desktop/src-tauri/ or collector-rs/ with CARGO_INCREMENTAL=0."
 
 echo "=== [6/7] Windows C# Hosts Compilation & Incremental Updater Acceptance ==="
 if command -v powershell.exe >/dev/null 2>&1; then
@@ -212,19 +237,103 @@ else
   echo "INFO: Non-Windows environment without powershell.exe; skipping Windows-only C# host & updater acceptance."
 fi
 
-echo "=== [7/7] Formal Verification TLC Check (Incremental Update Protocol) ==="
-if [ "${SKIP_TLC:-0}" = "1" ]; then
-  echo "WARNING: SKIP_TLC=1 set; skipping TLC model check (non-authoritative run)."
-elif [ -f "$ROOT_DIR/tools/formal/incremental-update/run-check.ps1" ]; then
-  if command -v powershell.exe >/dev/null 2>&1; then
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/formal/incremental-update/run-check.ps1" || fail_with_fix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart."
-  elif command -v pwsh >/dev/null 2>&1; then
-    pwsh -NoProfile -File "$ROOT_DIR/tools/formal/incremental-update/run-check.ps1" || fail_with_fix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart."
-  else
-    fail_with_fix "Formal Verification (Incremental Update)" "PowerShell (powershell.exe or pwsh) is required to run tools/formal/incremental-update/run-check.ps1."
+TLA_VERSION="1.7.4"
+TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/v${TLA_VERSION}/tla2tools.jar"
+TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+resolve_java_11_plus() {
+  local cand
+  for cand in "${JAVA:-}" "${JAVA_HOME:+$JAVA_HOME/bin/java}" "$(command -v java 2>/dev/null || true)"; do
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    if "$PYTHON" - "$cand" <<'PY'
+import re, subprocess, sys
+out = subprocess.run([sys.argv[1], "-version"], capture_output=True, text=True, check=False)
+text = (out.stdout or "") + "\n" + (out.stderr or "")
+m = re.search(r'version "(\d+)', text)
+sys.exit(0 if m and int(m.group(1)) >= 11 else 1)
+PY
+    then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_tla_jar() {
+  local jar="${TLA2TOOLS:-}"
+  if [ -z "$jar" ]; then
+    if [ -f "/opt/tlaplus/tla2tools-${TLA_VERSION}.jar" ]; then
+      jar="/opt/tlaplus/tla2tools-${TLA_VERSION}.jar"
+    elif [ -f "/opt/tla2tools-${TLA_VERSION}.jar" ]; then
+      jar="/opt/tla2tools-${TLA_VERSION}.jar"
+    else
+      jar="${XDG_CACHE_HOME:-$HOME/.cache}/tlaplus/tla2tools-${TLA_VERSION}.jar"
+    fi
   fi
+  if [ ! -f "$jar" ]; then
+    mkdir -p "$(dirname "$jar")"
+    echo "Downloading tla2tools.jar v${TLA_VERSION} to $jar ..." >&2
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL "$TLA_URL" -o "$jar" || fail_with_fix "Formal Verification (TLC)" "Download tla2tools.jar v${TLA_VERSION} from $TLA_URL to $jar (or set TLA2TOOLS)."
+    else
+      fail_with_fix "Formal Verification (TLC)" "curl is required to fetch tla2tools.jar v${TLA_VERSION} into $jar (or set TLA2TOOLS)."
+    fi
+  fi
+  local actual
+  actual="$("$PYTHON" - "$jar" <<'PY'
+import hashlib, pathlib, sys
+h = hashlib.sha256()
+with pathlib.Path(sys.argv[1]).open("rb") as f:
+    for chunk in iter(lambda: f.read(1048576), b""):
+        h.update(chunk)
+print(h.hexdigest())
+PY
+)"
+  if [ "$actual" != "$TLA_SHA256" ]; then
+    if [ -z "${TLA2TOOLS:-}" ]; then
+      rm -f "$jar"
+    fi
+    fail_with_fix "Formal Verification (TLC)" "SHA-256 mismatch for $jar (expected $TLA_SHA256, got $actual)."
+  fi
+  printf '%s\n' "$jar"
+}
+
+run_tlc_spec() {
+  local label="$1"
+  local ps_runner="$2"
+  local spec_rel="$3"
+  local cfg_rel="$4"
+  if command -v powershell.exe >/dev/null 2>&1; then
+    [ -f "$ROOT_DIR/$ps_runner" ] || fail_with_fix "Formal Verification ($label)" "Missing formal verification runner at $ps_runner."
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/$ps_runner" || fail_with_fix "Formal Verification ($label)" "$spec_rel violated safety or liveness properties."
+  elif command -v pwsh >/dev/null 2>&1; then
+    [ -f "$ROOT_DIR/$ps_runner" ] || fail_with_fix "Formal Verification ($label)" "Missing formal verification runner at $ps_runner."
+    pwsh -NoProfile -File "$ROOT_DIR/$ps_runner" || fail_with_fix "Formal Verification ($label)" "$spec_rel violated safety or liveness properties."
+  else
+    [ -f "$ROOT_DIR/$spec_rel" ] || fail_with_fix "Formal Verification ($label)" "Missing formal spec at $spec_rel."
+    [ -f "$ROOT_DIR/$cfg_rel" ] || fail_with_fix "Formal Verification ($label)" "Missing formal config at $cfg_rel."
+    local java_bin tla_jar meta_dir status
+    java_bin="$(resolve_java_11_plus)" || fail_with_fix "Formal Verification ($label)" "PowerShell or Java 11+ is required to run TLC ($spec_rel)."
+    tla_jar="$(resolve_tla_jar)"
+    meta_dir="$(mktemp -d)"
+    set +e
+    "$java_bin" -XX:+UseParallelGC -cp "$tla_jar" tlc2.TLC -workers 1 -fp 0 -lncheck final -metadir "$meta_dir" -config "$ROOT_DIR/$cfg_rel" "$ROOT_DIR/$spec_rel"
+    status=$?
+    set -e
+    rm -rf "$meta_dir"
+    if [ "$status" -ne 0 ]; then
+      fail_with_fix "Formal Verification ($label)" "$spec_rel violated safety or liveness properties."
+    fi
+  fi
+}
+
+echo "=== [7/7] Formal Verification TLC Checks (Incremental Update & Assistant Session) ==="
+if [ "${SKIP_TLC:-0}" = "1" ]; then
+  echo "WARNING: SKIP_TLC=1 set; skipping TLC model checks (non-authoritative run)."
 else
-  fail_with_fix "Formal Verification (Incremental Update)" "Missing formal verification runner at tools/formal/incremental-update/run-check.ps1."
+  run_tlc_spec "Incremental Update" "tools/formal/incremental-update/run-check.ps1" "tools/formal/incremental-update/IncrementalUpdate.tla" "tools/formal/incremental-update/IncrementalUpdate.cfg"
+  run_tlc_spec "Assistant Session" "tools/formal/assistant-session/run-check.ps1" "tools/formal/assistant-session/AssistantSession.tla" "tools/formal/assistant-session/AssistantSession.cfg"
 fi
 
 echo ""

@@ -2350,6 +2350,50 @@ fn listing_inventory_guard_matches(current: &Value, expected: &Value) -> bool {
             }
         }
     }
+    if let Some(expected_unranked) = expected
+        .get("unrankedEquipmentCounts")
+        .and_then(|v| v.as_object())
+    {
+        let Some(current_unranked) = current
+            .get("unrankedEquipmentCounts")
+            .and_then(|v| v.as_object())
+        else {
+            return false;
+        };
+        for (part_id, expected_qty) in expected_unranked {
+            let Some(expected_n) = expected_qty.as_u64() else {
+                return false;
+            };
+            let Some(live_n) = current_unranked.get(part_id).and_then(|v| v.as_u64()) else {
+                return false;
+            };
+            if live_n < expected_n {
+                return false;
+            }
+        }
+    }
+    if let Some(expected_loose) = expected
+        .get("looseUnrankedMods")
+        .and_then(|v| v.as_object())
+    {
+        let Some(current_loose) = current
+            .get("looseUnrankedMods")
+            .and_then(|v| v.as_object())
+        else {
+            return false;
+        };
+        for (mod_id, expected_qty) in expected_loose {
+            let Some(expected_n) = expected_qty.as_u64() else {
+                return false;
+            };
+            let Some(live_n) = current_loose.get(mod_id).and_then(|v| v.as_u64()) else {
+                return false;
+            };
+            if live_n < expected_n {
+                return false;
+            }
+        }
+    }
     if expected
         .get("keepFavorites")
         .and_then(|v| v.as_bool())
@@ -3578,7 +3622,9 @@ mod async_session_tests {
 
 #[cfg(test)] mod http_rejection_tests {
     use super::*;
+    #[cfg(windows)]
     static TEST_401_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    #[cfg(windows)]
     fn temp_seq_401() -> u64 { TEST_401_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     fn http_response_with(status:u16,content_type:&str,extra_header:Option<&str>,body:&str)->reqwest::blocking::Response{
         use std::io::{Read,Write};
@@ -3713,6 +3759,7 @@ mod async_session_tests {
         assert!(cache.contains_key("ps4/v2/orders/item/nikana_prime_set"));
         assert!(cache.contains_key("ps4:cp=1:/v2/orders/item/nikana_prime_set"));
     }
+    #[cfg(windows)]
     #[test] fn html_401_and_v1_401_do_not_wipe_saved_session(){
         let seq = temp_seq_401();
         let directory=std::env::temp_dir().join(format!("wm-session-401-{}-{}-{seq}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));
@@ -3762,6 +3809,44 @@ mod async_session_tests {
         assert!(!path.exists());
 
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test] fn html_401_and_v1_401_do_not_wipe_in_memory_session(){
+        let mut g=new_gateway();
+        g.session=Some(Session{token:"original-token".into(),platform:"pc".into(),profile:json!({"id":"u1","slug":"u1","verification":true})});
+
+        // Authenticated 2xx response with rotated Authorization header rotates in-memory token.
+        let rotated_resp=http_response_with(200,"application/json",Some("Authorization: JWT api-rotated-token"),r#"{"data":[]}"#);
+        assert!(handle_market_response_with(&mut g,true,true,false,"k",rotated_resp,|_,_,_|unreachable!()).is_ok());
+        assert_eq!(g.session.as_ref().unwrap().token,"api-rotated-token");
+
+        // HTML 401 (proxy / Cloudflare block) must NOT expire session.
+        let html_401=http_response_with(401,"text/html; charset=utf-8",None,"<html>blocked</html>");
+        let err=handle_market_response_with(&mut g,true,true,false,"k",html_401,|_,_,_|unreachable!()).unwrap_err();
+        assert!(err.starts_with("ERR::MARKET_HTTP_WAF_BLOCKED"));
+        assert!(g.session.is_some());
+
+        // Legacy /v1/ 401 when /v2/me probe succeeds rotates token and preserves session.
+        let v1_401_ok=http_response(401,r#"{"error":"legacy"}"#);
+        assert!(handle_market_response_with(&mut g,true,false,false,"k",v1_401_ok,|_,_,_|{
+            Ok((json!({"id":"u1","slug":"u1","verification":true}),Some("probe-rotated-token".into())))
+        }).is_err());
+        assert!(g.session.is_some());
+        assert_eq!(g.session.as_ref().unwrap().token,"probe-rotated-token");
+
+        // Legacy /v1/ 401 when /v2/me probe fails transiently preserves session.
+        let v1_401_transient=http_response(401,r#"{"error":"legacy"}"#);
+        assert!(handle_market_response_with(&mut g,true,false,false,"k",v1_401_transient,|_,_,_|{
+            Err(ProfileFetchError::Transient("network".into()))
+        }).is_err());
+        assert!(g.session.is_some());
+
+        // Legacy /v1/ 401 when /v2/me probe confirms Expired MUST expire session.
+        let v1_401_expired=http_response(401,r#"{"error":"expired"}"#);
+        assert!(handle_market_response_with(&mut g,true,false,false,"k",v1_401_expired,|_,_,_|{
+            Err(ProfileFetchError::Expired("401".into()))
+        }).is_err());
+        assert!(g.session.is_none());
     }
 
     #[test]

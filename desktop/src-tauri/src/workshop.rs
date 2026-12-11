@@ -37,6 +37,7 @@ struct Context<'a> {
     missing: BTreeMap<String, u64>,
     credits: u64,
     total_time: u64,
+    recipe_totals: BTreeMap<String, (u64, u64)>,
     nodes: usize,
 }
 fn add(a: u64, b: u64) -> Result<u64, String> {
@@ -59,6 +60,7 @@ impl Context<'_> {
         reusable: bool,
         path: &mut Vec<String>,
         root: bool,
+        ancestor_tail: u64,
     ) -> Result<(Node, u64), String> {
         self.nodes += 1;
         if self.nodes > 10000 || path.len() > 32 || path.iter().any(|s| s == id) {
@@ -117,6 +119,14 @@ impl Context<'_> {
         }
         let batches = amount.div_ceil(recipe.output);
         let duration = mul(recipe.seconds, batches)?;
+        if duration > 0 {
+            if let Some((total, min_tail)) = self.recipe_totals.get_mut(id) {
+                *total = add(*total, duration)?;
+                *min_tail = (*min_tail).min(ancestor_tail);
+            } else {
+                self.recipe_totals.insert(id.into(), (duration, ancestor_tail));
+            }
+        }
         self.credits = add(self.credits, mul(recipe.credits, batches)?)?;
         self.total_time = add(self.total_time, duration)?;
         path.push(id.into());
@@ -145,8 +155,10 @@ impl Context<'_> {
                 add(entry.0, n)?
             };
         }
+        let child_ancestor_tail = add(ancestor_tail, duration)?;
         for (child, (n, reusable)) in parts {
-            let (child_node, t) = self.visit(&child, n, reusable, path, false)?;
+            let (child_node, t) =
+                self.visit(&child, n, reusable, path, false, child_ancestor_tail)?;
             let old = *child_times.get(&child).unwrap_or(&0);
             child_times.insert(child, add(old, t)?);
             node.children.push(child_node);
@@ -189,9 +201,13 @@ pub fn build(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<TreeP
         missing: BTreeMap::new(),
         credits: 0,
         total_time: 0,
+        recipe_totals: BTreeMap::new(),
         nodes: 0,
     };
-    let (root, min_time) = ctx.visit(id, quantity, false, &mut vec![], true)?;
+    let (root, mut min_time) = ctx.visit(id, quantity, false, &mut vec![], true, 0)?;
+    for (total_duration, min_tail) in ctx.recipe_totals.values().copied() {
+        min_time = min_time.max(add(total_duration, min_tail)?);
+    }
     let exact = ctx.unknown.is_empty();
     let mut blueprints = vec![];
     let mut resources = vec![];
@@ -363,5 +379,30 @@ mod tests {
         // Direct inspection of the resource itself still builds its recipe.
         let direct = build(&c, &snapshot(), "/Lotus/Types/Items/MiscItems/OrokinCell", 1).unwrap();
         assert_eq!(direct.root.children.len(), 2);
+    }
+    #[test]
+    fn repeated_subrecipe_across_parallel_branches_serializes_min_time() {
+        let sym = Catalog {
+            items: vec![
+                item("root", vec![("a", 1, false), ("b", 1, false)], 10),
+                item("a", vec![("sub", 1, false)], 20),
+                item("b", vec![("sub", 1, false)], 20),
+                item("sub", vec![("ore", 1, false)], 30),
+            ],
+        };
+        let p_sym = build(&sym, &snapshot(), "root", 1).unwrap();
+        assert_eq!(p_sym.min_seconds, Some(90));
+        assert_eq!(p_sym.max_seconds, Some(110));
+
+        let asym = Catalog {
+            items: vec![
+                item("root", vec![("a", 1, false), ("b", 1, false)], 10),
+                item("a", vec![("sub", 1, false)], 5),
+                item("b", vec![("sub", 1, false)], 20),
+                item("sub", vec![("ore", 1, false)], 30),
+            ],
+        };
+        let p_asym = build(&asym, &snapshot(), "root", 1).unwrap();
+        assert_eq!(p_asym.min_seconds, Some(75));
     }
 }

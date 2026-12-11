@@ -33,14 +33,17 @@ export default function LoadoutCompareModal({
   const modalRef = useRef<HTMLDivElement>(null);
 
   const candidates = useMemo(() => {
+    const serializedCurrent = JSON.stringify(current.draft);
+    const isSameSavedUnchanged = (e: SavedLoadoutEntry) =>
+      e.id === current.draft.id && JSON.stringify(e.draft) === serializedCurrent;
     const sameEq = savedList.filter(
-      e => e.draft.equipmentId === current.equipment.id && e.id !== current.draft.id,
+      e => e.draft.equipmentId === current.equipment.id && !isSameSavedUnchanged(e),
     );
     const others = savedList.filter(
-      e => e.draft.equipmentId !== current.equipment.id && e.id !== current.draft.id,
+      e => e.draft.equipmentId !== current.equipment.id && !isSameSavedUnchanged(e),
     );
     return [...sameEq, ...others];
-  }, [savedList, current.equipment.id, current.draft.id]);
+  }, [savedList, current.equipment.id, current.draft]);
 
   const [selectedId, setSelectedId] = useState<string>('');
 

@@ -157,6 +157,16 @@ class TestToolsRegressions(unittest.TestCase):
             with (
                 mock.patch.object(build_world_nodes_zh, "WORLD_NODES_PATH", tmp_nodes),
                 mock.patch.object(build_world_nodes_zh, "fetch_json", side_effect=fake_fetch),
+                mock.patch.object(
+                    build_world_nodes_zh,
+                    "fetch_official_index",
+                    side_effect=lambda lang: {f"ExportRegions_{lang}.json": f"ExportRegions_{lang}.json"},
+                ),
+                mock.patch.object(
+                    build_world_nodes_zh,
+                    "fetch_official_manifest",
+                    return_value={"ExportRegions": []},
+                ),
             ):
                 build_world_nodes_zh.sync_world_nodes()
 

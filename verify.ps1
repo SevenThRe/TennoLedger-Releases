@@ -38,19 +38,23 @@ if (Test-Path "$ROOT_DIR\.venv\Scripts\ruff.exe") {
     Fail-WithFix "Python Static Lint (ruff)" "Install ruff in .venv or PATH (or install uv/uvx) so Stage 3 can run Python static linting."
 }
 
-# Verify Node.js >= 22.6 (required for node:test and --experimental-strip-types)
+# Verify Node.js >= 24.7 (required for node:test, --experimental-strip-types, and ML-KEM crypto.encapsulate/decapsulate)
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Fail-WithFix "Node.js Toolchain" "Install Node.js >= 22.6 (or switch nvm to a v22.6+/v24+ release) before running verify.ps1."
+    Fail-WithFix "Node.js Toolchain" "Install Node.js >= 24.7 (or switch nvm to a v24.7+ release) before running verify.ps1."
 }
 $nodeVersionRaw = (& node -v).Trim()
 if ($nodeVersionRaw -match '^v(\d+)\.(\d+)\.') {
     $nodeMajor = [int]$matches[1]
     $nodeMinor = [int]$matches[2]
-    if ($nodeMajor -lt 22 -or ($nodeMajor -eq 22 -and $nodeMinor -lt 6)) {
-        Fail-WithFix "Node.js Toolchain" "Found Node $nodeVersionRaw, but TennoLedger requires Node >= 22.6 for node:test and --experimental-strip-types. Switch nvm or prepend Node 22.6+/24+ to PATH."
+    if ($nodeMajor -lt 24 -or ($nodeMajor -eq 24 -and $nodeMinor -lt 7)) {
+        Fail-WithFix "Node.js Toolchain" "Found Node $nodeVersionRaw, but TennoLedger requires Node >= 24.7 with crypto.encapsulate/decapsulate. Switch nvm or prepend Node 24.7+ to PATH."
     }
 } else {
     Fail-WithFix "Node.js Toolchain" "Could not parse 'node -v' output: $nodeVersionRaw"
+}
+& node -e "const c=require('node:crypto'); process.exit(typeof c.encapsulate==='function'&&typeof c.decapsulate==='function'?0:1);"
+if ($LASTEXITCODE -ne 0) {
+    Fail-WithFix "Node.js Toolchain" "Found Node $nodeVersionRaw, but crypto.encapsulate/decapsulate (ML-KEM) is missing; upgrade to Node >= 24.7."
 }
 
 Write-Host "=== [1/7] Hard Architectural Boundaries & Lint Checks ===" -ForegroundColor Cyan
@@ -213,20 +217,14 @@ if ($toolsExit -ne 0) {
     Fail-WithFix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
 }
 
-if (Test-Path "$ROOT_DIR\services\stats-share\test.mjs") {
-    node "$ROOT_DIR\services\stats-share\test.mjs"
-    if ($LASTEXITCODE -ne 0) {
-        Fail-WithFix "Stats Share Service Tests" "Fix failing Node.js assertions in services/stats-share/test.mjs."
-    }
+& node "$ROOT_DIR\services\run-all-tests.mjs"
+if ($LASTEXITCODE -ne 0) {
+    Fail-WithFix "Backend Node Services Tests" "Fix failing Node.js assertions in services/*/test.mjs."
 }
 
-if (Test-Path "$ROOT_DIR\services\ordis-search\test.mjs") {
-    node "$ROOT_DIR\services\ordis-search\test.mjs"
-    if ($LASTEXITCODE -ne 0) {
-        Fail-WithFix "Ordis Search Service Tests" "Fix failing Node.js assertions in services/ordis-search/test.mjs."
-    }
-} else {
-    Fail-WithFix "Ordis Search Service Tests" "Missing Node.js test suite at services/ordis-search/test.mjs."
+& node --test "$ROOT_DIR\tools\test_static_data_feed.mjs"
+if ($LASTEXITCODE -ne 0) {
+    Fail-WithFix "Static Data Feed Tests" "Fix failing Node.js assertions in tools/test_static_data_feed.mjs."
 }
 
 Write-Host "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ===" -ForegroundColor Cyan
@@ -283,6 +281,24 @@ try {
     Fail-WithFix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions, clippy::correctness errors, or broken diagnostic binaries in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0. Error: $_"
 }
 Pop-Location
+if (Test-Path "$ROOT_DIR\collector-rs\Cargo.toml") {
+    Push-Location "$ROOT_DIR\collector-rs"
+    try {
+        $hasOrt = (Test-Path "$ROOT_DIR\collector\onnxruntime.dll") -or (Test-Path "$ROOT_DIR\.venv\Lib\site-packages\onnxruntime\capi\onnxruntime.dll")
+        if ($hasOrt) {
+            & cargo test
+        } else {
+            & cargo test --lib --bins --test ported_tests
+        }
+        if ($LASTEXITCODE -ne 0) { throw "collector-rs cargo test failed" }
+        & cargo clippy --all-targets -- -D clippy::correctness
+        if ($LASTEXITCODE -ne 0) { throw "collector-rs cargo clippy failed" }
+    } catch {
+        Pop-Location
+        Fail-WithFix "Rust Collector Tests & Clippy" "Fix failing cargo test assertions or clippy::correctness errors in collector-rs/src/ with CARGO_INCREMENTAL=0. Error: $_"
+    }
+    Pop-Location
+}
 
 Write-Host "=== [6/7] Windows C# Hosts Compilation & Incremental Updater Acceptance ===" -ForegroundColor Cyan
 $cscPath = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"

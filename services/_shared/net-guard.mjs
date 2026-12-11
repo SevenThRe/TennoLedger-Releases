@@ -1,3 +1,4 @@
+import { lookup as defaultDnsLookup } from 'node:dns/promises';
 import https from 'node:https';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -284,7 +285,7 @@ export async function sendPinnedHttpsRequest(
     headers = {},
     body,
     timeoutMs = 10_000,
-    dnsLookupImpl = null,
+    dnsLookupImpl = defaultDnsLookup,
     fetchImpl = null,
     httpsRequestImpl = https.request,
   } = {},
@@ -295,16 +296,13 @@ export async function sendPinnedHttpsRequest(
     throw err;
   }
 
-  let pinnedAddress = null;
-  if (dnsLookupImpl || !fetchImpl) {
-    const addresses = await resolvePublicHostAddresses(rawUrl, dnsLookupImpl);
-    if (!addresses || addresses.length === 0) {
-      const err = new Error('Blocked private or unresolvable host');
-      err.code = 'SSRF_BLOCKED';
-      throw err;
-    }
-    pinnedAddress = addresses[0];
+  const addresses = await resolvePublicHostAddresses(rawUrl, dnsLookupImpl);
+  if (!addresses || addresses.length === 0) {
+    const err = new Error('Blocked private or unresolvable host');
+    err.code = 'SSRF_BLOCKED';
+    throw err;
   }
+  const pinnedAddress = addresses[0];
 
   if (typeof fetchImpl === 'function') {
     return fetchImpl(rawUrl, {
@@ -313,7 +311,7 @@ export async function sendPinnedHttpsRequest(
       body,
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-      ...(pinnedAddress ? { pinnedAddress } : {}),
+      pinnedAddress,
     });
   }
 

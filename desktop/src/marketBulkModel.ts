@@ -1,5 +1,6 @@
 import { unwrapMarketTraceError } from './backendErrorModel.ts';
 import { marketWriteDefinitelyRejected } from './marketActions.ts';
+import { clampPriceToOrderRule, type OrderPriceRule } from './marketOrderLockModel.ts';
 export type BulkAction='prices'|'show'|'hide'|'fix'|'delete';
 export type BulkContext={accountId:string;platform:string};
 export type BulkOrder={id:string;itemId:string;type:'sell'|'buy';platinum:number;quantity:number;visible?:boolean;rank?:number|null;subtype?:string|null;charges?:number|null;amberStars?:number|null;cyanStars?:number|null;perTrade?:number|null};
@@ -72,8 +73,26 @@ export function resolveEffectiveBulkPriceItems(
  priceOverrides:Readonly<Record<string,number>>,
  checkedIds:ReadonlySet<string>,
  en=false,
+ getRule?:(order:BulkOrder)=>OrderPriceRule|null|undefined,
 ):BulkItem[]{
  const L=(zh:string,english:string)=>en?english:zh;
+ const effectiveTargetFor=(item:BulkItem)=>{
+  const rule=getRule?.(item.order);
+  if(rule?.locked)return {locked:true as const,target:null,clampedUnchanged:false};
+  const override=priceOverrides[item.order.id];
+  if(override!==undefined){
+   return {locked:false as const,target:override,clampedUnchanged:false};
+  }
+  if(typeof item.body.platinum!=='number'){
+   return {locked:false as const,target:null,clampedUnchanged:false};
+  }
+  const clamped=clampPriceToOrderRule(item.body.platinum,rule);
+  return {
+   locked:false as const,
+   target:clamped,
+   clampedUnchanged:clamped!==item.body.platinum&&clamped===item.order.platinum,
+  };
+ };
  const usedVariantPrices=new Set<string>();
  const plannedIds=new Set(planItems.map(i=>i.order.id));
  for(const o of allOrders){
@@ -82,19 +101,22 @@ export function resolveEffectiveBulkPriceItems(
   }
  }
  for(const item of planItems){
-  const override=priceOverrides[item.order.id];
-  const basePrice=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
-  const isSelectable=basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
+  const resolved=effectiveTargetFor(item);
+  const basePrice=resolved.target;
+  const isSelectable=!resolved.locked&&basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
   if(!isSelectable||!checkedIds.has(item.order.id)){
    usedVariantPrices.add(bulkVariant(item.order)+':'+item.order.platinum);
   }
  }
  return planItems.map(item=>{
-  const override=priceOverrides[item.order.id];
-  const basePrice=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
+  const resolved=effectiveTargetFor(item);
+  if(resolved.locked){
+   return {...item,action:null,body:{},reason:L('已启用价格锁，保持当前价格','Price locked; keeping current price')};
+  }
+  const basePrice=resolved.target;
   const isSelectable=basePrice!==null&&Number.isSafeInteger(basePrice)&&basePrice>=1&&basePrice<=800000&&basePrice!==item.order.platinum;
   if(!isSelectable){
-   if(override!==undefined&&override===item.order.platinum){
+   if((priceOverrides[item.order.id]!==undefined&&priceOverrides[item.order.id]===item.order.platinum)||resolved.clampedUnchanged){
     return {...item,action:null,body:{},reason:L('价格未变','Price unchanged')};
    }
    return item;
@@ -233,13 +255,44 @@ function applyLocalBulkMutation(orders:readonly BulkOrder[],item:BulkItem):BulkO
  }
  return [...orders];
 }
+export type BookVariantQuery={
+ rank?:number;
+ subtype?:string;
+ charges?:number;
+ amberStars?:number;
+ cyanStars?:number;
+};
+
+/** Backfill variant fields onto `/v2/orders/item/{slug}/top` rows when omitted by WFM. */
+export function backfillTopBookVariantFields<T extends Record<string,unknown>>(
+ rows:readonly T[],
+ query:BookVariantQuery|null|undefined,
+):T[]{
+ if(!query)return [...rows];
+ const hasAny=
+  query.rank!==undefined
+  ||query.subtype!==undefined
+  ||query.charges!==undefined
+  ||query.amberStars!==undefined
+  ||query.cyanStars!==undefined;
+ if(!hasAny)return [...rows];
+ return rows.map(o=>({
+  ...o,
+  ...(query.rank!==undefined&&o.rank==null?{rank:query.rank}:{}),
+  ...(query.subtype!==undefined&&o.subtype==null?{subtype:query.subtype}:{}),
+  ...(query.charges!==undefined&&o.charges==null?{charges:query.charges}:{}),
+  ...(query.amberStars!==undefined&&o.amberStars==null?{amberStars:query.amberStars}:{}),
+  ...(query.cyanStars!==undefined&&o.cyanStars==null?{cyanStars:query.cyanStars}:{}),
+ }));
+}
+
 export class MarketBulkRunner{
  private cancelled=false;private used=false;private started=false;
  cancel(){this.cancelled=true;}
  isCancelled(){return this.cancelled;}
- async run(plan:Pick<BulkPlan,'id'|'context'|'items'>,io:{context:()=>BulkContext;read:()=>Promise<BulkOrder[]>;validate?:(item:BulkItem)=>Promise<string|null>;reserve?:(item:BulkItem)=>Promise<string|null>;write:(item:BulkItem)=>Promise<unknown>;wait:()=>Promise<void>;publish:(rows:BulkResult[])=>void}){
+ async run(plan:Pick<BulkPlan,'id'|'context'|'items'>,io:{context:()=>BulkContext;read:()=>Promise<BulkOrder[]>;validate?:(item:BulkItem)=>Promise<string|null>;reserve?:(item:BulkItem)=>Promise<string|null>;unreserve?:(item:BulkItem)=>Promise<void>;write:(item:BulkItem)=>Promise<unknown>;wait:()=>Promise<void>;publish:(rows:BulkResult[])=>void}){
   if(this.used||this.started)throw Error('此任务已执行，请刷新订单后重新预览');this.used=true;this.started=true;
-  const result=plan.items.map(i=>({id:i.order.id,status:(i.action?'pending':i.reason==='无需变更'||i.reason==='价格未变'?'unchanged':'skipped') as BulkStatus,message:i.reason}));
+  const result=plan.items.map(i=>({id:i.order.id,status:(i.action?'pending':i.reason==='无需变更'||i.reason==='价格未变'||i.reason==='Price unchanged'?'unchanged':'skipped') as BulkStatus,message:i.reason}));
   const publish=()=>io.publish(result.map(r=>({...r})));publish();
   let cachedOrders:BulkOrder[]|null=null;
   let cachedOrdersAt=0;
@@ -261,7 +314,10 @@ export class MarketBulkRunner{
     if(matches.length!==1||bulkOrderFingerprint(matches[0])!==bulkOrderFingerprint(item.order)){row.status='skipped';row.message='订单已变化，请重新预览';publish();continue;}
     await io.wait();if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}
     const reserved=await io.reserve?.(item);if(reserved){row.status='skipped';row.message=reserved;publish();continue;}
-    if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='cancelled';row.message='发送前已取消；已预留的成交请手动核对';break;}
+    if(this.cancelled||!sameBulkContext(plan.context,io.context())){
+     try{await io.unreserve?.(item);}catch{}
+     row.status='cancelled';row.message='发送前已取消；已释放预留';break;
+    }
     sent=true;await io.write(item);
     cachedOrders=applyLocalBulkMutation(cachedOrders,item);
     row.status='succeeded';row.message='市场已返回成功回执';

@@ -167,7 +167,7 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
     '@tauri-apps/api/core': {invoke: async () => {}},
     '@tauri-apps/api/event': {listen: async () => () => {}},
     './api': {native: true},
-    './backendErrorModel': {localizeBackendError: (e: unknown) => String(e)},
+    './backendErrorModel': {localizeBackendError: (e: unknown) => String(e ?? '')},
     './ThemeSelect': mockThemeSelect,
     './useAppPreferences': {useAppPreferences: () => [{takeRankIntoAccount: true}, async () => {}, '', true]},
     './MarketAccount': {useMarketSession: () => ({connected: false}), sessionChanged: () => {}},

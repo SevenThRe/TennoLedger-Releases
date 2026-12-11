@@ -1,4 +1,5 @@
-import type {Relic} from './relicModel';
+import type {Relic,Reward} from './relicModel.ts';
+export const RELIC_SLOT_VALUES_SYMBOL=Symbol.for('tennoledger.relicSlotValues');
 export const UNTRADEABLE_ZERO_PLAT_REWARD_IDS:ReadonlySet<string>=new Set([
  '/Lotus/Types/Recipes/Components/FormaBlueprint',
  '/Lotus/Types/Recipes/Components/WeaponUtilityUnlockerBlueprint',
@@ -13,9 +14,28 @@ export function resolveRelicRewardPlatinum(
  if(UNTRADEABLE_ZERO_PLAT_REWARD_IDS.has(reward.id))return 0;
  return null;
 }
-export function expectedBest(relic:Relic,prices:Record<string,number|null>,players:number):number|null{
+export type RelicSlotPricesInput=
+ |Record<string,number|null>
+ |readonly (number|null)[]
+ |((reward:Reward,index:number)=>number|null);
+export function expectedBest(relic:Relic,prices:RelicSlotPricesInput,players:number):number|null{
  if(!Number.isInteger(players)||players<1||players>4)throw Error('Invalid squad size');
- const rows=relic.rewards.filter(r=>r.chance>0).map(r=>({p:r.chance/100,v:resolveRelicRewardPlatinum(r,prices[r.id])}));
+ const slotValues=!Array.isArray(prices)&&typeof prices==='object'&&prices!==null
+  ?(prices as Record<symbol,readonly (number|null)[]|undefined>)[RELIC_SLOT_VALUES_SYMBOL]
+  :undefined;
+ const rows=relic.rewards
+  .map((r,idx)=>({r,idx}))
+  .filter(({r})=>r.chance>0)
+  .map(({r,idx})=>{
+   const rawPrice=typeof prices==='function'
+    ?prices(r,idx)
+    :Array.isArray(prices)
+     ?prices[idx]
+     :slotValues&&idx<slotValues.length
+      ?slotValues[idx]
+      :(prices as Record<string,number|null>)[r.id];
+   return {p:r.chance/100,v:resolveRelicRewardPlatinum(r,rawPrice)};
+  });
  if(rows.some(r=>r.v==null||!Number.isFinite(r.v)||r.v<0)||Math.abs(rows.reduce((s,r)=>s+r.p,0)-1)>.001)return null;
  const total=rows.reduce((s,r)=>s+r.p,0);rows.forEach(r=>r.p/=total);
  rows.sort((a,b)=>a.v!-b.v!);let cumulative=0,result=0;

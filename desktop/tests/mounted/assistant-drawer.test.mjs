@@ -98,6 +98,7 @@ createRoot(document.getElementById('root')).render(<App />);`,
                   export const fetchProviderModels = (...args) => window.mockFetchModels ? window.mockFetchModels(...args) : Promise.resolve({ models: [], source: 'remote', fetchedAt: '' });
                   export const testAssistantConnection = async () => ({ ok: true, latencyMs: 1, reply: 'OK', toolCalling: 'supported' });
                   export const runBackgroundMemoryConsolidationLlm = async () => null;
+                  export const createAssistantFetch = () => fetch;
                 `,
               };
             case 'assistantMarketRuntime':

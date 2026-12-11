@@ -347,3 +347,116 @@ test('canonicalJson handles undefined properties and array slots as valid JSON',
   assert.deepEqual(JSON.parse(canonicalJson({ b: undefined, a: 1 })), { a: 1 });
   assert.deepEqual(JSON.parse(canonicalJson([1, undefined, 2])), [1, null, 2]);
 });
+
+test('POST /api/v1/admin/releases preserves halted state unless explicit and re-evaluates kill switch', async () => {
+  const ctx = await start({ adminToken: 'release-control-admin-secret' });
+  try {
+    const auth = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer release-control-admin-secret',
+    };
+    const base = {
+      channel: 'beta',
+      version: '0.3.0',
+      rolloutPercent: 50,
+      downloadUrl: 'https://releases.tennoledger.example/0.3.0.zip',
+      sha256: 'b'.repeat(64),
+      signature: 'RWQ-sig',
+      notes: 'initial',
+      minSessions: 20,
+      maxCrashRate: 0.2,
+    };
+
+    const created = await (
+      await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify(base),
+      })
+    ).json();
+    assert.equal(created.ok, true);
+    const id = created.release.id;
+
+    // Record 10 sessions and 1 crash (10% < 20% initial threshold, below minSessions=20).
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/session`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ channel: 'beta', version: '0.3.0', count: 10 }),
+    });
+    await fetch(`${ctx.baseUrl}/api/v1/crash-reports`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ channel: 'beta', version: '0.3.0', message: 'boom' }),
+    });
+
+    // Tightening maxCrashRate/minSessions without specifying halted re-evaluates kill switch -> halts!
+    const reevaluated = await (
+      await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ ...base, minSessions: 5, maxCrashRate: 0.05, notes: 'tightened' }),
+      })
+    ).json();
+    assert.equal(reevaluated.release.halted, true);
+    assert.match(reevaluated.release.haltReason, /auto_crash_rate_exceeded/);
+
+    // Manual halt via /halt, followed by re-upsert omitting halted -> preserves halted & reason!
+    await fetch(`${ctx.baseUrl}/api/v1/admin/releases/${id}/halt`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ halted: true, reason: 'manual_investigating' }),
+    });
+    const metadataEdit = await (
+      await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ ...base, rolloutPercent: 75, notes: 'metadata edit' }),
+      })
+    ).json();
+    assert.equal(metadataEdit.release.halted, true);
+    assert.equal(metadataEdit.release.haltReason, 'manual_investigating');
+
+    // Explicit halted: false overrides halt when requested.
+    const unhalted = await (
+      await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ ...base, halted: false }),
+      })
+    ).json();
+    assert.equal(unhalted.release.halted, false);
+    assert.equal(unhalted.release.haltReason, '');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('release-control CLI entrypoint rejects short/missing RELEASE_ADMIN_TOKEN or missing signing PEM', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const serverFile = join(dirname(fileURLToPath(import.meta.url)), 'server.mjs');
+  const kp = generateControlKeypair();
+
+  const shortTokenRun = spawnSync(process.execPath, [serverFile], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RELEASE_ADMIN_TOKEN: 'release-control-admin-secret',
+      CONTROL_SIGNING_PRIVATE_KEY_PEM: kp.privateKeyPem,
+    },
+  });
+  assert.notEqual(shortTokenRun.status, 0);
+  assert.match(shortTokenRun.stderr, /at least 32 characters/);
+
+  const missingKeyRun = spawnSync(process.execPath, [serverFile], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RELEASE_ADMIN_TOKEN: 'a'.repeat(32),
+      CONTROL_SIGNING_PRIVATE_KEY_PEM: '',
+    },
+  });
+  assert.notEqual(missingKeyRun.status, 0);
+  assert.match(missingKeyRun.stderr, /CONTROL_SIGNING_PRIVATE_KEY_PEM/);
+});

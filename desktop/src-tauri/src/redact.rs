@@ -20,7 +20,7 @@ pub fn redact_secrets_in_text(raw: &str) -> String {
             .expect("valid query secret regex")
     });
     let re_quoted_header = RE_QUOTED_HEADER.get_or_init(|| {
-        regex::Regex::new(r#"(?i)(["']?\b(?:authorization|proxy[-_]?authorization|x-api-key|api[-_]?key|x-goog-api-key|x-auth-token|access[-_]?token|cookie|set-cookie|private[-_]?key)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"#)
+        regex::Regex::new(r#"(?i)(["']?\b(?:authorization|proxy[-_]?authorization|x-api-key|api[-_]?key|x-goog-api-key|x-auth-token|access[-_]?token|(?:api|auth|refresh|id)[-_]?token|token|client[-_]?secret|secret|password|jwt|mcp-session-id|cookie|set-cookie|private[-_]?key)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"#)
             .expect("valid quoted header regex")
     });
     let re_digest_auth = RE_DIGEST_AUTH.get_or_init(|| {
@@ -40,11 +40,11 @@ pub fn redact_secrets_in_text(raw: &str) -> String {
             .expect("valid auth scheme regex")
     });
     let re_header = RE_HEADER_SECRET.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(x-api-key|api-key|api_key|x-goog-api-key|x-auth-token|access-token|access_token)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
+        regex::Regex::new(r#"(?i)\b(x-api-key|api-key|api_key|x-goog-api-key|x-auth-token|access-token|access_token|(?:api|auth|refresh|id)[-_]?token|token|client[-_]?secret|secret|password|jwt|mcp-session-id)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
             .expect("valid header secret regex")
     });
     let re_key = RE_API_KEY.get_or_init(|| {
-        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_|tvly-)[A-Za-z0-9_-]{12,})\b"#)
+        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:sk_|gsk_|xai-|hf_|ghp_|gho_|github_pat_|tvly-)[A-Za-z0-9_-]{12,})\b"#)
             .expect("valid api key regex")
     });
 
@@ -97,11 +97,11 @@ pub fn is_sensitive_json_key(key: &str) -> bool {
 pub fn redact_urls_and_secrets(raw: &str) -> String {
     static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
     let re_url = RE_URL.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
+        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://(?:\[REDACTED\]|[^\s"'<>)\],;])+"#)
             .expect("valid url regex")
     });
-    let masked = re_url.replace_all(raw, "[REDACTED_URL]");
-    redact_secrets_in_text(&masked)
+    let secrets_masked = redact_secrets_in_text(raw);
+    re_url.replace_all(&secrets_masked, "[REDACTED_URL]").into_owned()
 }
 
 pub fn redact_reqwest_error(err: &reqwest::Error) -> String {
@@ -198,6 +198,18 @@ mod tests {
         assert!(!clean_url.contains("secretpass"), "{clean_url}");
         assert!(!clean_url.contains("tok_123"), "{clean_url}");
         assert!(!clean_url.contains("cs_456"), "{clean_url}");
+
+        let semicolon_url = "connect failed via http://alice:p@ss;semi_secret@127.0.0.1:7897/relay?jwt=tok_abc";
+        let clean_semi = redact_urls_and_secrets(semicolon_url);
+        assert!(!clean_semi.contains("semi_secret"), "{clean_semi}");
+        assert!(!clean_semi.contains("tok_abc"), "{clean_semi}");
+        assert_eq!(clean_semi, "connect failed via [REDACTED_URL]");
+
+        let extra_headers = r#"mcp-session-id: "sess_999" password=pw_secret_77 client_secret="cs_888" jwt: tok_jwt_555 refresh_token=rt_444"#;
+        let clean_extra = redact_secrets_in_text(extra_headers);
+        for leaked in ["sess_999", "pw_secret_77", "cs_888", "tok_jwt_555", "rt_444"] {
+            assert!(!clean_extra.contains(leaked), "leaked {leaked} in {clean_extra}");
+        }
     }
 
     #[test]

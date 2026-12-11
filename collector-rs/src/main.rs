@@ -422,59 +422,87 @@ fn run() -> Result<(), String> {
             };
 
             if let Some(ref once_path) = args.once_image {
-                let image = RgbImage::load_file(once_path)?;
-                let mut lines = engine.reward_ocr(&image, &settings)?;
-                let title_visible =
-                    reward_screen_visible_with_scale(&lines, image.height, Some(&settings));
-                let mut cards = reward_cards(
-                    &lines,
-                    &aliases,
-                    image.width,
-                    image.height,
-                    Some(&settings),
-                );
-                if !title_visible && cards.is_empty() {
-                    lines = engine.full_ocr(&image)?;
-                    cards = reward_cards(
+                let image = match RgbImage::load_file(once_path) {
+                    Ok(img) => img,
+                    Err(err) => {
+                        confirm.previous.clear();
+                        update_status("waiting-game");
+                        drop(capture);
+                        return Err(err);
+                    }
+                };
+                let once_result: Result<(), String> = (|| -> Result<(), String> {
+                    let mut lines = engine.reward_ocr(&image, &settings)?;
+                    let title_visible =
+                        reward_screen_visible_with_scale(&lines, image.height, Some(&settings));
+                    let mut cards = reward_cards(
                         &lines,
                         &aliases,
                         image.width,
                         image.height,
                         Some(&settings),
                     );
-                }
-                let era =
-                    relic_selection_era_with_scale(&lines, image.width, image.height, Some(&settings));
-                if let Some(sel) = selection_session.observe(era.as_deref(), now_secs()) {
-                    emit_selection_event(&mut capture, sel, "synthetic-ocr");
-                }
-                emit_riven_events(
-                    &mut capture,
-                    riven_catalog.as_ref(),
-                    &mut last_riven,
-                    &lines,
-                    image.width,
-                    image.height,
-                    None,
-                    true,
-                );
-                emit_trade_candidates(&mut capture, &lines);
-                if !cards.is_empty()
-                    && relic_selection_era_with_scale(&lines, image.width, image.height, Some(&settings))
-                        .is_none()
-                {
-                    let sess = format!(
-                        "{}-{}",
-                        std::process::id(),
-                        start_instant.elapsed().as_nanos()
+                    if !title_visible && cards.is_empty() {
+                        lines = engine.full_ocr(&image)?;
+                        cards = reward_cards(
+                            &lines,
+                            &aliases,
+                            image.width,
+                            image.height,
+                            Some(&settings),
+                        );
+                    }
+                    let era = relic_selection_era_with_scale(
+                        &lines,
+                        image.width,
+                        image.height,
+                        Some(&settings),
                     );
-                    emit_relic_event(&mut capture, Some(&sess), &cards);
+                    if let Some(sel) = selection_session.observe(era.as_deref(), now_secs()) {
+                        emit_selection_event(&mut capture, sel, "synthetic-ocr");
+                    }
+                    emit_riven_events(
+                        &mut capture,
+                        riven_catalog.as_ref(),
+                        &mut last_riven,
+                        &lines,
+                        image.width,
+                        image.height,
+                        None,
+                        true,
+                    );
+                    emit_trade_candidates(&mut capture, &lines);
+                    if !cards.is_empty()
+                        && relic_selection_era_with_scale(
+                            &lines,
+                            image.width,
+                            image.height,
+                            Some(&settings),
+                        )
+                        .is_none()
+                    {
+                        let sess = format!(
+                            "{}-{}",
+                            std::process::id(),
+                            start_instant.elapsed().as_nanos()
+                        );
+                        emit_relic_event(&mut capture, Some(&sess), &cards);
+                    }
+                    Ok(())
+                })();
+                match once_result {
+                    Ok(()) => {
+                        update_status(if args.log.exists() {
+                            "watching"
+                        } else {
+                            "waiting-log"
+                        });
+                    }
+                    Err(_) => {
+                        confirm.previous.clear();
+                        update_status("ocr-error");
+                    }
                 }
-                update_status(if args.log.exists() {
-                    "watching"
-                } else {
-                    "waiting-log"
-                });
                 break;
             }
 

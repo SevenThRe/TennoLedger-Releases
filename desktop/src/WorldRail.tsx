@@ -176,7 +176,7 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
  const location=(event:WorldEvent)=>`${en?nodes[event.nodeId]?.name||event.node:nodes[event.nodeId]?.zh||event.node}, ${en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}`;
  const mission=(event:WorldEvent)=>en?event.missionType:missionZh[event.missionType]??event.missionType;
  const pair=(event:WorldEvent|undefined,current:boolean)=><div className="railForecastSlot"><span><PanelIcon name={current?'arbitration':'clock'}/>{current?L('当前','Current'):matched?L('下次匹配','Next match'):L('下一场','Next')}</span>{event?<><strong>{mission(event)}</strong><small>{location(event)}</small><b>{countdown(current?event.expiry:event.activation,a.now,en)}</b><small>{current?L('剩余入场时间','left to enter'):L('距离开始','until it starts')}</small></>:<small>{L('排期暂不可用','Forecast unavailable')}</small>}</div>;
- const bounties=a.status.bounties??[],bountyPrefs=a.status.subscriptions.bountyPreferences??defaultBountyPreferences(),bountyHits=findActiveBountyMatches(bounties,bountyPrefs,a.now),openBounty=bounties.find(s=>s.rotatesRewards&&s.jobs.length>0);
+ const bounties=a.status.bounties??[],bountyPrefs=a.status.subscriptions.bountyPreferences??defaultBountyPreferences(),bountyHits=bountyPrefs.enabled?findActiveBountyMatches(bounties,bountyPrefs,a.now):[],openBounty=bounties.find(s=>s.rotatesRewards&&s.jobs.length>0);
  return <section className="worldRailContent" aria-label={L('计时与事件','Timers & Events')}>
   <header className="railPanelHeader">
    <span className="railPanelTitle">{L('世界事件','World events')}</span>

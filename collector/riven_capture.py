@@ -62,8 +62,15 @@ def _valid_suffix(text, allow_spaces=True):
     return normalized(s) not in _UI_JUNK_SUFFIXES
 
 
+_MARKUP = re.compile(r'<[^>]+>')
+
+
+def _strip_markup(text):
+    return _MARKUP.sub('', text)
+
+
 def normalized(text):
-    return ''.join(c for c in unicodedata.normalize('NFKC', text).casefold() if c.isalnum())
+    return ''.join(c for c in unicodedata.normalize('NFKC', _strip_markup(text)).casefold() if c.isalnum())
 
 
 def _read(path):
@@ -83,14 +90,24 @@ class CaptureCatalog:
             raise ValueError('catalog-too-large')
         for source in weapons:
             key, name = source.get('id'), source.get('name')
-            if not isinstance(key, str) or not key.startswith('/Lotus/') or not isinstance(name, str) or len(name) > 180:
+            if not isinstance(key, str) or not key.startswith('/Lotus/') or not isinstance(name, str):
                 continue
-            zh = source.get('zh')
-            zh = zh if isinstance(zh, str) and '\ufffd' not in zh else None
-            self.weapons[key] = dict(id=key, name=name, zh=zh)
-            for alias in [name, zh, *(source.get('aliases') or [])]:
-                if isinstance(alias, str) and 2 <= len(alias) <= 180:
-                    self.weapon_aliases.setdefault(normalized(alias), set()).add(key)
+            clean_name = _strip_markup(name).strip()
+            if not clean_name or len(clean_name) > 180:
+                continue
+            raw_zh = source.get('zh')
+            zh = _strip_markup(raw_zh).strip() if isinstance(raw_zh, str) and '\ufffd' not in raw_zh else None
+            zh = zh or None
+            self.weapons[key] = dict(id=key, name=clean_name, zh=zh)
+            for alias in [clean_name, zh, *(source.get('aliases') or [])]:
+                if isinstance(alias, str) and len(alias) <= 180:
+                    for variant in (alias, _strip_markup(alias)):
+                        norm = ''.join(c for c in unicodedata.normalize('NFKC', variant).casefold() if c.isalnum())
+                        if 2 <= len(norm) <= 180:
+                            self.weapon_aliases.setdefault(norm, set()).add(key)
+                            stripped = norm.removeprefix('archwing')
+                            if stripped != norm and 2 <= len(stripped) <= 180:
+                                self.weapon_aliases.setdefault(stripped, set()).add(key)
         for prime_key, base_aliases in _PRIME_ONLY_RIVEN_BASES:
             ids = self.weapon_aliases.get(prime_key)
             if ids and len(ids) == 1:

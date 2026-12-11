@@ -4,6 +4,7 @@ import {AnimatePresence,m} from 'motion/react';
 import {
  circuitIncarnonProgress,
  circuitWarframeProgress,
+ normalizeCircuitKey,
  resolveCircuitCatalogItem,
  type CircuitCatalogItem,
  type CircuitIncarnonProgress,
@@ -250,6 +251,95 @@ function CircuitHoverTooltip({entry,hasSnapshot,en}:{entry:HoverEntry|null;hasSn
  );
 }
 
+const CIRCUIT_WEEK_MS=7*86_400_000;
+const CIRCUIT_MONDAY_EPOCH_MS=4*86_400_000;
+const CIRCUIT_DEFAULT_EPOCH_MS=1794787200000; // 2026-11-16T00:00:00Z (Normal wk10 idx 9, Steel Path wk3 idx 2)
+
+const NORMAL_CIRCUIT_ROTATIONS:readonly (readonly string[])[]=[
+ ['Excalibur','Trinity','Ember'],
+ ['Loki','Mag','Rhino'],
+ ['Ash','Frost','Nyx'],
+ ['Saryn','Vauban','Nova'],
+ ['Nekros','Valkyr','Oberon'],
+ ['Hydroid','Mirage','Limbo'],
+ ['Mesa','Chroma','Atlas'],
+ ['Ivara','Inaros','Titania'],
+ ['Nidus','Octavia','Harrow'],
+ ['Gara','Khora','Revenant'],
+ ['Garuda','Baruuk','Hildryn'],
+];
+
+const STEEL_PATH_CIRCUIT_ROTATIONS:readonly (readonly string[])[]=[
+ ['Braton','Lato','Skana','Paris','Kunai'],
+ ['Boar','Gammacor','Angstrum','Gorgon','Anku'],
+ ['Bo','Latron','Furis','Furax','Strun'],
+ ['Lex','Magistar','Boltor','Bronco','CeramicDagger'],
+ ['Torid','DualToxocyst','DualIchor','Miter','Atomos'],
+ ['AckAndBrunt','Soma','Vasto','NamiSolo','Burston'],
+ ['Zylok','Sibear','Dread','Despair','Hate'],
+ ['Dera','Cestra','Okina','Sybaris','Sicarus'],
+];
+
+function circuitMondayWeekStartMs(ms:number):number{
+ return CIRCUIT_MONDAY_EPOCH_MS+Math.floor((ms-CIRCUIT_MONDAY_EPOCH_MS)/CIRCUIT_WEEK_MS)*CIRCUIT_WEEK_MS;
+}
+
+function findRotationWeekIndex(
+ table:readonly (readonly string[])[],
+ choices:readonly string[]|undefined,
+):number{
+ if(!choices?.length)return -1;
+ const normChoices=new Set(choices.map(normalizeCircuitKey));
+ return table.findIndex(week=>week.every(item=>normChoices.has(normalizeCircuitKey(item))));
+}
+
+function resolveCircuitScheduleWithRollover(
+ schedules:readonly CircuitSchedule[],
+ now:number,
+):CircuitSchedule|undefined{
+ const live=schedules.find(s=>Number(s.Activation?.$date?.$numberLong)<=now&&Number(s.Expiry?.$date?.$numberLong)>now);
+ if(live)return live;
+ const expired=[...schedules]
+  .map(s=>({
+   schedule:s,
+   activationMs:Number(s.Activation?.$date?.$numberLong),
+   expiryMs:Number(s.Expiry?.$date?.$numberLong),
+  }))
+  .filter(entry=>Number.isFinite(entry.expiryMs)&&entry.expiryMs<=now)
+  .sort((a,b)=>b.expiryMs-a.expiryMs);
+ if(expired.length===0)return undefined;
+
+ const latest=expired[0];
+ const weekStartMs=circuitMondayWeekStartMs(now);
+ const weekEndMs=weekStartMs+CIRCUIT_WEEK_MS;
+ const refStartMs=circuitMondayWeekStartMs(
+  Number.isFinite(latest.activationMs)?latest.activationMs:latest.expiryMs-CIRCUIT_WEEK_MS,
+ );
+ const weeksElapsed=Math.max(1,Math.round((weekStartMs-refStartMs)/CIRCUIT_WEEK_MS));
+ const defaultWeeks=Math.round((weekStartMs-CIRCUIT_DEFAULT_EPOCH_MS)/CIRCUIT_WEEK_MS);
+
+ const normalRaw=latest.schedule.CategoryChoices.find(c=>c.Category==='EXC_NORMAL')?.Choices;
+ const steelRaw=latest.schedule.CategoryChoices.find(c=>c.Category==='EXC_HARD')?.Choices;
+ const normalBaseIdx=findRotationWeekIndex(NORMAL_CIRCUIT_ROTATIONS,normalRaw);
+ const steelBaseIdx=findRotationWeekIndex(STEEL_PATH_CIRCUIT_ROTATIONS,steelRaw);
+
+ const normalIdx=normalBaseIdx>=0
+  ?((normalBaseIdx+weeksElapsed)%NORMAL_CIRCUIT_ROTATIONS.length+NORMAL_CIRCUIT_ROTATIONS.length)%NORMAL_CIRCUIT_ROTATIONS.length
+  :((9+defaultWeeks)%NORMAL_CIRCUIT_ROTATIONS.length+NORMAL_CIRCUIT_ROTATIONS.length)%NORMAL_CIRCUIT_ROTATIONS.length;
+ const steelIdx=steelBaseIdx>=0
+  ?((steelBaseIdx+weeksElapsed)%STEEL_PATH_CIRCUIT_ROTATIONS.length+STEEL_PATH_CIRCUIT_ROTATIONS.length)%STEEL_PATH_CIRCUIT_ROTATIONS.length
+  :((2+defaultWeeks)%STEEL_PATH_CIRCUIT_ROTATIONS.length+STEEL_PATH_CIRCUIT_ROTATIONS.length)%STEEL_PATH_CIRCUIT_ROTATIONS.length;
+
+ return {
+  Activation:{$date:{$numberLong:String(weekStartMs)}},
+  Expiry:{$date:{$numberLong:String(weekEndMs)}},
+  CategoryChoices:[
+   {Category:'EXC_NORMAL',Choices:[...NORMAL_CIRCUIT_ROTATIONS[normalIdx]]},
+   {Category:'EXC_HARD',Choices:[...STEEL_PATH_CIRCUIT_ROTATIONS[steelIdx]]},
+  ],
+ };
+}
+
 export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedule[];now:number;en:boolean}){
  const snapshot=useCollectionSnapshot();
  const [items,setItems]=useState<CircuitCatalogItem[]>([]);
@@ -283,7 +373,7 @@ export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedu
   };
  },[hover]);
 
- const active=schedules.find(s=>Number(s.Activation?.$date?.$numberLong)<=now&&Number(s.Expiry?.$date?.$numberLong)>now);
+ const active=useMemo(()=>resolveCircuitScheduleWithRollover(schedules,now),[schedules,now]);
 
  return (
   <section className="circuitPanel">

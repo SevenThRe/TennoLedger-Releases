@@ -33,6 +33,7 @@ PORT="8791"
 POLL_INTERVAL_MS="600"
 ENABLE_POLLER="true"
 PRIVATE_READ="false"
+EXPLICIT_PRIVATE_READ="0"
 CUSTOM_KEY=""
 NON_INTERACTIVE="0"
 DRY_RUN="0"
@@ -85,6 +86,7 @@ Options:
   --cn               Prefer mainland China mirrors (GitLab + Alibaba npmmirror) immediately
   --key <tlk_...>    Use a pre-generated 32+ char key (auto-generated via CSPRNG if omitted)
   --private-read     Also require key authentication for reading snapshots/deltas
+  --public-read      Allow unauthenticated reading of snapshots/deltas (resets private read)
   --no-poller        Disable background WFM adaptive poller
   --yes, -y          Non-interactive mode (accept safe defaults)
   --dry-run          Validate environment and print planned actions without modifying host
@@ -161,6 +163,12 @@ parse_args() {
         ;;
       --private-read)
         PRIVATE_READ="true"
+        EXPLICIT_PRIVATE_READ="1"
+        shift
+        ;;
+      --public-read)
+        PRIVATE_READ="false"
+        EXPLICIT_PRIVATE_READ="1"
         shift
         ;;
       --no-poller)
@@ -191,6 +199,94 @@ parse_args() {
   done
 }
 
+is_valid_ipv4() {
+  awk -v ip="$1" 'BEGIN {
+    if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+    if (split(ip, o, ".") != 4) exit 1
+    for (i = 1; i <= 4; i++) {
+      if (length(o[i]) < 1 || length(o[i]) > 3) exit 1
+      if (length(o[i]) > 1 && substr(o[i], 1, 1) == "0") exit 1
+      if (o[i] + 0 < 0 || o[i] + 0 > 255) exit 1
+    }
+    exit 0
+  }'
+}
+
+canonical_ipv6() {
+  awk -v ip="$1" '
+  function valid_ipv4(v,    o, i) {
+    if (v !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 0
+    if (split(v, o, ".") != 4) return 0
+    for (i = 1; i <= 4; i++) {
+      if (length(o[i]) < 1 || length(o[i]) > 3) return 0
+      if (length(o[i]) > 1 && substr(o[i], 1, 1) == "0") return 0
+      if (o[i] + 0 < 0 || o[i] + 0 > 255) return 0
+    }
+    return 1
+  }
+  function push_part(part, allow_v4, arr,    segs, n, i, g, o, c) {
+    if (part == "") return 0
+    if (substr(part, 1, 1) == ":" || substr(part, length(part), 1) == ":") return -1
+    n = split(part, segs, ":")
+    c = 0
+    for (i = 1; i <= n; i++) {
+      g = segs[i]
+      if (g == "") return -1
+      if (index(g, ".") > 0) {
+        if (!allow_v4 || i != n) return -1
+        if (!valid_ipv4(g)) return -1
+        split(g, o, ".")
+        arr[++c] = sprintf("%X", (o[1] + 0) * 256 + (o[2] + 0))
+        arr[++c] = sprintf("%X", (o[3] + 0) * 256 + (o[4] + 0))
+      } else {
+        if (g !~ /^[0-9a-fA-F]+$/ || length(g) < 1 || length(g) > 4) return -1
+        sub(/^0+/, "", g)
+        if (g == "") g = "0"
+        arr[++c] = toupper(g)
+      }
+    }
+    return c
+  }
+  BEGIN {
+    if (index(ip, ":") == 0) exit 1
+    if (index(ip, ":::") > 0) exit 1
+    dc = index(ip, "::")
+    if (dc > 0) {
+      left_str = substr(ip, 1, dc - 1)
+      right_str = substr(ip, dc + 2)
+      if (index(right_str, "::") > 0) exit 1
+      lc = push_part(left_str, (right_str == ""), left_arr)
+      rc = push_part(right_str, 1, right_arr)
+      if (lc < 0 || rc < 0) exit 1
+      if (lc + rc >= 8) exit 1
+      zeros = 8 - lc - rc
+      idx = 0
+      for (i = 1; i <= lc; i++) out[++idx] = left_arr[i]
+      for (i = 1; i <= zeros; i++) out[++idx] = "0"
+      for (i = 1; i <= rc; i++) out[++idx] = right_arr[i]
+    } else {
+      lc = push_part(ip, 1, out)
+      if (lc != 8) exit 1
+    }
+    res = out[1]
+    for (i = 2; i <= 8; i++) res = res ":" out[i]
+    printf "%s", res
+    exit 0
+  }'
+}
+
+is_valid_ipv6() {
+  canonical_ipv6 "$1" >/dev/null 2>&1
+}
+
+canonical_ip() {
+  if is_valid_ipv4 "$1"; then
+    printf '%s' "$1"
+    return 0
+  fi
+  canonical_ipv6 "$1"
+}
+
 validate_inputs() {
   if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     die "Invalid --port '$PORT': must be an integer between 1 and 65535"
@@ -205,8 +301,8 @@ validate_inputs() {
     die "Specify either --domain or --ip, not both"
   fi
   if [ -n "$PUBLIC_IP" ] && [ "$PUBLIC_IP" != "auto" ]; then
-    PUBLIC_IP="$(printf '%s' "$PUBLIC_IP" | tr -d '[] ')"
-    if ! printf '%s' "$PUBLIC_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$'; then
+    PUBLIC_IP="$(printf '%s' "$PUBLIC_IP" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^\[//; s/\]$//')"
+    if ! is_valid_ipv4 "$PUBLIC_IP" && ! is_valid_ipv6 "$PUBLIC_IP"; then
       die "Invalid --ip '$PUBLIC_IP': must be a valid IPv4/IPv6 address or 'auto'"
     fi
   fi
@@ -327,14 +423,14 @@ detect_server_ip() {
   local detected=""
   for url in "https://4.ipw.cn" "https://checkip.amazonaws.com" "https://api.ipify.org" "https://ifconfig.me/ip" "http://100.100.100.200/latest/meta-data/eipv4"; do
     detected="$(curl -4 -fsSL --connect-timeout 3 --max-time 5 "$url" 2>/dev/null | tr -d ' \r\n' || true)"
-    if printf '%s' "$detected" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    if is_valid_ipv4 "$detected"; then
       printf '%s' "$detected"
       return 0
     fi
   done
   if command -v hostname >/dev/null 2>&1; then
     detected="$(hostname -I 2>/dev/null | awk '{print $1}' | tr -d ' \r\n' || true)"
-    if printf '%s' "$detected" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    if is_valid_ipv4 "$detected"; then
       printf '%s' "$detected"
       return 0
     fi
@@ -342,19 +438,66 @@ detect_server_ip() {
   printf ''
 }
 
+san_has_ip() {
+  local cert_file="$1"
+  local target_ip="$2"
+  local target_canon
+  target_canon="$(canonical_ip "$target_ip" 2>/dev/null || true)"
+  [ -n "$target_canon" ] || return 1
+  local san_text
+  san_text="$(openssl x509 -in "$cert_file" -noout -ext subjectAltName 2>/dev/null || true)"
+  [ -n "$san_text" ] || return 1
+  local flat_tokens
+  flat_tokens="$(printf '%s' "$san_text" | tr '\r\n' ',,')"
+  local IFS=','
+  local token
+  for token in $flat_tokens; do
+    token="$(printf '%s' "$token" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    case "$token" in
+      "IP Address:"*)
+        local cand="${token#IP Address:}"
+        cand="$(printf '%s' "$cand" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        local cand_canon
+        cand_canon="$(canonical_ip "$cand" 2>/dev/null || true)"
+        if [ -n "$cand_canon" ] && [ "$cand_canon" = "$target_canon" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
 generate_ip_tls_certs() {
   local target_ip="$1"
   local tls_dir="${INSTALL_DIR}/tls"
   mkdir -p "$tls_dir"
   chmod 700 "$INSTALL_DIR"
+  chmod 755 "$tls_dir"
 
   if [ -f "${tls_dir}/ca.crt" ] && [ -f "${tls_dir}/server.crt" ] && [ -f "${tls_dir}/server.key" ]; then
-    if openssl x509 -in "${tls_dir}/server.crt" -noout -ext subjectAltName 2>/dev/null | grep -Fq "$target_ip"; then
-      return 0
+    if san_has_ip "${tls_dir}/server.crt" "$target_ip" && san_has_ip "${tls_dir}/server.crt" "127.0.0.1"; then
+      case "$target_ip" in
+        *:*)
+          if san_has_ip "${tls_dir}/server.crt" "::1"; then
+            chmod 600 "${tls_dir}/ca.key" 2>/dev/null || true
+            chmod 644 "${tls_dir}/ca.crt" "${tls_dir}/server.crt" "${tls_dir}/server.key"
+            return 0
+          fi
+          ;;
+        *)
+          chmod 600 "${tls_dir}/ca.key" 2>/dev/null || true
+          chmod 644 "${tls_dir}/ca.crt" "${tls_dir}/server.crt" "${tls_dir}/server.key"
+          return 0
+          ;;
+      esac
     fi
   fi
 
   info "Generating dedicated 10-year ECDSA P-256 TLS 1.3 Root CA & IP certificate for ${target_ip}..."
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
   openssl ecparam -name prime256v1 -genkey -noout -out "${tls_dir}/ca.key"
   openssl req -new -x509 -sha256 -key "${tls_dir}/ca.key" -out "${tls_dir}/ca.crt" -days 3650 \
     -subj "/CN=TennoLedger Market Edge Dedicated Root CA" \
@@ -366,6 +509,9 @@ generate_ip_tls_certs() {
     -subj "/CN=${target_ip}" >/dev/null 2>&1
 
   local san_value="IP:${target_ip},IP:127.0.0.1"
+  case "$target_ip" in
+    *:*) san_value="IP:${target_ip},IP:::1,IP:127.0.0.1" ;;
+  esac
   cat > "${tls_dir}/ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature
@@ -378,9 +524,25 @@ EOF
     -out "${tls_dir}/server.crt" -days 3650 -extfile "${tls_dir}/ext.cnf" >/dev/null 2>&1
 
   rm -f "${tls_dir}/server.csr" "${tls_dir}/ext.cnf" "${tls_dir}/ca.srl"
+  umask "$old_umask"
+  chmod 755 "$tls_dir"
   chmod 600 "${tls_dir}/ca.key"
-  # Parent /opt/tennoledger-market-edge is 0700 root:root; 0644 on server.key lets rootless Docker USER app read :ro mount safely
+  # Parent /opt/tennoledger-market-edge is 0700 root:root; 0755 dir + 0644 on server.key lets rootless Docker USER app read :ro mount safely
   chmod 644 "${tls_dir}/ca.crt" "${tls_dir}/server.crt" "${tls_dir}/server.key"
+}
+
+json_escape_string() {
+  TL_RAW="$1" awk 'BEGIN {
+    s = ENVIRON["TL_RAW"]
+    gsub(/\\/, "\\\\", s)
+    gsub(/"/, "\\\"", s)
+    gsub(/\010/, "\\b", s)
+    gsub(/\014/, "\\f", s)
+    gsub(/\t/, "\\t", s)
+    gsub(/\r/, "\\r", s)
+    gsub(/\n/, "\\n", s)
+    printf "\"%s\"", s
+  }'
 }
 
 build_pairing_code() {
@@ -391,11 +553,33 @@ build_pairing_code() {
   if [ -n "$ca_crt_path" ] && [ -f "$ca_crt_path" ]; then
     ca_b64="$(openssl x509 -in "$ca_crt_path" -outform DER | base64 | tr -d '\r\n')"
   fi
-  local json_payload
-  if [ -n "$ca_b64" ]; then
-    json_payload="$(printf '{"v":1,"u":"%s","k":"%s","ca":"%s"}' "$url" "$auth_key" "$ca_b64")"
+  local json_payload=""
+  local node_bin=""
+  if command -v node >/dev/null 2>&1; then
+    node_bin="$(command -v node)"
+  elif [ -x "${INSTALL_DIR}/runtime/bin/node" ]; then
+    node_bin="${INSTALL_DIR}/runtime/bin/node"
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    if [ -n "$ca_b64" ]; then
+      json_payload="$(jq -cn --arg u "$url" --arg k "$auth_key" --arg ca "$ca_b64" '{v:1,u:$u,k:$k,ca:$ca}')"
+    else
+      json_payload="$(jq -cn --arg u "$url" --arg k "$auth_key" '{v:1,u:$u,k:$k}')"
+    fi
+  elif [ -n "$node_bin" ]; then
+    json_payload="$("$node_bin" -e 'const [u,k,ca]=process.argv.slice(1);const o={v:1,u,k};if(ca)o.ca=ca;process.stdout.write(JSON.stringify(o));' "$url" "$auth_key" "$ca_b64")"
+  elif command -v python3 >/dev/null 2>&1; then
+    json_payload="$(python3 -c 'import json,sys; o={"v":1,"u":sys.argv[1],"k":sys.argv[2]}; sys.argv[3] and o.update({"ca":sys.argv[3]}); print(json.dumps(o,separators=(",",":")),end="")' "$url" "$auth_key" "$ca_b64")"
   else
-    json_payload="$(printf '{"v":1,"u":"%s","k":"%s"}' "$url" "$auth_key")"
+    local u_json k_json ca_json
+    u_json="$(json_escape_string "$url")"
+    k_json="$(json_escape_string "$auth_key")"
+    if [ -n "$ca_b64" ]; then
+      ca_json="$(json_escape_string "$ca_b64")"
+      json_payload="{\"v\":1,\"u\":${u_json},\"k\":${k_json},\"ca\":${ca_json}}"
+    else
+      json_payload="{\"v\":1,\"u\":${u_json},\"k\":${k_json}}"
+    fi
   fi
   local b64url
   b64url="$(printf '%s' "$json_payload" | base64 | tr -d '\r\n' | tr '+/' '-_' | tr -d '=')"
@@ -468,10 +652,70 @@ interactive_wizard() {
 
   PORT="$(prompt_line "3) Market Edge listen port" "$PORT")"
 
-  if prompt_yes_no "4) Require key for reading snapshots too? (Recommended for private servers)" "n"; then
-    PRIVATE_READ="true"
+  if [ "$EXPLICIT_PRIVATE_READ" != "1" ]; then
+    local default_priv="n"
+    local saved_read
+    saved_read="$(read_env_val MARKET_READ_TOKEN)"
+    [ "${#saved_read}" -ge 32 ] && default_priv="y"
+    if prompt_yes_no "4) Require key for reading snapshots too? (Recommended for private servers)" "$default_priv"; then
+      PRIVATE_READ="true"
+    else
+      PRIVATE_READ="false"
+    fi
+    if has_tty; then
+      EXPLICIT_PRIVATE_READ="1"
+    fi
   fi
   validate_inputs
+}
+
+format_env_value() {
+  local val
+  val="$(printf '%s' "$1" | tr -d '\r\n')"
+  case "$val" in
+    "") printf "''" ;;
+    *\'*)
+      local esc="$val"
+      esc="${esc//\\/\\\\}"
+      esc="${esc//\"/\\\"}"
+      printf '"%s"' "$esc"
+      ;;
+    *)
+      printf "'%s'" "$val"
+      ;;
+  esac
+}
+
+unquote_env_value() {
+  local raw="$1"
+  case "$raw" in
+    \'*\')
+      printf '%s' "${raw:1:$((${#raw} - 2))}"
+      ;;
+    \"*\")
+      TL_ENV_RAW="${raw:1:$((${#raw} - 2))}" awk 'BEGIN {
+        s = ENVIRON["TL_ENV_RAW"]
+        out = ""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < n) {
+            nx = substr(s, i + 1, 1)
+            if (nx == "\\" || nx == "\"" || nx == "$") {
+              out = out nx
+              i++
+              continue
+            }
+          }
+          out = out c
+        }
+        printf "%s", out
+      }'
+      ;;
+    *)
+      printf '%s' "$raw"
+      ;;
+  esac
 }
 
 load_or_init_env_secrets() {
@@ -483,9 +727,9 @@ load_or_init_env_secrets() {
   local existing_read=""
   local existing_admin=""
   if [ -f "$env_file" ]; then
-    existing_contrib="$(grep -E '^MARKET_CONTRIBUTE_TOKEN=' "$env_file" | head -n1 | cut -d= -f2- || true)"
-    existing_read="$(grep -E '^MARKET_READ_TOKEN=' "$env_file" | head -n1 | cut -d= -f2- || true)"
-    existing_admin="$(grep -E '^MARKET_ADMIN_TOKEN=' "$env_file" | head -n1 | cut -d= -f2- || true)"
+    existing_contrib="$(read_env_val MARKET_CONTRIBUTE_TOKEN)"
+    existing_read="$(read_env_val MARKET_READ_TOKEN)"
+    existing_admin="$(read_env_val MARKET_ADMIN_TOKEN)"
   fi
 
   if [ -n "$CUSTOM_KEY" ]; then
@@ -496,9 +740,11 @@ load_or_init_env_secrets() {
   if [ "${#existing_admin}" -lt 32 ]; then
     existing_admin="$(generate_tlk_key)"
   fi
-  if [ "$PRIVATE_READ" = "true" ] && [ "${#existing_read}" -lt 32 ]; then
+  if [ "$EXPLICIT_PRIVATE_READ" = "1" ] && [ "$PRIVATE_READ" != "true" ]; then
+    existing_read=""
+  elif [ "$PRIVATE_READ" = "true" ] && [ "${#existing_read}" -lt 32 ]; then
     existing_read="$existing_contrib"
-  elif [ "$PRIVATE_READ" != "true" ]; then
+  elif [ "${#existing_read}" -lt 32 ]; then
     existing_read=""
   fi
 
@@ -509,18 +755,18 @@ load_or_init_env_secrets() {
   old_umask="$(umask)"
   umask 077
   cat > "$env_file" <<EOF
-DEPLOY_MODE=${MODE}
-DOMAIN=${DOMAIN}
-PUBLIC_IP=${PUBLIC_IP}
-PORT=${PORT}
-ENABLE_WFM_POLLER=${ENABLE_POLLER}
-WFM_POLL_INTERVAL_MS=${POLL_INTERVAL_MS}
-TRUST_PROXY=${trust_proxy}
+DEPLOY_MODE=$(format_env_value "$MODE")
+DOMAIN=$(format_env_value "$DOMAIN")
+PUBLIC_IP=$(format_env_value "$PUBLIC_IP")
+PORT=$(format_env_value "$PORT")
+ENABLE_WFM_POLLER=$(format_env_value "$ENABLE_POLLER")
+WFM_POLL_INTERVAL_MS=$(format_env_value "$POLL_INTERVAL_MS")
+TRUST_PROXY=$(format_env_value "$trust_proxy")
 TRUSTED_PROXY_HOPS=1
 RATE_LIMIT_PER_MIN=180
-MARKET_CONTRIBUTE_TOKEN=${existing_contrib}
-MARKET_READ_TOKEN=${existing_read}
-MARKET_ADMIN_TOKEN=${existing_admin}
+MARKET_CONTRIBUTE_TOKEN=$(format_env_value "$existing_contrib")
+MARKET_READ_TOKEN=$(format_env_value "$existing_read")
+MARKET_ADMIN_TOKEN=$(format_env_value "$existing_admin")
 EOF
   umask "$old_umask"
   chmod 600 "$env_file"
@@ -605,6 +851,14 @@ volumes:
 EOF
   elif [ -n "$PUBLIC_IP" ]; then
     generate_ip_tls_certs "$PUBLIC_IP"
+    local bind_spec="0.0.0.0:\${PORT:-8791}:8791"
+    local host_bind="0.0.0.0"
+    case "$PUBLIC_IP" in
+      *:*)
+        bind_spec="[::]:\${PORT:-8791}:8791"
+        host_bind="::"
+        ;;
+    esac
     cat > "${INSTALL_DIR}/docker-compose.yml" <<EOF
 services:
   market-edge:
@@ -620,11 +874,11 @@ services:
       - /tmp
     mem_limit: 128m
     ports:
-      - "0.0.0.0:\${PORT:-8791}:8791"
+      - "${bind_spec}"
     env_file:
       - .env
     environment:
-      HOST: "0.0.0.0"
+      HOST: "${host_bind}"
       PORT: "8791"
       MARKET_DB_PATH: "/data/market-edge.sqlite"
       MARKET_TLS_CERT_FILE: "/tls/server.crt"
@@ -673,7 +927,7 @@ EOF
 
 node_supports_pqc() {
   local bin="$1"
-  "$bin" -e "const c=require('node:crypto');c.generateKeyPairSync('ml-kem-768');c.generateKeyPairSync('ml-dsa-65');" >/dev/null 2>&1
+  "$bin" -e "const [maj,min]=process.versions.node.split('.').map(Number);if(maj<24||(maj===24&&min<7))process.exit(1);require('node:sqlite');const c=require('node:crypto');if(typeof c.encapsulate!=='function'||typeof c.decapsulate!=='function')process.exit(1);c.generateKeyPairSync('ml-kem-768');c.generateKeyPairSync('ml-dsa-65');" >/dev/null 2>&1
 }
 
 ensure_node24_binary() {
@@ -753,10 +1007,15 @@ deploy_systemd_service() {
   if [ -n "$PUBLIC_IP" ]; then
     generate_ip_tls_certs "$PUBLIC_IP"
     chmod 750 "${INSTALL_DIR}/tls"
-    chgrp -R tennoledger "${INSTALL_DIR}/tls"
-    chmod 640 "${INSTALL_DIR}/tls/server.key" "${INSTALL_DIR}/tls/server.crt" "${INSTALL_DIR}/tls/ca.crt"
+    chgrp tennoledger "${INSTALL_DIR}/tls" "${INSTALL_DIR}/tls/server.key" "${INSTALL_DIR}/tls/server.crt" "${INSTALL_DIR}/tls/ca.crt"
+    chmod 600 "${INSTALL_DIR}/tls/ca.key"
+    chmod 640 "${INSTALL_DIR}/tls/server.key"
+    chmod 644 "${INSTALL_DIR}/tls/server.crt" "${INSTALL_DIR}/tls/ca.crt"
     chmod 755 "$INSTALL_DIR"
     host_bind="0.0.0.0"
+    case "$PUBLIC_IP" in
+      *:*) host_bind="::" ;;
+    esac
     extra_tls_env="$(printf 'Environment=MARKET_TLS_CERT_FILE=%s/tls/server.crt\nEnvironment=MARKET_TLS_KEY_FILE=%s/tls/server.key' "$INSTALL_DIR" "$INSTALL_DIR")"
   fi
 
@@ -867,6 +1126,10 @@ probe_local_pqc_endpoint() {
   local port="$1"
   local pub_ip="${2:-}"
   local ca_file="${INSTALL_DIR}/tls/ca.crt"
+  local hosts="127.0.0.1"
+  case "$pub_ip" in
+    *:*) hosts="127.0.0.1 ::1" ;;
+  esac
 
   if [ -n "$pub_ip" ] && [ -f "$ca_file" ]; then
     local node_probe=""
@@ -875,14 +1138,16 @@ probe_local_pqc_endpoint() {
     elif command -v node >/dev/null 2>&1 && node_supports_pqc "$(command -v node)"; then
       node_probe="$(command -v node)"
     fi
+    local host
     if [ -n "$node_probe" ]; then
-      "$node_probe" - "$port" "$ca_file" <<'NODE_EOF' 2>/dev/null
+      for host in $hosts; do
+        if "$node_probe" - "$host" "$port" "$ca_file" <<'NODE_EOF' 2>/dev/null
 const fs = require('node:fs');
 const https = require('node:https');
-const [port, caPath] = process.argv.slice(2);
+const [host, port, caPath] = process.argv.slice(2);
 const req = https.get(
   {
-    hostname: '127.0.0.1',
+    hostname: host,
     port: Number(port),
     path: '/api/v1/feed/pqc-keys',
     ca: fs.readFileSync(caPath),
@@ -899,14 +1164,28 @@ const req = https.get(
 req.on('error', () => process.exit(1));
 req.on('timeout', () => { req.destroy(); process.exit(1); });
 NODE_EOF
-      return $?
+        then
+          return 0
+        fi
+      done
+      return 1
     fi
     if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -Fxq "$APP_NAME"; then
-      docker exec "$APP_NAME" node -e "const fs=require('node:fs'),https=require('node:https');https.get({hostname:'127.0.0.1',port:8791,path:'/api/v1/feed/pqc-keys',ca:fs.readFileSync('/tls/ca.crt'),timeout:2500},r=>{if(r.statusCode!==200)process.exit(1);let d='';r.setEncoding('utf8');r.on('data',c=>d+=c);r.on('end',()=>{process.stdout.write(d);process.exit(0);});}).on('error',()=>process.exit(1));" 2>/dev/null
-      return $?
+      for host in $hosts; do
+        if docker exec "$APP_NAME" node -e "const fs=require('node:fs'),https=require('node:https');https.get({hostname:process.argv[1],port:8791,path:'/api/v1/feed/pqc-keys',ca:fs.readFileSync('/tls/ca.crt'),timeout:2500},r=>{if(r.statusCode!==200)process.exit(1);let d='';r.setEncoding('utf8');r.on('data',c=>d+=c);r.on('end',()=>{process.stdout.write(d);process.exit(0);});}).on('error',()=>process.exit(1));" "$host" 2>/dev/null; then
+          return 0
+        fi
+      done
+      return 1
     fi
-    curl -fsSL --max-time 2 --cacert "$ca_file" "https://127.0.0.1:${port}/api/v1/feed/pqc-keys" 2>/dev/null
-    return $?
+    for host in $hosts; do
+      local url_host
+      url_host="$(format_ip_host "$host")"
+      if curl -fsSL --max-time 2 --cacert "$ca_file" "https://${url_host}:${port}/api/v1/feed/pqc-keys" 2>/dev/null; then
+        return 0
+      fi
+    done
+    return 1
   fi
 
   curl -fsSL --max-time 2 "http://127.0.0.1:${port}/api/v1/feed/pqc-keys" 2>/dev/null
@@ -934,7 +1213,9 @@ read_env_val() {
   local key="$1"
   local env_file="${INSTALL_DIR}/.env"
   [ -f "$env_file" ] || return 0
-  grep -E "^${key}=" "$env_file" | head -n1 | cut -d= -f2- || true
+  local raw
+  raw="$(grep -E "^${key}=" "$env_file" | head -n1 | cut -d= -f2- || true)"
+  unquote_env_value "$raw"
 }
 
 cmd_status() {
@@ -1081,11 +1362,17 @@ cmd_install() {
   validate_inputs
 
   if [ "$DRY_RUN" = "1" ]; then
+    local dry_priv="$PRIVATE_READ"
+    if [ "$EXPLICIT_PRIVATE_READ" = "0" ] && [ -r "${INSTALL_DIR}/.env" ]; then
+      local existing_r
+      existing_r="$(read_env_val MARKET_READ_TOKEN)"
+      [ "${#existing_r}" -ge 32 ] && dry_priv="true"
+    fi
     info "[DRY-RUN] Engine       : ${MODE}"
     info "[DRY-RUN] Endpoint     : $(resolve_client_url "$DOMAIN" "$PUBLIC_IP" "$PORT")"
     info "[DRY-RUN] TLS Mode     : $([ -n "$DOMAIN" ] && printf 'Caddy Let'\''s Encrypt' || ([ -n "$PUBLIC_IP" ] && printf 'Direct IP TLS 1.3 + Dedicated Pinned CA' || printf 'Localhost HTTP'))"
     info "[DRY-RUN] Auto-Start   : enabled on boot"
-    info "[DRY-RUN] Private Read : ${PRIVATE_READ}"
+    info "[DRY-RUN] Private Read : ${dry_priv}"
     info "[DRY-RUN] WFM Poller   : ${ENABLE_POLLER} (${POLL_INTERVAL_MS}ms)"
     ok "[DRY-RUN] Validation succeeded with zero host changes."
     return 0
@@ -1160,4 +1447,6 @@ main() {
   esac
 }
 
-main "$@"
+if [ "${TL_INSTALL_LIB_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi

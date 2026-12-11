@@ -218,13 +218,11 @@ function OrdisRiveAvatarInner({
       return;
     }
     setChatterBobStep(0);
-    const t1 = window.setTimeout(() => setChatterBobStep(1), 600);
-    const t2 = window.setTimeout(() => setChatterBobStep(2), 1200);
-    const t3 = window.setTimeout(() => setChatterBobStep(3), 1800);
+    const intervalId = window.setInterval(() => {
+      setChatterBobStep(prev => ((prev + 1) % 4) as OrdisChatterBobStep);
+    }, 600);
     return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
+      window.clearInterval(intervalId);
     };
   }, [behavior, reduced]);
 
@@ -299,7 +297,7 @@ function OrdisRiveAvatarInner({
         readyStreak = 0;
         return;
       }
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
         scheduleUnreadableFallback();
         return;
@@ -332,6 +330,7 @@ function OrdisRiveAvatarInner({
     if (rive) {
       rive.on(EventType.Advance, scheduleProbe);
     }
+    scheduleUnreadableFallback();
     pollTimer = window.setInterval(scheduleProbe, 60);
     scheduleProbe();
     return () => {
@@ -759,6 +758,7 @@ function OrdisRiveAvatarInner({
     targets.glitchVoice,
     voiceLevel,
     glitchVoice,
+    petSpec.id,
     petSpec.auraTheme,
   ]);
 
@@ -849,7 +849,17 @@ function OrdisRiveAvatarInner({
   useEffect(() => {
     const risingBeat = Boolean(beatOnset) && !prevBeatOnsetRef.current;
     prevBeatOnsetRef.current = Boolean(beatOnset);
-    if (reduced || targets.talking) return;
+    if (reduced) {
+      if (voiceHaloRef.current) {
+        voiceHaloRef.current.style.opacity = '0';
+        voiceHaloRef.current.style.transform = 'scale(0.86)';
+      }
+      if (canvasWrapRef.current) {
+        canvasWrapRef.current.style.transform = '';
+      }
+      return;
+    }
+    if (targets.talking) return;
 
     const halo = voiceHaloRef.current;
     if (halo) {

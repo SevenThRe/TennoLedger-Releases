@@ -199,6 +199,11 @@ mod collector {
 #[path="../inventory_changes.rs"] mod inventory_changes;
 #[path="../arbitration_run.rs"] mod arbitration_run;
 #[path="../arbitration_history.rs"] mod arbitration_history;
+mod game_events {
+    pub(crate) fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS confirmed_game_events(scope TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,captured_at TEXT NOT NULL,PRIMARY KEY(scope,id));").map_err(|e|e.to_string())
+    }
+}
 fn main()->Result<(),Box<dyn std::error::Error>>{
     let path=std::path::PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA missing")?).join("org.myframe.desktop/myframe.sqlite3");
     let db=rusqlite::Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;

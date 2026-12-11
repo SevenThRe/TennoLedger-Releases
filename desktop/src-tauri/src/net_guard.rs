@@ -220,8 +220,8 @@ where
     if !allow_private_network && is_private_lan_hostname(&normalized) {
         return Err(normalized);
     }
-    if let Ok(addrs) = lookup(&normalized, port) {
-        if !addrs.is_empty() {
+    match lookup(&normalized, port) {
+        Ok(addrs) if !addrs.is_empty() => {
             let filtered = filter_tun_dual_stack_addrs(addrs);
             if filtered.is_empty() {
                 return Err(normalized);
@@ -231,9 +231,10 @@ where
                     return Err(addr.ip().to_string());
                 }
             }
+            Ok(())
         }
+        _ => Err(normalized),
     }
-    Ok(())
 }
 
 pub fn preflight_check_proxied_target(
@@ -334,6 +335,18 @@ mod tests {
         assert!(
             preflight_check_proxied_target_with("evil.example.com", 443, false, |_, _| {
                 Ok(vec![SocketAddr::new("169.254.169.254".parse().unwrap(), 443)])
+            })
+            .is_err()
+        );
+        assert!(
+            preflight_check_proxied_target_with("unresolved.example.com", 443, false, |_, _| {
+                Ok(vec![])
+            })
+            .is_err()
+        );
+        assert!(
+            preflight_check_proxied_target_with("dnsfail.example.com", 443, false, |_, _| {
+                Err(std::io::Error::other("dns lookup failed"))
             })
             .is_err()
         );

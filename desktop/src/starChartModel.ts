@@ -407,8 +407,9 @@ export const STAR_CHART_PLANET_BY_KEY = new Map(STAR_CHART_PLANETS.map(p => [p.k
 
 export function normalizeStarChartPlanetKey(planetKey: string | null): string | null {
   if (!planetKey) return null;
-  // In Warframe, Sanctum Anatomica / Entrati Labs lives inside Deimos
-  if (planetKey === 'Entrati Labs') return 'Deimos';
+  // In Warframe, Sanctum Anatomica / Entrati Labs / Dark Refractory live inside Deimos, Zariman Ten Zero maps to Zariman, Eris Mortem to Eris, FORNAX/Perita to Tau
+  if (planetKey === 'Entrati Labs' || planetKey === 'Dark Refractory, Deimos') return 'Deimos';
+  if (planetKey === 'Zariman Ten Zero') return 'Zariman';
   if (planetKey === 'Eris Mortem') return 'Eris';
   if (planetKey === 'FORNAX' || planetKey === 'Fornax' || planetKey === 'Perita') return 'Tau';
   return planetKey;
@@ -524,7 +525,7 @@ export function planetLevelRange(
     const matches =
       p === planetKey ||
       (planetKey === 'Zariman' && p === 'Zariman Ten Zero') ||
-      (planetKey === 'Deimos' && p === 'Entrati Labs') ||
+      (planetKey === 'Deimos' && (p === 'Entrati Labs' || p === 'Dark Refractory, Deimos')) ||
       (planetKey === 'Eris' && p === 'Eris Mortem') ||
       (planetKey === 'Tau' && (p === 'FORNAX' || p === 'Fornax' || p === 'Perita'));
     if (!matches) continue;
@@ -1117,8 +1118,11 @@ export function canonicalMissionBaseKey(nodeRaw: string): { baseLower: string; d
   if (lower.includes('cambion drift') || lower.includes('isolation vault') || lower.includes('necralisk')) {
     return { baseLower: 'cambion drift', displayRaw: 'Deimos/Cambion Drift' };
   }
-  if (lower.includes('sanctum anatomica') || lower.includes('cavia') || lower.includes('entrati')) {
+  if (lower.includes('sanctum anatomica') || lower.includes('cavia') || lower.includes('entrati') || lower.includes('sanctum')) {
     return { baseLower: 'sanctum anatomica', displayRaw: 'Deimos/Sanctum Anatomica' };
+  }
+  if (lower.includes('chrysalith') || lower.includes('zariman bounty')) {
+    return { baseLower: 'chrysalith', displayRaw: 'Zariman/Chrysalith' };
   }
   const stripped = afterSlash.replace(/\s*\([^)]*\)\s*/g, '').trim();
   return { baseLower: stripped.toLowerCase(), displayRaw: nodeRaw };
@@ -1183,6 +1187,7 @@ const SURFACE_SLOTS: readonly (readonly [number, number])[] = [
 ];
 
 export type PlanetLiveFissureInput = {
+  nodeId?: string;
   node: string;
   planet: string;
   missionType: string;
@@ -1361,7 +1366,10 @@ export function buildPlanetNodeMap3D(input: {
       const p = entry.planet || '';
       const matchesPlanet =
         p === planetKey ||
-        (planetKey === 'Deimos' && (p === 'Entrati Labs' || p === 'Dark Refractory, Deimos'));
+        (planetKey === 'Zariman' && p === 'Zariman Ten Zero') ||
+        (planetKey === 'Deimos' && (p === 'Entrati Labs' || p === 'Dark Refractory, Deimos')) ||
+        (planetKey === 'Eris' && p === 'Eris Mortem') ||
+        (planetKey === 'Tau' && (p === 'FORNAX' || p === 'Fornax' || p === 'Perita'));
       if (!matchesPlanet) continue;
       const mType = normalizeSolMissionType(entry.missionType);
       const lower = entry.name.toLowerCase();
@@ -1441,7 +1449,9 @@ export function buildPlanetNodeMap3D(input: {
   for (const fissure of liveFissures) {
     if (isRailjackLocation(`${fissure.planet}/${fissure.node}`)) continue;
     if (normalizeStarChartPlanetKey(fissure.planet) !== planetKey) continue;
-    const fLower = fissure.node.trim().toLowerCase();
+    const fLower = canonicalMissionBaseKey(
+      (fissure.nodeId && worldNodes?.nodes?.[fissure.nodeId]?.name) || fissure.node,
+    ).baseLower;
     if (!fLower) continue;
     const existing = activeNodeByLower.get(fLower);
     const liveMeta: PlanetLiveFissureMeta = {

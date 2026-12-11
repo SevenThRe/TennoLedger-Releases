@@ -350,6 +350,42 @@ class RivenCaptureTests(unittest.TestCase):
                 [(a['slug'], a['signedValue']) for a in expected_card['attributes']],
             )
 
+    def test_archwing_markup_tags_stripped_and_prefix_aliases_indexed(self):
+        cat = CaptureCatalog([
+            dict(
+                id='/Lotus/Weapons/Archwing/Larkspur',
+                name='<ARCHWING> Larkspur',
+                zh='<ARCHWING> 翠雀',
+                aliases=['<ARCHWING> Larkspur Prime'],
+            ),
+            dict(
+                id='/Lotus/Weapons/Archwing/Imperator',
+                name='Archwing Imperator',
+                zh='凯旋将军',
+            ),
+        ], [
+            dict(slug='damage', name='Damage', zh='伤害'),
+            dict(slug='multishot', name='Multishot', zh='多重射击'),
+        ])
+        self.assertEqual(cat.weapons['/Lotus/Weapons/Archwing/Larkspur']['name'], 'Larkspur')
+        self.assertEqual(cat.weapons['/Lotus/Weapons/Archwing/Larkspur']['zh'], '翠雀')
+        events = capture_events([
+            block('Larkspur Visi-sati', 200, 100),
+            block('+120% Damage', 200, 180),
+            block('+80% Multishot', 200, 220),
+        ], 1600, 900, cat, 'chat', True)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['cards'][0]['weaponId'], '/Lotus/Weapons/Archwing/Larkspur')
+        self.assertEqual(events[0]['cards'][0]['weaponName'], 'Larkspur')
+
+        imp_events = capture_events([
+            block('Imperator Visi-sati', 200, 100),
+            block('+120% Damage', 200, 180),
+            block('+80% Multishot', 200, 220),
+        ], 1600, 900, cat, 'chat', True)
+        self.assertEqual(len(imp_events), 1)
+        self.assertEqual(imp_events[0]['cards'][0]['weaponId'], '/Lotus/Weapons/Archwing/Imperator')
+
 
 if __name__ == '__main__':
     unittest.main()

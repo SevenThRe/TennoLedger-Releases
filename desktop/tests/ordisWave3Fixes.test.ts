@@ -112,7 +112,7 @@ function makeWatcher(id: string): OrdisStandingWatcherRecord {
     verificationCasesJson: '[]',
     cooldownMs: 60_000,
     enabled: true,
-    sdkVersion: '1',
+    sdkVersion: '1.0',
     createdByModel: 'test',
     lastVerifyStatus: 'verified',
     lastEvaluatedAtMs: 0,

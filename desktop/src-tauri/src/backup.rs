@@ -11,6 +11,28 @@ const MAX_TODO_SCOPES: usize = 128;
 const MAX_THEME_PRESETS: usize = 50;
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeReceiptBackup {
+    pub event: String,
+    pub order_id: String,
+    pub account: String,
+    pub platform: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmedGameEventBackup {
+    pub id: String,
+    pub kind: String,
+    pub payload: String,
+    pub captured_at: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBackup {
@@ -23,6 +45,10 @@ pub struct AccountBackup {
     pub arbitration_runs: Vec<crate::arbitration_run::Run>,
     #[serde(default)]
     pub arbitration_node_notes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub trade_receipts: Vec<TradeReceiptBackup>,
+    #[serde(default)]
+    pub confirmed_game_events: Vec<ConfirmedGameEventBackup>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -347,8 +373,57 @@ pub fn decode(input: &str) -> Result<Backup, String> {
         for account in accounts.iter_mut() {
             if account.arbitration_runs.len() > 100000
                 || account.arbitration_node_notes.len() > 10000
+                || account.trade_receipts.len() > 100000
+                || account.confirmed_game_events.len() > 200000
             {
                 return Err(crate::i18n_error::code("BACKUP_ARB_LIMIT_EXCEEDED"));
+            }
+            for receipt in &account.trade_receipts {
+                if receipt.event.is_empty()
+                    || receipt.event.len() > 180
+                    || receipt.order_id.is_empty()
+                    || receipt.order_id.len() > 100
+                    || receipt.account.is_empty()
+                    || receipt.account.len() > 150
+                    || [
+                        receipt.event.as_str(),
+                        receipt.order_id.as_str(),
+                        receipt.account.as_str(),
+                    ]
+                    .iter()
+                    .any(|s| s.chars().any(char::is_control))
+                    || !matches!(
+                        receipt.platform.as_str(),
+                        "pc" | "ps4" | "xbox" | "switch" | "mobile"
+                    )
+                    || receipt.updated_at.is_empty()
+                    || receipt.updated_at.len() > 64
+                    || receipt.updated_at.chars().any(char::is_control)
+                    || receipt
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.chars().count() > 500 || e.chars().any(char::is_control))
+                {
+                    return Err(crate::i18n_error::code("TRADE_RECEIPT_ID_INVALID"));
+                }
+                if !matches!(
+                    receipt.status.as_str(),
+                    "inflight" | "accepted" | "uncertain" | "rejected"
+                ) {
+                    return Err(crate::i18n_error::code("TRADE_RECEIPT_STATUS_INVALID"));
+                }
+            }
+            for ev in &account.confirmed_game_events {
+                if ev.id.is_empty()
+                    || ev.id.len() > 256
+                    || ev.kind.is_empty()
+                    || ev.kind.len() > 64
+                    || ev.captured_at.is_empty()
+                    || ev.captured_at.len() > 64
+                    || ev.payload.len() > 64 * 1024
+                {
+                    return Err(crate::i18n_error::code("BACKUP_FORMAT_INVALID"));
+                }
             }
             for run in &account.arbitration_runs {
                 crate::arbitration_history::validate(run)?;
@@ -461,6 +536,8 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
             collection: None,
             arbitration_runs: vec![],
             arbitration_node_notes: BTreeMap::new(),
+            trade_receipts: vec![],
+            confirmed_game_events: vec![],
         };
         let encoded = encode_unified(
             domain::Dataset::default(),
@@ -528,6 +605,8 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
             collection: None,
             arbitration_runs: vec![],
             arbitration_node_notes: BTreeMap::new(),
+            trade_receipts: vec![],
+            confirmed_game_events: vec![],
         };
         let encoded = encode_unified(
             domain::Dataset::default(),

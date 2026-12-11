@@ -590,10 +590,26 @@ export function createTodoItem(
     typeof input.resetPolicy === 'string' && VALID_RESET_POLICIES.has(input.resetPolicy)
       ? (input.resetPolicy as TodoResetPolicy)
       : 'none';
+  const parsedCreatedAt =
+    typeof input.createdAt === 'string' ? Date.parse(input.createdAt) : NaN;
+  const parsedUpdatedAt =
+    typeof input.updatedAt === 'string' ? Date.parse(input.updatedAt) : NaN;
+  const createdAt = Number.isFinite(parsedCreatedAt)
+    ? new Date(parsedCreatedAt).toISOString()
+    : safeNowIso;
+  const updatedAt = Number.isFinite(parsedUpdatedAt)
+    ? new Date(parsedUpdatedAt).toISOString()
+    : safeNowIso;
+  const fallbackResetMs = Number.isFinite(parsedUpdatedAt)
+    ? parsedUpdatedAt
+    : Number.isFinite(parsedCreatedAt)
+      ? parsedCreatedAt
+      : safeNowMs;
   const lastResetKey =
     resetPolicy === 'none'
       ? undefined
-      : sanitizeOptionalText(input.lastResetKey, 24) ?? todoResetKeyForPolicy(resetPolicy, safeNowMs);
+      : sanitizeOptionalText(input.lastResetKey, 24) ??
+        todoResetKeyForPolicy(resetPolicy, fallbackResetMs);
   const trigger = sanitizeTodoTrigger(input.trigger);
   const notifyEnabled =
     typeof input.notifyEnabled === 'boolean' ? input.notifyEnabled : trigger.kind !== 'always';
@@ -602,14 +618,6 @@ export function createTodoItem(
   const source: 'user' | 'ai' = input.source === 'ai' ? 'ai' : 'user';
   const priority = clampInt(input.priority, Math.max(0, existingCount), 0, MAX_TODO_COUNT);
   const id = sanitizeOptionalText(input.id, 96) ?? generateTodoId(safeNowMs, existingCount);
-  const createdAt =
-    typeof input.createdAt === 'string' && Number.isFinite(Date.parse(input.createdAt))
-      ? new Date(Date.parse(input.createdAt)).toISOString()
-      : safeNowIso;
-  const updatedAt =
-    typeof input.updatedAt === 'string' && Number.isFinite(Date.parse(input.updatedAt))
-      ? new Date(Date.parse(input.updatedAt)).toISOString()
-      : safeNowIso;
 
   return {
     id,

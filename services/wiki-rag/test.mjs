@@ -15,7 +15,14 @@ import {
 import { createWikiRagServer } from './server.mjs';
 
 async function start(options = {}) {
-  const server = createWikiRagServer({ logger: null, ...options });
+  const effectiveOptions =
+    options.fetchImpl && options.dnsLookup === undefined
+      ? {
+          dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          ...options,
+        }
+      : options;
+  const server = createWikiRagServer({ logger: null, ...effectiveOptions });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   return {

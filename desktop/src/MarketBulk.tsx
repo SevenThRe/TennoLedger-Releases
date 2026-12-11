@@ -5,7 +5,8 @@ import {useEscapeHandler} from './escapeStack';
 import {alecaBulkPrice,alecaCacheableSlug,type AlecaPublicPrice} from './marketAlecaModel';
 import {useMarketPreferences} from './MarketPreferences';
 import {readStoredOrderPriceRules,useMarketOrderLocks} from './useMarketOrderLocks';
-import {formatOrderPriceRuleBadge,resolveOrderPriceRule} from './marketOrderLockModel';
+import {clampPriceToOrderRule,formatOrderPriceRuleBadge,resolveOrderPriceRule} from './marketOrderLockModel';
+import {setManualMarketBusy} from './marketEvents';
 import {readMarketBook,saveMarketBook,type CraftingReserveMode} from './marketPreferencesModel';
 import {
  buildCraftingReserveMap,
@@ -52,6 +53,7 @@ import {marketWriteDefinitelyRejected} from './marketActions';
 import type {MarketSession} from './MarketAccount';
 import {
  MarketBulkRunner,
+ backfillTopBookVariantFields,
  buildBulkPlan,
  canUseGroupVisibility,
  groupVisibilityResults,
@@ -329,6 +331,7 @@ export default function MarketBulk({
   setPlanAllOrders([]);
   setHistoryView(false);
   onRunning(true);
+  setManualMarketBusy('market-bulk',true);
 
   const run=++generation.current,ctx={...context},current=()=>alive.current&&run===generation.current&&sameBulkContext(ctx,contextRef.current);
   try{
@@ -358,6 +361,7 @@ export default function MarketBulk({
    const ownedDetails=new Map<string,string>();
    const books=new Map<string,BulkQuote[]>();
    const bookTimes=new Map<string,string>();
+   const orderBookTimes=new Map<string,string>();
    const bookErrors=new Set<string>();
    const priceErrors=new Set<string>();
    const ownIds=new Set(latest.map(o=>o.id));
@@ -425,7 +429,10 @@ export default function MarketBulk({
       const spec=specs[idx];
       try{
        const reply=await request(ctx,spec.action,spec.slug,spec.query as Row,true,'bulk');
-       const rows=decodeOrders(reply.data,en,slugToItemId.get(spec.slug)) as BulkQuote[];
+       const rows=backfillTopBookVariantFields(
+        decodeOrders(reply.data,en,slugToItemId.get(spec.slug)),
+        spec.action==='book_top'?spec.query:null,
+       ) as BulkQuote[];
        if(!current())return;
        books.set(spec.cacheKey,rows);
        bookTimes.set(spec.cacheKey,reply.fetchedAt||new Date().toISOString());
@@ -456,7 +463,7 @@ export default function MarketBulk({
      if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
      if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
      if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
-     if(price)bookTimes.set(item!.slug,price.fetchedAt);
+     if(price)orderBookTimes.set(order.id,price.fetchedAt);
     }else if(action==='prices'){
      const rule=ruleFor(order);
      const slug=marketFor(order)?.slug;
@@ -470,7 +477,7 @@ export default function MarketBulk({
        prices.set(order.id,pre.evaluation.targetPrice);
        if(pre.evaluation.reasonZh||pre.evaluation.reasonEn)priceReasons.set(order.id,en?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
        if(pre.evaluation.detailZh||pre.evaluation.detailEn)priceDetails.set(order.id,en?pre.evaluation.detailEn:pre.evaluation.detailZh);
-       if(slug&&pre.fetchedAt)bookTimes.set(slug,pre.fetchedAt);
+       if(pre.fetchedAt)orderBookTimes.set(order.id,pre.fetchedAt);
       }else{
        const lookupKey=hybridOrderFetchKey.get(order.id)??slug??'';
        if(slug&&!books.has(lookupKey)&&activeSource==='local-cache'){
@@ -493,7 +500,7 @@ export default function MarketBulk({
         if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
         if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
         if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
-        if(slug&&bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
+        if(bookTimes.has(lookupKey))orderBookTimes.set(order.id,bookTimes.get(lookupKey)!);
        }
       }
      }
@@ -542,7 +549,6 @@ export default function MarketBulk({
    if(action==='prices'){
     const stratLabel=formatRepriceStrategySummary(activeStrategy,en);
     for(const item of next.items){
-     const slug=marketFor(item.order)?.slug;
      const srcTag=activeSource==='aleca-public'
       ?L('Aleca公开缓存','Aleca cache')
       :activeSource==='local-cache'
@@ -550,7 +556,8 @@ export default function MarketBulk({
        :activeSource==='snapshot-hybrid'
         ?L('混合极速（快照 + /top）','Hybrid (snapshot + /top)')
         :L('WFM 实时盘口','WFM live book');
-     item.source=srcTag+' · '+stratLabel+(bookTimes.get(slug??'')?' · '+bookTimes.get(slug??''):'');
+     const bookStamp=orderBookTimes.get(item.order.id)??'';
+     item.source=srcTag+' · '+stratLabel+(bookStamp?' · '+bookStamp:'');
      if(activeSource==='local-cache'&&priceErrors.has(item.order.id)){
       item.reason=L('本地缓存缺失或已过期，未生成改价','Local cache missing or expired; price unchanged');
      }
@@ -566,6 +573,7 @@ export default function MarketBulk({
   }catch(e){
    if(current())setError(String(e));
   }finally{
+   setManualMarketBusy('market-bulk',false);
    lock.current=false;
    if(alive.current){
     setPreparing(false);
@@ -579,13 +587,8 @@ export default function MarketBulk({
   if(!plan)return [];
   if(plan.action!=='prices'||historyView||results.length>0)return plan.items;
   const allOrders=planAllOrders.length?planAllOrders:(rows as BulkOrder[]);
-  const resolved=resolveEffectiveBulkPriceItems(plan.items,allOrders,priceOverrides,checkedIds,en);
-  return resolved.map(item=>
-   orderLocks.isLocked(item.order)
-    ?{...item,action:null,body:{},reason:L('已启用价格锁，保持当前价格','Price locked; keeping current price')}
-    :item,
-  );
- },[plan,planAllOrders,rows,historyView,results.length,priceOverrides,checkedIds,en,orderLocks.isLocked]);
+  return resolveEffectiveBulkPriceItems(plan.items,allOrders,priceOverrides,checkedIds,en,orderLocks.getRule);
+ },[plan,planAllOrders,rows,historyView,results.length,priceOverrides,checkedIds,en,orderLocks.getRule]);
 
  async function execute(){
   if(!plan||session.verified!==true||historyView||lock.current||!sameBulkContext(plan.context,contextRef.current))return;
@@ -597,6 +600,7 @@ export default function MarketBulk({
   setCancelling(false);
   setError('');
   onRunning(true);
+  setManualMarketBusy('market-bulk',true);
   const task=new MarketBulkRunner();
   runner.current=task;
   const run=generation.current;
@@ -691,6 +695,7 @@ export default function MarketBulk({
   }catch(e){
    if(alive.current&&run===generation.current)setError(String(e));
   }finally{
+   setManualMarketBusy('market-bulk',false);
    stopCollectionListener?.();
    if(lastResults&&!persistedLatest)persistResults(lastResults);
    lock.current=false;
@@ -734,13 +739,14 @@ export default function MarketBulk({
   if(!plan||plan.action!=='prices')return [] as string[];
   return plan.items
    .filter(item=>{
-    if(orderLocks.isLocked(item.order))return false;
+    const rule=orderLocks.getRule(item.order);
+    if(rule?.locked)return false;
     const override=priceOverrides[item.order.id];
-    const value=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
+    const value=override!==undefined?override:(typeof item.body.platinum==='number'?clampPriceToOrderRule(item.body.platinum,rule):null);
     return value!==null&&Number.isSafeInteger(value)&&value>=1&&value<=800000&&value!==item.order.platinum;
    })
    .map(item=>item.order.id);
- },[plan,priceOverrides,orderLocks.isLocked]);
+ },[plan,priceOverrides,orderLocks.getRule]);
  const allSelectableChecked=selectableIds.length>0&&selectableIds.every(id=>checkedIds.has(id));
  const finished=historyView||(results.length>0&&!running);
 

@@ -39,13 +39,21 @@ export function matchTradeFinish(candidate:FinishCandidate,orders:readonly BulkO
  if(setChoices.length===1)return {status:'matched',reason:L('精确套装部件与数量匹配','Exact set parts & quantity match'),matches:setChoices};
  const matches:FinishMatch['matches']=[];
  for(const item of candidate.items){
-  const found=orders.flatMap(order=>{const m=byId.get(order.itemId);return order.type===type&&m?.gameRef===item.itemId&&variantsMatch(item,m,order)&&item.quantity<=order.quantity?[{order,quantity:item.quantity,market:m}]:[];});
+  const found=orders.flatMap(order=>{
+   const m=byId.get(order.itemId);
+   const step=typeof order.perTrade==='number'&&Number.isSafeInteger(order.perTrade)&&order.perTrade>1?order.perTrade:1;
+   return order.type===type&&m?.gameRef===item.itemId&&variantsMatch(item,m,order)&&item.quantity<=order.quantity&&item.quantity%step===0?[{order,quantity:item.quantity,market:m}]:[];
+  });
   if(found.length>1)return fail('ambiguous',L('相同物品或规格有多个订单，请手动指定','Multiple orders match this item and variant; select one manually'));
   if(!found.length)return fail('unmatched',L('没有可确证的同物品、方向、等级与数量订单','No verified order matches the item, side, rank, and quantity'));
   matches.push(found[0]);
  }
  const totals=new Map<string,number>();for(const match of matches)totals.set(match.order.id,(totals.get(match.order.id)??0)+match.quantity);
- if(matches.some(m=>totals.get(m.order.id)!>m.order.quantity))return fail('unmatched',L('成交数量超过市场订单数量','Traded quantity exceeds market order quantity'));
+ if(matches.some(m=>{
+  const step=typeof m.order.perTrade==='number'&&Number.isSafeInteger(m.order.perTrade)&&m.order.perTrade>1?m.order.perTrade:1;
+  const total=totals.get(m.order.id)!;
+  return total>m.order.quantity||total%step!==0;
+ }))return fail('unmatched',L('成交数量超过或不符合市场订单单组数量','Traded quantity exceeds or does not match order pack size'));
  return {status:'matched',reason:L('精确物品与规格匹配','Exact item & variant match'),matches:[...new Set(matches.map(m=>m.order.id))].map(id=>({...matches.find(m=>m.order.id===id)!,quantity:totals.get(id)!}))};
 }
 export function buildTradeFinishPlan(candidate:FinishCandidate,match:FinishMatch,context:BulkContext,id:string,en=false){
@@ -61,6 +69,8 @@ export type SiblingOrderTrim={
  newQuantity:number;
 };
 
+const SIBLING_TRIM_MAX_SNAPSHOT_AGE_MS=20*60*1000;
+
 /**
  * After a confirmed Prime component/set sale settles, compute any remaining active sell orders
  * that share at least one sold component and now exceed post-trade inventory stock.
@@ -73,7 +83,7 @@ export function planSharedPartSiblingTrims(params:{
  remainingOrders:readonly BulkOrder[];
  market:readonly FinishMarketItem[];
  sets:readonly InventorySet[];
- snapshot:{complete?:boolean;accountScope?:string|null;capturedAt:string;counts:Readonly<Record<string,number>>}|null;
+ snapshot:{complete?:boolean;accountScope?:string|null;capturedAt:string;counts:Readonly<Record<string,number>>;unrankedEquipmentCounts?:Readonly<Record<string,number|null>>|null}|null;
  activeScope:string;
 }):SiblingOrderTrim[]{
  const {candidate,match,remainingOrders,market,sets,snapshot,activeScope}=params;
@@ -85,17 +95,17 @@ export function planSharedPartSiblingTrims(params:{
  )return [];
  const snapMs=Date.parse(snapshot.capturedAt);
  const tradeMs=Date.parse(candidate.occurredAt);
- if(!Number.isFinite(snapMs)||!Number.isFinite(tradeMs))return [];
+ if(!Number.isFinite(snapMs)||!Number.isFinite(tradeMs)||Math.abs(tradeMs-snapMs)>SIBLING_TRIM_MAX_SNAPSHOT_AGE_MS)return [];
 
  const marketById=new Map(market.map(m=>[m.id,m]));
- const partsForOrder=(order:BulkOrder):{itemId:string;quantity:number}[]|null=>{
+ const partsForOrder=(order:BulkOrder):{itemId:string;quantity:number;unranked?:boolean}[]|null=>{
   if(order.type!=='sell')return null;
   const m=marketById.get(order.itemId);
   if(!m?.gameRef)return null;
   if(m.tags?.includes('set')||m.slug.endsWith('_set')){
    const contract=sets.find(s=>s.parentId===m.gameRef&&s.slug===m.slug&&s.parts?.length);
    if(!contract?.parts?.length)return null;
-   return contract.parts.map(p=>({itemId:p.itemId,quantity:Math.max(1,p.quantity)}));
+   return contract.parts.map(p=>({itemId:p.itemId,quantity:Math.max(1,p.quantity),...(p.countPolicy==='unranked-instance'?{unranked:true}:{})}));
   }
   if(m.maxRank!=null)return null;
   return [{itemId:m.gameRef,quantity:1}];
@@ -114,20 +124,28 @@ export function planSharedPartSiblingTrims(params:{
  // If snapshot was captured at or before the trade finished, subtract sold quantities;
  // if captured strictly after the trade, snapshot.counts already reflects post-trade stock.
  const snapshotPredatesTrade=snapMs<=tradeMs;
- const postTradeStock=(partId:string):number=>{
-  const raw=snapshot.counts[partId]??0;
-  const base=Number.isSafeInteger(raw)&&raw>=0?raw:0;
-  if(!snapshotPredatesTrade)return base;
-  return Math.max(0,base-(soldByPart.get(partId)??0));
+ const postTradeStock=(part:{itemId:string;unranked?:boolean}):number|null=>{
+  let base:number|undefined|null;
+  if(part.unranked){
+   if(!snapshot.unrankedEquipmentCounts)return null;
+   base=snapshot.unrankedEquipmentCounts[part.itemId]??0;
+  }else{
+   base=snapshot.counts[part.itemId]??0;
+  }
+  const safeBase=typeof base==='number'&&Number.isSafeInteger(base)&&base>=0?base:null;
+  if(safeBase===null)return null;
+  if(!snapshotPredatesTrade)return safeBase;
+  return Math.max(0,safeBase-(soldByPart.get(part.itemId)??0));
  };
 
  const matchedOrderIds=new Set(match.matches.map(m=>m.order.id));
  // Sort sibling orders so sets keep priority first or lower-quantity orders trim deterministically,
  // and deduct shared stock across surviving siblings so combined set + part orders never oversell.
- const runningStock=new Map<string,number>();
- const readStock=(partId:string)=>{
-  if(!runningStock.has(partId))runningStock.set(partId,postTradeStock(partId));
-  return runningStock.get(partId)!;
+ const runningStock=new Map<string,number|null>();
+ const readStock=(part:{itemId:string;unranked?:boolean})=>{
+  const key=`${part.unranked?'u:':'c:'}${part.itemId}`;
+  if(!runningStock.has(key))runningStock.set(key,postTradeStock(part));
+  return {key,value:runningStock.get(key)!};
  };
  // First deduct any surviving quantity remaining on the settled order itself (if partially closed).
  for(const m of match.matches){
@@ -136,7 +154,8 @@ export function planSharedPartSiblingTrims(params:{
   const parts=partsForOrder(survivor);
   if(!parts)continue;
   for(const p of parts){
-   runningStock.set(p.itemId,Math.max(0,readStock(p.itemId)-p.quantity*survivor.quantity));
+   const cur=readStock(p);
+   if(cur.value!==null)runningStock.set(cur.key,Math.max(0,cur.value-p.quantity*survivor.quantity));
   }
  }
 
@@ -145,10 +164,13 @@ export function planSharedPartSiblingTrims(params:{
   if(order.type!=='sell'||matchedOrderIds.has(order.id)||order.quantity<=0)continue;
   const parts=partsForOrder(order);
   if(!parts||!parts.some(p=>soldByPart.has(p.itemId)))continue;
-  const maxSupported=Math.min(...parts.map(p=>Math.floor(readStock(p.itemId)/p.quantity)));
-  const clamped=Math.max(0,Math.min(order.quantity,maxSupported));
-  for(const p of parts){
-   runningStock.set(p.itemId,Math.max(0,readStock(p.itemId)-p.quantity*clamped));
+  const stocks=parts.map(p=>({part:p,stock:readStock(p)}));
+  if(stocks.some(s=>s.stock.value===null))continue;
+  const maxSupported=Math.min(...stocks.map(s=>Math.floor(s.stock.value!/s.part.quantity)));
+  const step=typeof order.perTrade==='number'&&Number.isSafeInteger(order.perTrade)&&order.perTrade>1?order.perTrade:1;
+  const clamped=Math.max(0,Math.min(order.quantity,step>1?Math.floor(maxSupported/step)*step:maxSupported));
+  for(const s of stocks){
+   runningStock.set(s.stock.key,Math.max(0,s.stock.value!-s.part.quantity*clamped));
   }
   if(clamped<order.quantity){
    const label=marketById.get(order.itemId)?.slug??order.itemId;

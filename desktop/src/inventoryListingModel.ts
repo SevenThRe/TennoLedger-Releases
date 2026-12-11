@@ -13,6 +13,7 @@ export type ListingCandidate={
  imageItemId?:string;
  imageOverride?:string;
  guardCountIds?:string[];
+ guardUnrankedIds?:string[];
  parts:ListingPart[];
  favorite:boolean;
  reserveSet:boolean;
@@ -32,6 +33,8 @@ export type ListingInventoryGuard={
  watchIds:string[];
  keepFavorites:boolean;
  upgradeRanks?:Record<string,Record<string,number>>;
+ unrankedEquipmentCounts?:Record<string,number>;
+ looseUnrankedMods?:Record<string,number>;
 };
 export type ListingRow={candidate:ListingCandidate;available:number;quantity:number;price:number|null;reference:number|null;quoteAt:number;warnings:string[];reason:string;parts:ListingPart[]};
 export const validQuantity=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=2147483647;
@@ -136,7 +139,7 @@ export function listingOrdersFingerprint(orders:readonly ListingOrder[]){
  return JSON.stringify([...orders].sort((a,b)=>a.id.localeCompare(b.id)).map(o=>[o.id,o.itemId,o.type,o.quantity,o.platinum,o.visible!==false,o.rank??null,o.subtype??null,o.perTrade??1,o.charges??null,o.amberStars??null,o.cyanStars??null]));
 }
 export function buildListingInventoryGuard(
- snapshot:{accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null},
+ snapshot:{accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null;unrankedEquipmentCounts?:Record<string,number|null>|null;looseUnrankedMods?:Record<string,number|null>|null},
  rows:readonly ListingRow[],
  parentByCandidateId:Readonly<Record<string,string>>,
  keepFavorites:boolean,
@@ -144,7 +147,11 @@ export function buildListingInventoryGuard(
  const partIds=new Set<string>();
  const watchIds=new Set<string>();
  const upgradeRanks:Record<string,Record<string,number>>={};
+ const unrankedEquipmentCounts:Record<string,number>={};
+ const looseUnrankedMods:Record<string,number>={};
  let hasUpgradeRanks=false;
+ let hasUnrankedEquipment=false;
+ let hasLooseMods=false;
  for(const row of rows){
   watchIds.add(row.candidate.id);
   if(row.candidate.imageItemId)watchIds.add(row.candidate.imageItemId);
@@ -156,6 +163,14 @@ export function buildListingInventoryGuard(
     watchIds.add(gid);
    }
   }
+  if(row.candidate.guardUnrankedIds?.length&&snapshot.unrankedEquipmentCounts){
+   for(const uid of row.candidate.guardUnrankedIds){
+    const rawVal=snapshot.unrankedEquipmentCounts[uid];
+    unrankedEquipmentCounts[uid]=validQuantity(rawVal)?rawVal:0;
+    watchIds.add(uid);
+    hasUnrankedEquipment=true;
+   }
+  }
   for(const part of row.parts){
    const rankIdx=part.id.indexOf('#rank=');
    if(rankIdx>0){
@@ -165,6 +180,13 @@ export function buildListingInventoryGuard(
     const rankMap=upgradeRanks[lotusId]??(upgradeRanks[lotusId]={});
     rankMap[rankStr]=snapshot.upgradeCountsByRank?.[lotusId]?.[rankStr]??0;
     hasUpgradeRanks=true;
+    if(row.candidate.listingCategory==='mod'&&rankStr==='0'&&snapshot.looseUnrankedMods&&Object.hasOwn(snapshot.looseUnrankedMods,lotusId)){
+     const looseVal=snapshot.looseUnrankedMods[lotusId];
+     if(validQuantity(looseVal)){
+      looseUnrankedMods[lotusId]=looseVal;
+      hasLooseMods=true;
+     }
+    }
    }else if(!part.id.startsWith('relic:')){
     partIds.add(part.id);
     watchIds.add(part.id);
@@ -188,10 +210,12 @@ export function buildListingInventoryGuard(
   watchIds:watchedIds,
   keepFavorites,
   ...(hasUpgradeRanks?{upgradeRanks}:{}),
+  ...(hasUnrankedEquipment?{unrankedEquipmentCounts}:{}),
+  ...(hasLooseMods?{looseUnrankedMods}:{}),
  };
 }
 export function matchesListingInventoryGuard(
- current:{complete?:boolean;accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null}|null,
+ current:{complete?:boolean;accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null;unrankedEquipmentCounts?:Record<string,number|null>|null;looseUnrankedMods?:Record<string,number|null>|null}|null,
  guard:ListingInventoryGuard,
 ):boolean{
  if(!current?.complete||!guard.accountScope||current.accountScope!==guard.accountScope||!current.pendingRecipes||!Array.isArray(current.favorites))return false;
@@ -212,6 +236,20 @@ export function matchesListingInventoryGuard(
     const liveQty=liveMap[rankStr]??0;
     if(!validQuantity(liveQty)||liveQty<expectedQty)return false;
    }
+  }
+ }
+ if(guard.unrankedEquipmentCounts){
+  if(!current.unrankedEquipmentCounts)return false;
+  for(const [id,expectedQty] of Object.entries(guard.unrankedEquipmentCounts)){
+   const liveQty=current.unrankedEquipmentCounts[id];
+   if(!validQuantity(liveQty)||liveQty<expectedQty)return false;
+  }
+ }
+ if(guard.looseUnrankedMods){
+  if(!current.looseUnrankedMods)return false;
+  for(const [id,expectedQty] of Object.entries(guard.looseUnrankedMods)){
+   const liveQty=current.looseUnrankedMods[id];
+   if(!validQuantity(liveQty)||liveQty<expectedQty)return false;
   }
  }
  if(guard.keepFavorites){

@@ -34,7 +34,9 @@ class TestBuildReferencePack(unittest.TestCase):
         r1 = build_reference_pack.build(self.public, out1, force=True)
         r2 = build_reference_pack.build(self.public, out2, force=True)
         self.assertEqual(r1["files"], 3)
+        self.assertEqual(r2["files"], 3)
         self.assertFalse(r1["reused"])
+        self.assertFalse(r2["reused"])
         self.assertEqual(
             hashlib.sha256(out1.read_bytes()).hexdigest(),
             hashlib.sha256(out2.read_bytes()).hexdigest(),

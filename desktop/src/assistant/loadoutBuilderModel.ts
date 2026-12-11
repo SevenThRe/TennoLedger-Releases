@@ -1030,10 +1030,10 @@ function canSlotAcceptDraftContent(
   catalogById: ReadonlyMap<string, LoadoutCatalogItem>,
   equipment: Pick<LoadoutCatalogItem, 'name' | 'zh' | 'category'> | undefined,
 ): boolean {
-  if (!sourceSlot.itemId && !sourceSlot.rivenId && !sourceSlot.unresolvedName) {
+  if (!sourceSlot.itemId && !sourceSlot.rivenId && !sourceSlot.customRiven && !sourceSlot.unresolvedName) {
     return true;
   }
-  if (sourceSlot.rivenId) {
+  if (sourceSlot.rivenId || sourceSlot.customRiven) {
     return targetSlotKind === 'main';
   }
   if (sourceSlot.itemId) {
@@ -1088,6 +1088,7 @@ export function swapLoadoutSlotMods(
           ...slot,
           itemId: toSlot.itemId,
           rivenId: toSlot.rivenId ?? null,
+          customRiven: toSlot.customRiven ?? null,
           targetRank: toSlot.targetRank,
           ...(toSlot.unresolvedName ? { unresolvedName: toSlot.unresolvedName } : { unresolvedName: undefined }),
         };
@@ -1097,6 +1098,7 @@ export function swapLoadoutSlotMods(
           ...slot,
           itemId: fromSlot.itemId,
           rivenId: fromSlot.rivenId ?? null,
+          customRiven: fromSlot.customRiven ?? null,
           targetRank: fromSlot.targetRank,
           ...(fromSlot.unresolvedName ? { unresolvedName: fromSlot.unresolvedName } : { unresolvedName: undefined }),
         };
@@ -1148,6 +1150,7 @@ export function clearLoadoutDraftSlots(
       ...slot,
       itemId: null,
       rivenId: null,
+      customRiven: null,
       targetRank: 0,
       unresolvedName: undefined,
       ...(clearPolarities ? { slotPolarity: 'none' as ModPolarity } : {}),
@@ -1162,12 +1165,28 @@ export function duplicateLoadoutDraft(draft: LoadoutDraft, en: boolean): Loadout
     ...draft,
     id: undefined,
     title: `${baseTitle}${suffix}`.slice(0, 80),
-    slots: draft.slots.map(s => ({ ...s })),
+    ...(draft.customShards
+      ? { customShards: draft.customShards.map(shard => ({ ...shard })) }
+      : {}),
+    ...(draft.tags ? { tags: [...draft.tags] } : {}),
+    slots: draft.slots.map(s => ({
+      ...s,
+      ...(s.customRiven
+        ? {
+            customRiven: {
+              ...s.customRiven,
+              attributes: s.customRiven.attributes.map(a => ({ ...a })),
+            },
+          }
+        : {}),
+    })),
   };
 }
 
-export function isSlotEmpty(slot: Pick<LoadoutSlotDraft, 'itemId' | 'rivenId' | 'unresolvedName'>): boolean {
-  return !slot.itemId && !slot.rivenId && !slot.unresolvedName;
+export function isSlotEmpty(
+  slot: Pick<LoadoutSlotDraft, 'itemId' | 'rivenId' | 'customRiven' | 'unresolvedName'>,
+): boolean {
+  return !slot.itemId && !slot.rivenId && !slot.customRiven && !slot.unresolvedName;
 }
 
 export function findFirstCompatibleEmptySlotIndex(

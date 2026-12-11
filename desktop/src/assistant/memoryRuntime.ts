@@ -6,6 +6,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from '../api.ts';
+import { createAssistantFetch } from '../assistantClient.ts';
 import {
   ASSISTANT_SAVED_KEY_SENTINEL,
   buildProfileKeySentinel,
@@ -1316,7 +1317,9 @@ export async function fetchRemoteEmbedding(params: {
   inlineApiKey?: string;
   input: string;
   timeoutMs?: number;
+  abortSignal?: AbortSignal;
 }): Promise<{ vector: number[]; modelId: string } | null> {
+  if (params.abortSignal?.aborted) return null;
   if (params.config.embeddingMode !== 'api_hybrid') return null;
   const text = normalizeMemoryContent(params.input);
   if (!text) return null;
@@ -1365,45 +1368,35 @@ export async function fetchRemoteEmbedding(params: {
   };
   const body = JSON.stringify({ model: modelId, input: text });
 
+  const customFetch = createAssistantFetch({
+    timeoutMs,
+    stream: false,
+    proxyMode: params.config.proxyMode ?? 'auto',
+    proxyUrl:
+      params.config.proxyMode === 'custom' && params.config.proxyUrl?.trim()
+        ? params.config.proxyUrl.trim()
+        : undefined,
+    allowPrivateNetwork: Boolean(params.config.allowPrivateNetwork),
+  });
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const onOuterAbort = () => {
+    controller?.abort(params.abortSignal?.reason);
+  };
+  if (controller && params.abortSignal) {
+    params.abortSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   try {
-    let status = 0;
-    let responseText = '';
-    if (native) {
-      const resp = await invoke<{ status: number; body: string }>('assistant_http_request', {
-        request: {
-          url,
-          method: 'POST',
-          headers,
-          body,
-          timeoutMs,
-          proxyMode: params.config.proxyMode ?? 'auto',
-          proxyUrl:
-            params.config.proxyMode === 'custom' && params.config.proxyUrl?.trim()
-              ? params.config.proxyUrl.trim()
-              : undefined,
-          allowPrivateNetwork: Boolean(params.config.allowPrivateNetwork),
-        },
-      });
-      status = resp.status;
-      responseText = resp.body;
-    } else if (typeof fetch === 'function') {
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-      try {
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers,
-          body,
-          ...(controller ? { signal: controller.signal } : {}),
-        });
-        status = resp.status;
-        responseText = await resp.text();
-      } finally {
-        if (timer !== null) clearTimeout(timer);
-      }
-    } else {
-      return null;
-    }
+    const resp = await customFetch(url, {
+      method: 'POST',
+      headers,
+      body,
+      ...(controller ? { signal: controller.signal } : params.abortSignal ? { signal: params.abortSignal } : {}),
+    });
+    const status = resp.status;
+    const responseText = await resp.text();
 
     if (status < 200 || status >= 300 || !responseText) return null;
     const parsed = JSON.parse(responseText) as {
@@ -1418,6 +1411,11 @@ export async function fetchRemoteEmbedding(params: {
     };
   } catch {
     return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (controller && params.abortSignal) {
+      params.abortSignal.removeEventListener('abort', onOuterAbort);
+    }
   }
 }
 
@@ -1436,6 +1434,7 @@ export async function searchOrdisMemoriesHybrid(options: {
   touchRecalled?: boolean;
   embeddingConfig?: OrdisEmbeddingRuntimeConfig;
   nowMs?: number;
+  abortSignal?: AbortSignal;
 }): Promise<OrdisMemorySearchHit[]> {
   const limit = Math.max(1, Math.min(200, options.limit ?? 8));
   const query = options.query.trim();
@@ -1445,10 +1444,15 @@ export async function searchOrdisMemoriesHybrid(options: {
 
   let remoteQueryVec: number[] | undefined;
   let remoteModelId: string | undefined;
-  if (query && options.embeddingConfig?.config.embeddingMode === 'api_hybrid') {
+  if (
+    !options.abortSignal?.aborted &&
+    query &&
+    options.embeddingConfig?.config.embeddingMode === 'api_hybrid'
+  ) {
     const remote = await fetchRemoteEmbedding({
       ...options.embeddingConfig,
       input: query,
+      abortSignal: options.abortSignal,
     }).catch(() => null);
     if (remote) {
       remoteQueryVec = remote.vector;
@@ -1680,9 +1684,11 @@ async function syncRemoteVectorIfEnabled(
   guard?: MemoryWriteGuardOptions,
 ): Promise<void> {
   if (!embeddingConfig || embeddingConfig.config.embeddingMode !== 'api_hybrid') return;
+  if (guard?.abortSignal?.aborted) return;
   const remote = await fetchRemoteEmbedding({
     ...embeddingConfig,
     input: `${entry.category} ${entry.topicKey ?? ''} ${entry.content}`,
+    abortSignal: guard?.abortSignal,
   }).catch(() => null);
   if (!remote) return;
   await enqueueMemoryWrite(accountScope, async () => {
@@ -2090,19 +2096,24 @@ function fromRustEpisodeRecord(raw: Record<string, unknown>): OrdisEpisodeEntry 
   };
 }
 
-export async function recordOrdisEpisode(options: {
-  accountScope?: string | null;
-  episode: {
-    id?: string;
-    kind: OrdisEpisodeKind;
-    title: string;
-    summary: string;
-    entities?: readonly string[];
-    importance?: number;
-    occurredAtMs?: number;
-    createdAtMs?: number;
-  };
-}): Promise<boolean> {
+export async function recordOrdisEpisode(
+  options: {
+    accountScope?: string | null;
+    episode: {
+      id?: string;
+      kind: OrdisEpisodeKind;
+      title: string;
+      summary: string;
+      entities?: readonly string[];
+      importance?: number;
+      occurredAtMs?: number;
+      createdAtMs?: number;
+    };
+  } & MemoryWriteGuardOptions,
+): Promise<boolean> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return false;
+  }
   const nowMs = Date.now();
   const title = normalizeMemoryContent(options.episode.title).slice(0, 120);
   const summary = normalizeMemoryContent(options.episode.summary).slice(0, 320);
@@ -2126,33 +2137,41 @@ export async function recordOrdisEpisode(options: {
     createdAtMs: options.episode.createdAtMs ?? nowMs,
   };
 
-  let savedNative = false;
-  if (native) {
-    try {
-      savedNative = await invoke<boolean>('assistant_episode_record', {
-        scope: options.accountScope ?? null,
-        episode: {
-          id: entry.id,
-          kind: entry.kind,
-          title: entry.title,
-          summary: entry.summary,
-          entities: entry.entities,
-          importance: entry.importance,
-          occurredAtMs: entry.occurredAtMs,
-          createdAtMs: entry.createdAtMs,
-        },
-      });
-    } catch {
-      // fall back to local mirror
+  return enqueueMemoryWrite(options.accountScope, async () => {
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return false;
     }
-  }
+    let savedNative = false;
+    if (native) {
+      try {
+        savedNative = await invoke<boolean>('assistant_episode_record', {
+          scope: options.accountScope ?? null,
+          episode: {
+            id: entry.id,
+            kind: entry.kind,
+            title: entry.title,
+            summary: entry.summary,
+            entities: entry.entities,
+            importance: entry.importance,
+            occurredAtMs: entry.occurredAtMs,
+            createdAtMs: entry.createdAtMs,
+          },
+        });
+      } catch {
+        // fall back to local mirror
+      }
+    }
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return false;
+    }
 
-  const prev = readLocalEpisodes(options.accountScope);
-  const wroteLocal = writeLocalEpisodes(options.accountScope, [
-    entry,
-    ...prev.filter(e => e.id !== entry.id),
-  ]);
-  return savedNative || wroteLocal;
+    const prev = readLocalEpisodes(options.accountScope);
+    const wroteLocal = writeLocalEpisodes(options.accountScope, [
+      entry,
+      ...prev.filter(e => e.id !== entry.id),
+    ]);
+    return savedNative || wroteLocal;
+  });
 }
 
 export async function listOrdisEpisodes(options: {

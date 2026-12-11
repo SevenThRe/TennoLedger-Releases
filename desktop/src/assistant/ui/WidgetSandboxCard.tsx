@@ -125,6 +125,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const actionGateRef = useRef<WidgetHostActionGate>(createWidgetHostActionGate());
+  const copyCodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const bridgeToken = useMemo(() => createWidgetBridgeToken(), [spec.id]);
   const [hostThemeVars, setHostThemeVars] = useState<Record<string, string>>(
@@ -142,6 +143,15 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingRpc, setPendingRpc] = useState<PendingWidgetRpcRequest | null>(null);
   const [rpcConfirmBusy, setRpcConfirmBusy] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyCodeTimerRef.current !== null) {
+        clearTimeout(copyCodeTimerRef.current);
+        copyCodeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setPinnedLocal(pinnedToPalette);
@@ -196,17 +206,6 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
-    const handleWindowBlur = () => {
-      if (iframeRef.current && document.activeElement === iframeRef.current) {
-        actionGateRef.current.recordActivation();
-      }
-    };
-    window.addEventListener('blur', handleWindowBlur);
-    return () => window.removeEventListener('blur', handleWindowBlur);
-  }, []);
-
-  useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const handleMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow;
@@ -221,6 +220,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
       const validated = validateWidgetHostMessageEvent({
         eventSource: event.source,
         expectedSource: frameWindow,
+        eventOrigin: event.origin,
         rawEventData: event.data,
         expectedBridgeToken: bridgeToken,
         gate: actionGateRef.current,
@@ -377,8 +377,14 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
     void navigator.clipboard
       .writeText(inspectableCode)
       .then(() => {
+        if (copyCodeTimerRef.current !== null) {
+          clearTimeout(copyCodeTimerRef.current);
+        }
         setCopiedCode(true);
-        setTimeout(() => setCopiedCode(false), 1600);
+        copyCodeTimerRef.current = setTimeout(() => {
+          copyCodeTimerRef.current = null;
+          setCopiedCode(false);
+        }, 1600);
       })
       .catch(() => {});
   }, [inspectableCode]);
@@ -483,7 +489,6 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
             referrerPolicy="no-referrer"
             srcDoc={srcDoc}
             title={displayTitle}
-            onFocus={recordIframeActivation}
             style={{ height: `${effectiveHeightPx}px` }}
           />
           <div className="ordisWidgetStatusBar">

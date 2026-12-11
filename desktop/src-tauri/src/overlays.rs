@@ -170,6 +170,20 @@ fn should_reposition(
         }
     }
 }
+fn logical_to_physical_size(width: f64, height: f64, dpi: f64) -> (i32, i32) {
+    ((width * dpi).round() as i32, (height * dpi).round() as i32)
+}
+fn should_ignore_moved_event(
+    visible: bool,
+    ignore_cursor_events: bool,
+    pos: (i32, i32),
+    programmatic: Option<(i32, i32)>,
+) -> bool {
+    if !visible || ignore_cursor_events {
+        return true;
+    }
+    programmatic.is_some_and(|(px, py)| (pos.0 - px).abs() <= 2 && (pos.1 - py).abs() <= 2)
+}
 fn persist_preferences(db: &rusqlite::Connection, preferences: &Preferences) -> Result<(), String> {
     preferences.validate()?;
     db.execute(
@@ -803,13 +817,32 @@ impl Service {
                                                 return;
                                             }
                                             if let Some(service) = weak.upgrade() {
+                                                let is_preview = service
+                                                    .content
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .get(&event_kind)
+                                                    .is_some_and(|c| c.preview);
+                                                let click_through = service
+                                                    .preferences
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .click_through;
+                                                let ignore_cursor =
+                                                    (click_through || event_kind == "game-notification")
+                                                        && !is_preview;
                                                 let programmatic = service
                                                     .programmatic_positions
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner())
                                                     .get(&event_kind)
                                                     .copied();
-                                                if programmatic == Some((pos.x, pos.y)) {
+                                                if should_ignore_moved_event(
+                                                    true,
+                                                    ignore_cursor,
+                                                    (pos.x, pos.y),
+                                                    programmatic,
+                                                ) {
                                                     return;
                                                 }
                                                 let ref_bounds = service
@@ -915,8 +948,8 @@ impl Service {
                                     width: width * scale,
                                     height: height * scale,
                                 };
+                                let dpi = w.scale_factor().unwrap_or(1.);
                                 if let Some((_, _, gw, gh)) = effective_bounds {
-                                    let dpi = w.scale_factor().unwrap_or(1.);
                                     target.width =
                                         target.width.min((gw as f64 / dpi - 16.).max(160.));
                                     target.height =
@@ -924,12 +957,8 @@ impl Service {
                                 }
                                 let _ = w.set_size(target);
                                 if let Some(rb) = effective_bounds {
-                                    let physical_width = w
-                                        .outer_size()
-                                        .map_or((width * scale) as i32, |s| s.width as i32);
-                                    let physical_height = w
-                                        .outer_size()
-                                        .map_or((height * scale) as i32, |s| s.height as i32);
+                                    let (physical_width, physical_height) =
+                                        logical_to_physical_size(target.width, target.height, dpi);
                                     let (px, py) = resolve_position(
                                         kind,
                                         rb,
@@ -1582,5 +1611,19 @@ mod tests {
             .insert("trade-whisper".into(), [40, 50]);
         service.reset_positions(&store.db).unwrap();
         assert!(service.pending_positions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn logical_to_physical_size_scales_and_moved_event_ignores_jitter_and_click_through() {
+        assert_eq!(logical_to_physical_size(444.0, 296.0, 1.5), (666, 444));
+        assert_eq!(logical_to_physical_size(416.5, 188.4, 1.25), (521, 236));
+
+        assert!(should_ignore_moved_event(false, false, (500, 500), None));
+        assert!(should_ignore_moved_event(true, true, (500, 500), None));
+        assert!(should_ignore_moved_event(true, false, (101, 202), Some((100, 200))));
+        assert!(should_ignore_moved_event(true, false, (98, 198), Some((100, 200))));
+        assert!(!should_ignore_moved_event(true, false, (103, 200), Some((100, 200))));
+        assert!(!should_ignore_moved_event(true, false, (100, 203), Some((100, 200))));
+        assert!(!should_ignore_moved_event(true, false, (300, 400), None));
     }
 }

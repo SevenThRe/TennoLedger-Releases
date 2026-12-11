@@ -564,8 +564,7 @@ export default function AiProvidersSection() {
       allowPrivateNetwork: Boolean(activeProfile.allowPrivateNetwork),
       protocol: activeProfile.protocol,
     });
-    const cleanedBaseUrl =
-      checkedBase.ok && checkedBase.strippedEndpointSuffix ? checkedBase.normalizedUrl : rawBaseUrl;
+    const cleanedBaseUrl = checkedBase.ok ? checkedBase.normalizedUrl : rawBaseUrl;
     if (cleanedBaseUrl !== rawBaseUrl) {
       baseUrlDraftRef.current = cleanedBaseUrl;
       setBaseUrlDraft(cleanedBaseUrl);
@@ -847,10 +846,29 @@ export default function AiProvidersSection() {
       const availableModels = result.models.filter(m => m.availability === 'available');
       const probeWarning = en ? result.probeWarningEn : result.probeWarningZh;
       const verifiedZeroAvailable = Boolean(result.verified && availableModels.length === 0);
+      const effectiveBaseForCache = result.resolvedBaseUrl || effective.baseUrl;
+      const resolvedCacheKey = modelCacheKey(
+        effective.protocol,
+        effectiveBaseForCache,
+        Boolean(effective.allowPrivateNetwork),
+      );
       if (verifiedZeroAvailable || Boolean(probeWarning)) {
         settingsModelsCache.delete(key);
+        if (resolvedCacheKey) settingsModelsCache.delete(resolvedCacheKey);
       } else {
-        settingsModelsCache.set(key, { models: result.models, fetchedAt: Date.now() });
+        const entry = { models: result.models, fetchedAt: Date.now() };
+        settingsModelsCache.set(key, entry);
+        if (resolvedCacheKey) settingsModelsCache.set(resolvedCacheKey, entry);
+      }
+      if (result.resolvedBaseUrl && result.resolvedBaseUrl !== effective.baseUrl) {
+        const nextBaseUrl = result.resolvedBaseUrl;
+        baseUrlDraftRef.current = nextBaseUrl;
+        setBaseUrlDraft(nextBaseUrl);
+        commitStore(prev =>
+          prev.activeProfileId === targetProfileId
+            ? updateActiveAssistantProfile(prev, { baseUrl: nextBaseUrl })
+            : prev,
+        );
       }
       setRemoteModels(result.models);
 
@@ -1010,22 +1028,46 @@ export default function AiProvidersSection() {
         autoSwitchOnModelError: !effectiveLocal,
         abortSignal: ctrl.signal,
       });
-      if (ctrl.signal.aborted || !mountedRef.current) return;
+      if (
+        ctrl.signal.aborted ||
+        !mountedRef.current ||
+        activeProfileRef.current.id !== targetProfileId
+      ) {
+        return;
+      }
       let autoSavedNote = '';
       if (typedInline && native) {
         try {
           await saveAssistantProfileKey(targetProfileId, typedInline);
-          if (mountedRef.current && activeProfileRef.current.id === targetProfileId) {
-            setInlineKey('');
+          if (
+            ctrl.signal.aborted ||
+            !mountedRef.current ||
+            activeProfileRef.current.id !== targetProfileId
+          ) {
+            return;
           }
+          setInlineKey('');
           await refreshKeyStatus();
+          if (
+            ctrl.signal.aborted ||
+            !mountedRef.current ||
+            activeProfileRef.current.id !== targetProfileId
+          ) {
+            return;
+          }
           notifyConfigUpdated();
           autoSavedNote = L(' · 密钥已自动加密保存', ' · Key encrypted & saved');
         } catch {
           // keep test result visible
         }
       }
-      if (ctrl.signal.aborted || !mountedRef.current) return;
+      if (
+        ctrl.signal.aborted ||
+        !mountedRef.current ||
+        activeProfileRef.current.id !== targetProfileId
+      ) {
+        return;
+      }
       const effectiveModel = result.resolvedModel || targetModel;
       commitStore(prev => {
         const updated =

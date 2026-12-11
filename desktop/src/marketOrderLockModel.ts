@@ -114,11 +114,20 @@ export function upsertOrderPriceRule(
  const key=orderPriceRuleKey(order);
  if(!order.itemId)return map;
  const prev=resolveOrderPriceRule(map,order)??{locked:false,minPlatinum:null,maxPlatinum:null};
- const merged=normalizeOrderPriceRule({
+ const rawMerged:Record<string,unknown>={
   ...prev,
   ...patch,
   updatedAt:nowIso,
- });
+ };
+ const hasMin=Object.hasOwn(patch,'minPlatinum');
+ const hasMax=Object.hasOwn(patch,'maxPlatinum');
+ const nextMin=sanitizeOrderPriceBound(rawMerged.minPlatinum);
+ const nextMax=sanitizeOrderPriceBound(rawMerged.maxPlatinum);
+ if(nextMin!==null&&nextMax!==null&&nextMin>nextMax){
+  if(hasMax&&!hasMin)rawMerged.minPlatinum=nextMax;
+  else if(hasMin&&!hasMax)rawMerged.maxPlatinum=nextMin;
+ }
+ const merged=normalizeOrderPriceRule(rawMerged);
  const next:OrderPriceRuleMap={...map};
  if(typeof order.id==='string'&&order.id)delete next[`id:${order.id}`];
  if(!merged){
@@ -131,6 +140,20 @@ export function upsertOrderPriceRule(
   delete next[keys[0]];
  }
  return next;
+}
+
+export function clampPriceToOrderRule(
+ price:number,
+ rule:OrderPriceRule|null|undefined,
+):number{
+ if(!Number.isFinite(price))return 1;
+ let value=Math.max(1,Math.min(MAX_RULE_PLATINUM,Math.round(price)));
+ const minBound=rule?sanitizeOrderPriceBound(rule.minPlatinum):null;
+ const maxBound=rule?sanitizeOrderPriceBound(rule.maxPlatinum):null;
+ const floor=minBound??1;
+ const ceiling=maxBound!==null?Math.max(floor,maxBound):MAX_RULE_PLATINUM;
+ value=Math.max(floor,Math.min(ceiling,value));
+ return value;
 }
 
 export function setBatchOrderPriceLocked(

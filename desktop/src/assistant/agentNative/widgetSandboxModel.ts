@@ -980,12 +980,18 @@ export function resolveWidgetHostScriptUrl(hostOrigin?: string): string {
 
 function sanitizeGuestHtmlBody(html: string): string {
   let current = html;
+  const pairedOrUnclosedRawTags = ['script', 'style', 'title', 'xmp', 'iframe', 'object', 'embed'] as const;
   for (let pass = 0; pass < 16; pass += 1) {
-    const next = current
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-      .replace(/<\/?script\b[^>]*>/gi, '')
-      .replace(/<\/?meta\b[^>]*>/gi, '')
-      .replace(/<\/?base\b[^>]*>/gi, '')
+    let next = current.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+    for (const tag of pairedOrUnclosedRawTags) {
+      next = next
+        .replace(new RegExp(`<${tag}(?![a-z0-9_-])[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi'), '')
+        .replace(new RegExp(`<${tag}(?![a-z0-9_-])[\\s\\S]*$`, 'gi'), '')
+        .replace(new RegExp(`<\\/?${tag}(?![a-z0-9_-])[^>]*>`, 'gi'), '');
+    }
+    next = next
+      .replace(/<\/?meta(?![a-z0-9_-])[^>]*>/gi, '')
+      .replace(/<\/?base(?![a-z0-9_-])[^>]*>/gi, '')
       .replace(/\sdata-tenno-bridge-token\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     if (next === current) break;
     current = next;
@@ -1106,10 +1112,10 @@ code, pre {
 <style id="tenno-widget-theme">
 ${escapeInlineStyleContent(baseCss)}${customCss}
 </style>
+<script>${WIDGET_HOST_BRIDGE_SCRIPT}</script>
 </head>
 <body ${WIDGET_BRIDGE_TOKEN_ATTR}="${escapeHtmlAttr(resolvedBridgeToken)}">
 ${safeBodyHtml}
-<script>${WIDGET_HOST_BRIDGE_SCRIPT}</script>
 </body>
 </html>`;
 }
@@ -1559,6 +1565,9 @@ export function createWidgetHostActionGate(
         return { ok: true };
       }
       if (CONFIRM_GATED_TYPES.has(msgType)) {
+        if (!hasActiveUserGesture(nowMs, checkOpts?.navigatorUserActivationActive)) {
+          return { ok: false, reason: 'missing_user_activation' };
+        }
         prune(confirmTimestamps, nowMs - confirmWindowMs);
         if (confirmTimestamps.length >= confirmMaxBurst) {
           return { ok: false, reason: 'rate_limited' };
@@ -1579,6 +1588,7 @@ export function createWidgetHostActionGate(
 export function validateWidgetHostMessageEvent(params: {
   eventSource: unknown;
   expectedSource: unknown;
+  eventOrigin: string;
   rawEventData: unknown;
   expectedBridgeToken: string;
   gate: WidgetHostActionGate;
@@ -1586,6 +1596,9 @@ export function validateWidgetHostMessageEvent(params: {
   navigatorUserActivationActive?: boolean;
 }): WidgetHostEventValidationResult {
   if (!params.expectedSource || params.eventSource !== params.expectedSource) {
+    return { ok: false, reason: 'source_mismatch' };
+  }
+  if (params.eventOrigin !== 'null') {
     return { ok: false, reason: 'source_mismatch' };
   }
   const parsed = parseAndValidateWidgetHostMessage(params.rawEventData, params.expectedBridgeToken);

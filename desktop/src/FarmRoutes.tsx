@@ -322,8 +322,8 @@ export default function FarmRoutes({
       }
       setFilterMenuOpen(false);
     };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [filterMenuOpen]);
 
   const activeFilterCount =
@@ -381,6 +381,9 @@ export default function FarmRoutes({
       type: 'replace',
       updater: prev => (prev.viewMode === mode ? prev : { ...prev, viewMode: mode }),
     });
+    if (mode === 'starchart') {
+      setFilterMenuOpen(false);
+    }
     setHoverPlanet(null);
     setHoverNode(null);
     setRightDrawer(null);
@@ -404,6 +407,7 @@ export default function FarmRoutes({
         type: 'replace',
         updater: prev => (prev.viewMode === 'starchart' ? prev : { ...prev, viewMode: 'starchart' }),
       });
+      setFilterMenuOpen(false);
       setStarChartPickerOpen(false);
       setRightDrawer(null);
       setHoverPlanet(null);
@@ -458,6 +462,10 @@ export default function FarmRoutes({
 
   useEffect(() => {
     dispatchHistory({ type: 'reset', state: loadSavedState(storageKey) });
+    setFilterMenuOpen(false);
+    setSourceFilter('all');
+    setHideChecked(false);
+    setHideVaulted(false);
     setFocusedGoalId(null);
     setActivePlanetKey(null);
     setSelectedNodeId(null);
@@ -642,6 +650,7 @@ export default function FarmRoutes({
     const activeFissures = (status.fissures ?? [])
       .filter(ev => isWorldEventActive(ev, now) && Boolean(ev.tier))
       .map(ev => ({
+        nodeId: ev.nodeId,
         node: ev.node,
         planet: ev.planet,
         missionType: ev.missionType,
@@ -852,6 +861,7 @@ export default function FarmRoutes({
       const normPlanet = normalizeStarChartPlanetKey(f.planet);
       if (!normPlanet || !STAR_CHART_PLANET_BY_KEY.has(normPlanet)) continue;
       out.push({
+        nodeId: f.nodeId,
         node: f.node,
         planet: normPlanet,
         missionType: f.missionType,
@@ -1640,8 +1650,26 @@ export default function FarmRoutes({
           )}
         </AnimatePresence>
 
-        {(sourceFilter !== 'all' || hideChecked || hideVaulted) && (
+        {(sourceFilter !== 'all' || hideChecked || hideVaulted || state.needFilter !== 'hide-common') && (
           <div className="wfActiveFiltersBar">
+            {state.needFilter !== 'hide-common' && (
+              <button
+                type="button"
+                className="wfActivePill"
+                onClick={() =>
+                  commitState(prev =>
+                    prev.needFilter === 'hide-common' ? prev : { ...prev, needFilter: 'hide-common' },
+                  )
+                }
+              >
+                <span>
+                  {state.needFilter === 'blueprints'
+                    ? L('缺口范围: 仅蓝图', 'Scope: Blueprints only')
+                    : L('缺口范围: 全部（含常规材料）', 'Scope: All (with materials)')}
+                </span>
+                <img src="/reference/ui/close.png" alt="" />
+              </button>
+            )}
             {sourceFilter !== 'all' && (
               <button
                 type="button"

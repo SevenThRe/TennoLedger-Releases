@@ -152,7 +152,7 @@ export function createAlertRelayServer(options = {}) {
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const fetchImpl = options.fetchImpl ?? null;
   const httpsRequestImpl = options.httpsRequestImpl;
-  const dnsLookupImpl = options.dnsLookup ?? (fetchImpl ? null : defaultDnsLookup);
+  const dnsLookupImpl = options.dnsLookup ?? defaultDnsLookup;
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 

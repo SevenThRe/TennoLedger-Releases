@@ -365,7 +365,7 @@ impl Store {
  }
  pub fn account_profiles(&self)->Result<Vec<crate::account_scope::Profile>,String>{
   let active=self.active_scope()?;let mut scopes=std::collections::BTreeSet::from([LEGACY.to_owned(),active.clone()]);
-  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
+  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes UNION SELECT scope FROM trade_completion_receipts UNION SELECT scope FROM confirmed_game_events").map_err(|e|e.to_string())?;
   for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
   scopes.into_iter().map(|scope|{
    let (name, captured_at) = self.collection_profile_meta(&scope)?;
@@ -403,6 +403,7 @@ impl Store {
   for sql in ["SELECT id,payload FROM documents LIMIT 0","SELECT id,payload FROM collection LIMIT 0","SELECT key,value FROM settings LIMIT 0","SELECT scope,payload FROM account_documents LIMIT 0","SELECT scope,payload FROM account_collections LIMIT 0","SELECT scope,id,ts,item_id,name,side,quantity,platinum,partner,category FROM trade_entries LIMIT 0","SELECT scope,ts,plat,credits,endo,ducats,aya,vitus,relic_opened,trades,mr,percentage_completion FROM asset_points LIMIT 0"]{tx.prepare(sql).map_err(|_|crate::i18n_error::code("STORE_COLUMNS_INCOMPATIBLE"))?;}
   crate::arbitration_history::initialize(&tx)?;
   crate::trade_receipts::initialize(&tx)?;
+  crate::game_events::initialize(&tx)?;
   let version:u32=tx.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;
   if version<6{
    // Backfill relational index tables from existing JSON document payloads.
@@ -463,20 +464,77 @@ impl Store {
  }
  fn collect_account_backups(&self) -> Result<(String, Vec<crate::backup::AccountBackup>), String> {
   let active=self.active_scope()?;let mut scopes=std::collections::BTreeSet::from([LEGACY.to_owned(),active.clone()]);
-  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
+  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes UNION SELECT scope FROM trade_completion_receipts UNION SELECT scope FROM confirmed_game_events").map_err(|e|e.to_string())?;
   for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
-  let mut accounts=vec![];for scope in scopes{accounts.push(crate::backup::AccountBackup{data:self.load_scope(&scope)?,collection:self.load_collection_for_scope(Some(&scope))?,inventory_changes:Some(self.inventory_changes_for(&scope)?),arbitration_runs:crate::arbitration_history::all(self,&scope)?,arbitration_node_notes:crate::arbitration_history::node_notes(self,&scope)?,account_scope:scope});}
+  let mut receipt_q=self.db.prepare("SELECT event,order_id,account,platform,status,error,updated_at FROM trade_completion_receipts WHERE scope=?1 ORDER BY updated_at ASC,event ASC,order_id ASC").map_err(|e|e.to_string())?;
+  let mut event_q=self.db.prepare("SELECT id,kind,payload,captured_at FROM confirmed_game_events WHERE scope=?1 ORDER BY captured_at ASC,id ASC").map_err(|e|e.to_string())?;
+  let mut accounts=vec![];
+  for scope in scopes{
+   let mut trade_receipts=vec![];
+   for row in receipt_q.query_map([&scope],|r|Ok(crate::backup::TradeReceiptBackup{
+    event:r.get(0)?,
+    order_id:r.get(1)?,
+    account:r.get(2)?,
+    platform:r.get(3)?,
+    status:r.get(4)?,
+    error:r.get(5)?,
+    updated_at:r.get(6)?,
+   })).map_err(|e|e.to_string())?{
+    trade_receipts.push(row.map_err(|e|e.to_string())?);
+   }
+   let mut confirmed_game_events=vec![];
+   for row in event_q.query_map([&scope],|r|Ok(crate::backup::ConfirmedGameEventBackup{
+    id:r.get(0)?,
+    kind:r.get(1)?,
+    payload:r.get(2)?,
+    captured_at:r.get(3)?,
+   })).map_err(|e|e.to_string())?{
+    confirmed_game_events.push(row.map_err(|e|e.to_string())?);
+   }
+   accounts.push(crate::backup::AccountBackup{
+    data:self.load_scope(&scope)?,
+    collection:self.load_collection_for_scope(Some(&scope))?,
+    inventory_changes:Some(self.inventory_changes_for(&scope)?),
+    arbitration_runs:crate::arbitration_history::all(self,&scope)?,
+    arbitration_node_notes:crate::arbitration_history::node_notes(self,&scope)?,
+    trade_receipts,
+    confirmed_game_events,
+    account_scope:scope,
+   });
+  }
   Ok((active, accounts))
  }
  pub fn restore_backup(&mut self,b:&crate::backup::Backup)->Result<(),String>{
   let tx=self.db.transaction().map_err(|e|e.to_string())?;
   if let Some(accounts)=&b.accounts{
-   for account in accounts{checked_scope(&account.account_scope)?;write_data(&tx,&account.account_scope,&account.data)?;write_collection(&tx,&account.account_scope,account.collection.as_ref())?;
-    tx.execute("DELETE FROM arbitration_runs WHERE scope=?1",[&account.account_scope]).map_err(|e|e.to_string())?;
-    tx.execute("DELETE FROM arbitration_node_notes WHERE scope=?1",[&account.account_scope]).map_err(|e|e.to_string())?;
+   tx.execute_batch(
+    r#"DELETE FROM documents;
+DELETE FROM collection;
+DELETE FROM account_documents;
+DELETE FROM account_collections;
+DELETE FROM trade_entries;
+DELETE FROM asset_points;
+DELETE FROM arbitration_runs;
+DELETE FROM arbitration_node_notes;
+DELETE FROM corrupt_arbitration_runs;
+DELETE FROM trade_completion_receipts;
+DELETE FROM confirmed_game_events;
+DELETE FROM settings WHERE key LIKE 'inventory\_changes:%' ESCAPE '\' OR key LIKE 'stats\_share\_tag:%' ESCAPE '\';"#
+   ).map_err(|e|e.to_string())?;
+   for account in accounts{
+    checked_scope(&account.account_scope)?;
+    write_data(&tx,&account.account_scope,&account.data)?;
+    write_collection(&tx,&account.account_scope,account.collection.as_ref())?;
     for input in &account.arbitration_runs{let mut run=input.clone();if run.status=="recording"{run.status="interrupted".into();run.gap("从备份恢复的未完成记录");}crate::arbitration_history::validate(&run)?;tx.execute("INSERT INTO arbitration_runs(scope,id,started,status,node,payload) VALUES(?1,?2,?3,?4,?5,?6)",params![account.account_scope,run.id,run.start_utc.as_deref().unwrap_or(""),run.status,run.node_id,serde_json::to_string(&run).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;}
     for (node,note) in &account.arbitration_node_notes{tx.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3)",params![account.account_scope,node,note]).map_err(|e|e.to_string())?;}
-write_changes(&tx,&account.account_scope,&account.inventory_changes.clone().unwrap_or_default())?;}
+    for receipt in &account.trade_receipts{
+     tx.execute("INSERT OR REPLACE INTO trade_completion_receipts(scope,event,order_id,account,platform,status,error,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![account.account_scope,receipt.event,receipt.order_id,receipt.account,receipt.platform,receipt.status,receipt.error,receipt.updated_at]).map_err(|e|e.to_string())?;
+    }
+    for ev in &account.confirmed_game_events{
+     tx.execute("INSERT OR REPLACE INTO confirmed_game_events(scope,id,kind,payload,captured_at) VALUES(?1,?2,?3,?4,?5)",params![account.account_scope,ev.id,ev.kind,ev.payload,ev.captured_at]).map_err(|e|e.to_string())?;
+    }
+    write_changes(&tx,&account.account_scope,&account.inventory_changes.clone().unwrap_or_default())?;
+   }
    set_active(&tx,b.active_account_scope.as_deref().ok_or_else(|| crate::i18n_error::code("BACKUP_ACTIVE_ACCOUNT_MISSING"))?)?;
   }else{
    // A v1 export has no reliable ownership proof; keep it in the preserved legacy area.
@@ -596,7 +654,7 @@ mod tests {
     fn failed_restore_is_atomic_and_keeps_active_account(){
         let mut store=Store::open(std::path::Path::new(":memory:")).unwrap();let a=scoped("A","2026-01-02T00:00:00Z");let b=scoped("B","2026-01-01T00:00:00Z");store.save_collection(&a).unwrap();store.save(&ledger(10)).unwrap();
         let mut backup=crate::backup::decode(&store.export_backup().unwrap()).unwrap();
-        backup.accounts=Some(vec![crate::backup::AccountBackup{account_scope:a.account_scope.clone().unwrap(),data:ledger(999),inventory_changes:None,collection:Some(a.clone()),arbitration_runs:vec![],arbitration_node_notes:Default::default()},crate::backup::AccountBackup{account_scope:b.account_scope.clone().unwrap(),data:ledger(888),inventory_changes:None,collection:Some(a.clone()),arbitration_runs:vec![],arbitration_node_notes:Default::default()}]);
+        backup.accounts=Some(vec![crate::backup::AccountBackup{account_scope:a.account_scope.clone().unwrap(),data:ledger(999),inventory_changes:None,collection:Some(a.clone()),arbitration_runs:vec![],arbitration_node_notes:Default::default(),trade_receipts:vec![],confirmed_game_events:vec![]},crate::backup::AccountBackup{account_scope:b.account_scope.clone().unwrap(),data:ledger(888),inventory_changes:None,collection:Some(a.clone()),arbitration_runs:vec![],arbitration_node_notes:Default::default(),trade_receipts:vec![],confirmed_game_events:vec![]}]);
         assert!(store.restore_backup(&backup).is_err());assert_eq!(balance(&store),10);assert_eq!(store.active_scope().unwrap(),a.account_scope.unwrap());assert!(store.load_collection_for_scope(b.account_scope.as_deref()).unwrap().is_none());
     }
     #[test]
@@ -640,7 +698,7 @@ mod tests {
     }
 
     #[test]fn inventory_changes_are_account_scoped_persisted_and_backed_up(){
-        let mut store=Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store=Store::open(std::path::Path::new(":memory:")).unwrap();
         let make=|scope:&str,day:u32,count:u64|crate::collection::Snapshot{schema_version:1,account_scope:Some(scope.into()),captured_at:format!("2026-10-{day:02}T00:00:00Z"),source:"warframe-api-helper".into(),complete:true,counts:std::collections::BTreeMap::from([("/Lotus/Weapons/Syndicates/PerrinSequence/Pistols/PSDualCestra".into(),count)]),..Default::default()};
         let a="acct-v1-".to_owned()+&"a".repeat(64);let b="acct-v1-".to_owned()+&"b".repeat(64);
         store.save_live_collection(&make(&a,1,1)).unwrap();store.save_live_collection(&make(&a,2,4)).unwrap();let c=store.inventory_changes_for(&a).unwrap();assert_eq!(c.pending["/Lotus/Weapons/Syndicates/PerrinSequence/Pistols/PSDualCestra"].quantity,3);
@@ -893,6 +951,184 @@ mod tests {
         assert_eq!(std::fs::read(&db_path).unwrap(), corrupt_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_backup_roundtrips_receipts_and_events_and_purges_stale_accounts() {
+        let source = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let a = scoped("A", "2026-01-02T00:00:00Z");
+        let b = scoped("B", "2026-01-03T00:00:00Z");
+        let stale = scoped("STALE", "2026-01-01T00:00:00Z");
+        let scope_a = a.account_scope.clone().unwrap();
+        let scope_b = b.account_scope.clone().unwrap();
+        let scope_stale = stale.account_scope.clone().unwrap();
+
+        source.save_collection(&a).unwrap();
+        source.save(&ledger(100)).unwrap();
+        source
+            .db
+            .execute(
+                "INSERT INTO trade_completion_receipts(scope,event,order_id,account,platform,status,error,updated_at) VALUES(?1,'ev-1','ord-1','tennoA','pc','accepted',NULL,'2026-01-02T01:00:00Z')",
+                params![scope_a],
+            )
+            .unwrap();
+        source
+            .db
+            .execute(
+                "INSERT INTO confirmed_game_events(scope,id,kind,payload,captured_at) VALUES(?1,'ce-1','trade','{\"plat\":25}','2026-01-02T02:00:00Z')",
+                params![scope_a],
+            )
+            .unwrap();
+        // Scope with ONLY a receipt / event row (no document/collection row yet) must still be discovered.
+        source
+            .db
+            .execute(
+                "INSERT INTO trade_completion_receipts(scope,event,order_id,account,platform,status,error,updated_at) VALUES(?1,'ev-b','ord-b','tennoB','pc','uncertain','timeout','2026-01-03T01:00:00Z')",
+                params![scope_b],
+            )
+            .unwrap();
+        source
+            .db
+            .execute(
+                "INSERT INTO confirmed_game_events(scope,id,kind,payload,captured_at) VALUES(?1,'ce-b','relic','{\"era\":\"Lith\"}','2026-01-03T02:00:00Z')",
+                params![scope_b],
+            )
+            .unwrap();
+
+        let profiles = source.account_profiles().unwrap();
+        assert!(profiles.iter().any(|p| p.account_scope == scope_a));
+        assert!(profiles.iter().any(|p| p.account_scope == scope_b));
+
+        let encoded = source.export_backup().unwrap();
+        let decoded = crate::backup::decode(&encoded).unwrap();
+
+        let mut target = Store::open(std::path::Path::new(":memory:")).unwrap();
+        // Pre-populate stale data across LEGACY and another scope across all account-scoped tables.
+        target.save(&ledger(555)).unwrap();
+        target
+            .save_collection(&crate::collection::Snapshot {
+                schema_version: 1,
+                captured_at: "2026-01-01T00:00:00Z".into(),
+                source: "legacy".into(),
+                complete: true,
+                ..Default::default()
+            })
+            .unwrap();
+        target.save_collection(&stale).unwrap();
+        target.save(&ledger(777)).unwrap();
+        target
+            .db
+            .execute(
+                "INSERT INTO arbitration_runs(scope,id,started,status,node,payload) VALUES(?1,'run-stale','2026-01-01T00:00:00Z','stopped','SolNode1','{}')",
+                params![scope_stale],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,'SolNode1','stale note')",
+                params![scope_stale],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT INTO trade_completion_receipts(scope,event,order_id,account,platform,status,error,updated_at) VALUES(?1,'ev-stale','ord-stale','tennoS','pc','rejected',NULL,'2026-01-01T00:00:00Z')",
+                params![scope_stale],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT INTO confirmed_game_events(scope,id,kind,payload,captured_at) VALUES(?1,'ce-stale','trade','{}','2026-01-01T00:00:00Z')",
+                params![scope_stale],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT INTO corrupt_arbitration_runs(scope,id,quarantined_at,payload) VALUES(?1,'corrupt-stale','2026-01-01T00:00:00Z','{}')",
+                params![scope_stale],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,'{}')",
+                params![format!("inventory_changes:{scope_stale}")],
+            )
+            .unwrap();
+        target
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,'stale-tag')",
+                params![format!("stats_share_tag:{scope_stale}")],
+            )
+            .unwrap();
+        target.set_auto_collect(false).unwrap();
+
+        target.restore_backup(&decoded).unwrap();
+
+        // Unrelated non-account setting survives, while stale scope is wiped from every table.
+        assert!(!target.auto_collect().unwrap());
+        let stale_profiles = target.account_profiles().unwrap();
+        assert!(!stale_profiles.iter().any(|p| p.account_scope == scope_stale));
+        for sql in [
+            "SELECT COUNT(*) FROM account_documents WHERE scope=?1",
+            "SELECT COUNT(*) FROM account_collections WHERE scope=?1",
+            "SELECT COUNT(*) FROM trade_entries WHERE scope=?1",
+            "SELECT COUNT(*) FROM asset_points WHERE scope=?1",
+            "SELECT COUNT(*) FROM arbitration_runs WHERE scope=?1",
+            "SELECT COUNT(*) FROM arbitration_node_notes WHERE scope=?1",
+            "SELECT COUNT(*) FROM trade_completion_receipts WHERE scope=?1",
+            "SELECT COUNT(*) FROM confirmed_game_events WHERE scope=?1",
+        ] {
+            let count: i64 = target.db.query_row(sql, params![scope_stale], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "stale rows survived query {sql}");
+        }
+        let stale_changes_count: i64 = target
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key=?1",
+                params![format!("inventory_changes:{scope_stale}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale_changes_count, 0);
+
+        // Restored receipts and confirmed events match source across both scopes.
+        let status_a: String = target
+            .db
+            .query_row(
+                "SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event='ev-1'",
+                params![scope_a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status_a, "accepted");
+        let kind_b: String = target
+            .db
+            .query_row(
+                "SELECT kind FROM confirmed_game_events WHERE scope=?1 AND id='ce-b'",
+                params![scope_b],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind_b, "relic");
+        let corrupt_stale: i64 = target
+            .db
+            .query_row("SELECT COUNT(*) FROM corrupt_arbitration_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(corrupt_stale, 0);
+        let share_stale: i64 = target
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key LIKE 'stats\\_%' ESCAPE '\\'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(share_stale, 0);
     }
 
 }

@@ -116,7 +116,7 @@ pub fn complete_with_table(value: &Value, account: &mut MasteryAccount, table: &
                 if completes > 0 {
                     junctions.insert(tag);
                 }
-                if completes == 2 || (completes >= 1 && tier >= 1) {
+                if completes >= 2 || (completes >= 1 && tier >= 1) {
                     steel_junctions.insert(tag);
                 }
             } else if n(&table["nodeXp"][tag]).unwrap_or(0) > 0 {
@@ -147,14 +147,15 @@ pub fn complete_with_table(value: &Value, account: &mut MasteryAccount, table: &
             let progress = |current: usize, max: u32| {
                 Some(MasteryProgress {
                     current: current as u32,
-                    max,
+                    max: max.max(current as u32),
                 })
             };
             let max = n(&table["normalNodeCount"]).unwrap_or(168) as u32;
+            let junction_max = n(&table["junctionCount"]).unwrap_or(13) as u32;
             account.star_normal = progress(normal.len(), max);
             account.star_steel = progress(steel.len(), max);
-            account.junctions = progress(junctions.len(), 13);
-            account.steel_junctions = progress(steel_junctions.len(), 13);
+            account.junctions = progress(junctions.len(), junction_max);
+            account.steel_junctions = progress(steel_junctions.len(), junction_max);
         }
     } else {
         missions_valid = false;
@@ -437,5 +438,27 @@ mod tests {
         let mut b = account();
         complete(&missing_fields, &mut b);
         assert_eq!(b.coverage.as_ref().unwrap().unknown_mission_records, 0);
+    }
+
+    #[test]
+    fn replayed_steel_path_junction_and_extra_junctions_stay_valid() {
+        let mut a = account();
+        let mut missions = vec![json!({"Tag": "EarthToVenusJunction", "Completes": 3, "Tier": 0})];
+        for idx in 1..=14 {
+            missions.push(json!({"Tag": format!("Planet{idx}ToNext{idx}Junction"), "Completes": 1, "Tier": 1}));
+        }
+        complete(&json!({"XPInfo": [], "CrewShipHarnesses": [], "Missions": missions}), &mut a);
+        assert_eq!(a.junctions.as_ref().map(|p| (p.current, p.max)), Some((15, 15)));
+        assert_eq!(a.steel_junctions.as_ref().map(|p| (p.current, p.max)), Some((15, 15)));
+        let s = crate::collection::Snapshot {
+            schema_version: 1,
+            captured_at: "2026-10-23T00:00:00Z".into(),
+            source: "test".into(),
+            mastery_account: Some(a),
+            ..Default::default()
+        };
+        assert!(
+            crate::collection::validate(&s, &crate::collection::Catalog { items: vec![] }).is_ok()
+        );
     }
 }

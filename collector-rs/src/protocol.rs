@@ -115,7 +115,20 @@ fn file_identity_and_size(file: &File) -> io::Result<(FileIdentity, u64)> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn file_identity_and_size(file: &File) -> io::Result<(FileIdentity, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((
+        FileIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        },
+        meta.len(),
+    ))
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn file_identity_and_size(file: &File) -> io::Result<(FileIdentity, u64)> {
     let meta = file.metadata()?;
     Ok((FileIdentity { dev: 0, ino: 0 }, meta.len()))
@@ -314,6 +327,9 @@ pub fn parent_alive(pid: Option<u32>) -> bool {
     let Some(pid) = pid else {
         return true;
     };
+    if pid == 0 {
+        return false;
+    }
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
@@ -334,9 +350,77 @@ pub fn parent_alive(pid: Option<u32>) -> bool {
         }
         wait == WAIT_TIMEOUT
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "linux")]
+        {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => {
+                    if let Some(rparen) = stat.rfind(')') {
+                        let state = stat[rparen + 1..].trim_start().as_bytes().first().copied();
+                        return !matches!(state, Some(b'Z' | b'X' | b'x'));
+                    }
+                    return true;
+                }
+                Err(err)
+                    if err.kind() == io::ErrorKind::NotFound
+                        && std::path::Path::new("/proc/self").exists() =>
+                {
+                    return false;
+                }
+                Err(_) => {}
+            }
+        }
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         let _ = pid;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn tail_detects_unix_file_replacement_even_with_equal_or_larger_size() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-tail-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("EE.log");
+        let tmp = dir.join("EE.log.new");
+        fs::write(&path, b"line1\n").unwrap();
+
+        let mut tail = Tail::new(&path, true);
+        assert_eq!(tail.poll(), vec!["line1".to_string()]);
+
+        fs::write(&tmp, b"replaced-line\n").unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        assert_eq!(tail.poll(), vec!["replaced-line".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parent_alive_checks_none_zero_self_and_dead_pid() {
+        assert!(parent_alive(None));
+        assert!(!parent_alive(Some(0)));
+        assert!(parent_alive(Some(std::process::id())));
+        assert!(!parent_alive(Some(u32::MAX / 2)));
     }
 }

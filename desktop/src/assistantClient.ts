@@ -373,6 +373,7 @@ export type AssistantFetchedModelsResult = {
   models: AssistantRemoteModel[];
   source: 'remote';
   fetchedAt: string;
+  resolvedBaseUrl?: string;
   verified?: boolean;
   probedCount?: number;
   availableCount?: number;
@@ -3226,9 +3227,21 @@ export async function runAssistantTurnStream(
     return fullText.trim().length > 0 || rawFullText.trim().length > 0;
   };
 
+  type DeferredMultimodalPromptMessage = {
+    role: 'user';
+    content: Array<
+      | { type: 'text'; text: string }
+      | { type: 'file'; data: string; mediaType: string }
+    >;
+  };
+
   for (let attempt = 0; attempt < 4; attempt++) {
     attemptCount = attempt + 1;
     pendingUserMultimodalImages.length = 0;
+    const retainedMultimodalInjections: Array<{
+      insertAtIndex: number;
+      message: DeferredMultimodalPromptMessage;
+    }> = [];
     let emittedTextDelta = false;
     let streamError: unknown = null;
     let stepStartedText = false;
@@ -3264,12 +3277,14 @@ export async function runAssistantTurnStream(
         messages: formattedMessages,
         tools,
         prepareStep: ({ messages: stepMessages }) => {
-          if (pendingUserMultimodalImages.length === 0) return {};
-          const drained = pendingUserMultimodalImages.splice(0, pendingUserMultimodalImages.length);
-          return {
-            messages: [
-              ...stepMessages,
-              {
+          if (pendingUserMultimodalImages.length > 0) {
+            const drained = pendingUserMultimodalImages.splice(
+              0,
+              pendingUserMultimodalImages.length,
+            );
+            retainedMultimodalInjections.push({
+              insertAtIndex: stepMessages.length,
+              message: {
                 role: 'user',
                 content: [
                   {
@@ -3283,7 +3298,23 @@ export async function runAssistantTurnStream(
                   })),
                 ],
               },
-            ],
+            });
+          }
+          if (retainedMultimodalInjections.length === 0) return {};
+          const rebuiltMessages: Array<(typeof stepMessages)[number] | DeferredMultimodalPromptMessage> = [];
+          for (let i = 0; i <= stepMessages.length; i++) {
+            for (const inj of retainedMultimodalInjections) {
+              const clampedIdx = Math.min(Math.max(0, inj.insertAtIndex), stepMessages.length);
+              if (clampedIdx === i) {
+                rebuiltMessages.push(inj.message);
+              }
+            }
+            if (i < stepMessages.length) {
+              rebuiltMessages.push(stepMessages[i]);
+            }
+          }
+          return {
+            messages: rebuiltMessages,
           };
         },
         stopWhen: stepCountIs(maxTurnSteps),
@@ -4185,6 +4216,7 @@ export async function fetchProviderModels(params: {
 
   let lastError: Error | null = null;
   let parsedModels: AssistantRemoteModel[] | null = null;
+  let resolvedBaseUrl: string | undefined;
   for (let idx = 0; idx < urlsToTry.length; idx++) {
     const url = urlsToTry[idx];
     const hasMore = idx + 1 < urlsToTry.length;
@@ -4262,6 +4294,23 @@ export async function fetchProviderModels(params: {
     );
     if (models.length > 0 || !hasMore) {
       parsedModels = models;
+      try {
+        const parsedSucceeded = new URL(url);
+        const cleanPath = parsedSucceeded.pathname.replace(/\/+$/, '');
+        let derived: string | undefined;
+        if (cleanPath.endsWith('/api/tags')) {
+          const basePath = cleanPath.slice(0, -'/api/tags'.length);
+          derived = `${parsedSucceeded.origin}${basePath}/v1`;
+        } else if (cleanPath.endsWith('/v1/models') || cleanPath.endsWith('/v1beta/models')) {
+          const basePath = cleanPath.slice(0, -'/models'.length);
+          derived = `${parsedSucceeded.origin}${basePath}`;
+        }
+        if (derived && derived !== normalizedConfig.baseUrl) {
+          resolvedBaseUrl = derived;
+        }
+      } catch {
+        // Ignore URL parsing issues for resolvedBaseUrl tracking.
+      }
       break;
     }
   }
@@ -4277,12 +4326,18 @@ export async function fetchProviderModels(params: {
     );
   }
 
+  const effectiveConfig: AssistantConfig =
+    resolvedBaseUrl && resolvedBaseUrl !== normalizedConfig.baseUrl
+      ? { ...normalizedConfig, baseUrl: resolvedBaseUrl }
+      : normalizedConfig;
+
   const fetchedAt = new Date().toISOString();
   if (!verifyAvailability || parsedModels.length === 0 || urlCheck.loopback) {
     return {
       models: parsedModels,
       source: 'remote',
       fetchedAt,
+      ...(resolvedBaseUrl ? { resolvedBaseUrl } : {}),
       ...(parsedModels.length > 0 ? { recommendedModelId: parsedModels[0].id } : {}),
     };
   }
@@ -4299,12 +4354,13 @@ export async function fetchProviderModels(params: {
       models: parsedModels,
       source: 'remote',
       fetchedAt,
+      ...(resolvedBaseUrl ? { resolvedBaseUrl } : {}),
       verified: false,
     };
   }
 
   const probeResult = await probeCandidateModels({
-    config: normalizedConfig,
+    config: effectiveConfig,
     candidateIds,
     resolvedApiKey,
     inlineApiKey,
@@ -4384,6 +4440,7 @@ export async function fetchProviderModels(params: {
       models: sortedModels,
       source: 'remote',
       fetchedAt,
+      ...(resolvedBaseUrl ? { resolvedBaseUrl } : {}),
       verified: true,
       probedCount: probeResult.outcomes.size,
       availableCount: sortedAvailable.length,
@@ -4406,6 +4463,7 @@ export async function fetchProviderModels(params: {
     models: preservedModels,
     source: 'remote',
     fetchedAt,
+    ...(resolvedBaseUrl ? { resolvedBaseUrl } : {}),
     verified: false,
     probedCount: probeResult.outcomes.size,
     availableCount: 0,

@@ -1538,7 +1538,7 @@ pub fn matches_manual(exchange: &Exchange, trade: &crate::domain::Trade) -> bool
         && cash[0].item_id == "/AF_Special/Platinum"
         && cash[0].quantity == trade.platinum
 }
-fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
+pub(crate) fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS confirmed_game_events(scope TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,captured_at TEXT NOT NULL,PRIMARY KEY(scope,id));").map_err(|e|e.to_string())
 }
 fn record(
@@ -2211,9 +2211,49 @@ fn whisper_partner_cache() -> &'static Mutex<BTreeMap<String, (String, Instant)>
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn trade_whisper_dedupe_cache() -> &'static Mutex<BTreeMap<String, Instant>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Instant>>> = OnceLock::new();
+fn trade_whisper_dedupe_cache() -> &'static Mutex<BTreeMap<String, Vec<(Option<String>, Instant)>>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Vec<(Option<String>, Instant)>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn should_dedupe_trade_whisper(
+    cache: &mut BTreeMap<String, Vec<(Option<String>, Instant)>>,
+    dedupe_key: String,
+    partner: Option<&str>,
+    now: Instant,
+) -> bool {
+    for entries in cache.values_mut() {
+        entries.retain(|(_, ts)| now.saturating_duration_since(*ts) <= Duration::from_secs(45));
+    }
+    cache.retain(|_, entries| !entries.is_empty());
+    let clean = partner
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let entries = cache.entry(dedupe_key).or_default();
+    match clean {
+        None => {
+            if !entries.is_empty() {
+                return true;
+            }
+            entries.push((None, now));
+            false
+        }
+        Some(player) => {
+            if entries
+                .iter()
+                .any(|(existing, _)| existing.as_deref() == Some(player.as_str()))
+            {
+                return true;
+            }
+            if let Some(slot) = entries.iter_mut().find(|(existing, _)| existing.is_none()) {
+                slot.0 = Some(player);
+                return true;
+            }
+            entries.push((Some(player), now));
+            false
+        }
+    }
 }
 
 fn remember_recent_whisper_partner(scope: &str, player: &str) {
@@ -2379,11 +2419,9 @@ pub(crate) fn notify_trade_whisper(
     );
     let now = Instant::now();
     if let Ok(mut cache) = trade_whisper_dedupe_cache().lock() {
-        cache.retain(|_, ts| now.duration_since(*ts) <= Duration::from_secs(45));
-        if cache.contains_key(&dedupe_key) {
+        if should_dedupe_trade_whisper(&mut cache, dedupe_key, clean_partner.as_deref(), now) {
             return;
         }
-        cache.insert(dedupe_key, now);
     }
     let event_id = if raw_id.trim().is_empty() {
         format!(
@@ -3906,5 +3944,30 @@ mod tests {
             ),
             Some(("buy".into(), "Axi A10 Relic (Radiant)".into(), 25, 4))
         );
+    }
+
+    #[test]
+    fn trade_whisper_dedupe_keeps_distinct_partners_and_dedupes_unpartnered_ocr() {
+        let mut cache: BTreeMap<String, Vec<(Option<String>, Instant)>> = BTreeMap::new();
+        let t0 = Instant::now();
+        let key = "acct:buy:serration:15:1".to_string();
+
+        // Game-log whisper from Alice arrives first, followed by unpartnered OCR of the same whisper.
+        assert!(!should_dedupe_trade_whisper(&mut cache, key.clone(), Some("Alice"), t0));
+        assert!(should_dedupe_trade_whisper(&mut cache, key.clone(), None, t0 + Duration::from_secs(1)));
+
+        // Distinct buyer Bob for the identical item/price/quantity must NOT be suppressed.
+        assert!(!should_dedupe_trade_whisper(&mut cache, key.clone(), Some("Bob"), t0 + Duration::from_secs(2)));
+        assert!(should_dedupe_trade_whisper(&mut cache, key.clone(), Some("alice"), t0 + Duration::from_secs(3)));
+
+        // If unpartnered OCR arrives slightly before partnered game-log, Alice is deduped and promoted
+        // so subsequent distinct buyer Carol still passes.
+        let key2 = "acct:sell:continuity:20:1".to_string();
+        assert!(!should_dedupe_trade_whisper(&mut cache, key2.clone(), None, t0));
+        assert!(should_dedupe_trade_whisper(&mut cache, key2.clone(), Some("Alice"), t0 + Duration::from_secs(1)));
+        assert!(!should_dedupe_trade_whisper(&mut cache, key2.clone(), Some("Carol"), t0 + Duration::from_secs(2)));
+
+        // Expired entries (> 45s) do not suppress future whispers.
+        assert!(!should_dedupe_trade_whisper(&mut cache, key, Some("Alice"), t0 + Duration::from_secs(50)));
     }
 }

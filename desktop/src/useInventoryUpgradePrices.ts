@@ -92,8 +92,9 @@ export function useInventoryUpgradePrices(
       if(loadAll)return true;
       if(row.count===null||row.count<=0)return false;
       const liq=liquidityBySlug?.get(slug);
-      if(row.rank===0&&(liq?.minR0!=null||fallbackR0Prices?.[item.id]!=null))return false;
-      if(typeof maxRank==='number'&&maxRank>0&&row.rank===maxRank&&liq?.minRMax!=null)return false;
+      const r0Prefill=liq?.minR0??fallbackR0Prices?.[item.id]??null;
+      if(row.rank===0&&r0Prefill!==null&&Number.isFinite(r0Prefill)&&r0Prefill>0)return false;
+      if(typeof maxRank==='number'&&maxRank>0&&row.rank===maxRank&&liq?.minRMax!=null&&Number.isFinite(liq.minRMax)&&liq.minRMax>0)return false;
       return true;
      })
      .map(row=>row.rank as number);

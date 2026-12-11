@@ -299,9 +299,172 @@ type ForbiddenCodeRule = {
   scanRawStrings?: boolean;
 };
 
+export const SANDBOX_WORKER_CSP = "default-src 'none'; connect-src 'none';" as const;
+
+export const SANDBOX_BLOCKED_CONSTRUCTOR_CHAIN_NAMES = [
+  'Function',
+  'AsyncFunction',
+  'GeneratorFunction',
+  'AsyncGeneratorFunction',
+] as const;
+
+export const SANDBOX_LOCKDOWN_SHADOW_GLOBALS = [
+  'fetch',
+  'XMLHttpRequest',
+  'WebSocket',
+  'EventSource',
+  'importScripts',
+  'Worker',
+  'SharedWorker',
+  'Blob',
+  'URL',
+  'webkitURL',
+  'navigator',
+  'BroadcastChannel',
+  'MessageChannel',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'caches',
+  'indexedDB',
+  'performance',
+  'Atomics',
+  'SharedArrayBuffer',
+  'globalThis',
+  'self',
+  'window',
+  'document',
+  'parent',
+  'top',
+  'frames',
+  'location',
+  'origin',
+  'postMessage',
+  'addEventListener',
+  'removeEventListener',
+  'dispatchEvent',
+  'queueMicrotask',
+  'reportError',
+  'onmessage',
+  'onmessageerror',
+  'onerror',
+  'crypto',
+  'close',
+  'Function',
+  'Proxy',
+  'Reflect',
+  'WebAssembly',
+  'localStorage',
+  'sessionStorage',
+  'process',
+] as const;
+
+export function lockSandboxConstructorChains(
+  extraPrototypes: readonly object[] = [],
+): void {
+  const deny = () => {
+    throw new Error("Dynamic code constructor 'Function' is disabled inside Ordis Sandbox Worker");
+  };
+  const asyncFnProto = Object.getPrototypeOf(async function () {}) as object;
+  const genFnProto = Object.getPrototypeOf(function* () {}) as object;
+  const asyncGenFnProto = Object.getPrototypeOf(async function* () {}) as object;
+  const protos = [
+    Function.prototype,
+    asyncFnProto,
+    genFnProto,
+    asyncGenFnProto,
+    ...extraPrototypes,
+  ];
+  for (const proto of protos) {
+    try {
+      Object.defineProperty(proto, 'constructor', {
+        value: deny,
+        writable: false,
+        configurable: false,
+      });
+    } catch {
+      // Ignore already locked prototypes.
+    }
+  }
+}
+
+export function lockdownWorkerScopeRealm(
+  scope: Record<string, unknown>,
+  options?: { lockConstructorChains?: boolean; freezeScope?: boolean },
+): void {
+  const deny = (name: string) => () => {
+    throw new Error(`API '${name}' is disabled inside Ordis Sandbox Worker`);
+  };
+  const lockTarget = (target: Record<string, unknown>, ownOnly: boolean) => {
+    for (const key of SANDBOX_LOCKDOWN_SHADOW_GLOBALS) {
+      if (ownOnly && !Object.prototype.hasOwnProperty.call(target, key)) continue;
+      const isCallable =
+        key === 'fetch' ||
+        key === 'XMLHttpRequest' ||
+        key === 'WebSocket' ||
+        key === 'EventSource' ||
+        key === 'importScripts' ||
+        key === 'Worker' ||
+        key === 'SharedWorker' ||
+        key === 'Blob' ||
+        key === 'URL' ||
+        key === 'webkitURL' ||
+        key === 'BroadcastChannel' ||
+        key === 'MessageChannel' ||
+        key === 'setTimeout' ||
+        key === 'setInterval' ||
+        key === 'clearTimeout' ||
+        key === 'clearInterval' ||
+        key === 'postMessage' ||
+        key === 'addEventListener' ||
+        key === 'removeEventListener' ||
+        key === 'dispatchEvent' ||
+        key === 'queueMicrotask' ||
+        key === 'reportError' ||
+        key === 'close' ||
+        key === 'Function' ||
+        key === 'Proxy' ||
+        key === 'SharedArrayBuffer';
+      const lockedValue = isCallable ? deny(key) : undefined;
+      try {
+        Object.defineProperty(target, key, {
+          value: lockedValue,
+          writable: false,
+          configurable: false,
+        });
+      } catch {
+        try {
+          target[key] = lockedValue;
+        } catch {
+          // Ignore non-configurable read-only properties on host/synthetic scopes.
+        }
+      }
+    }
+  };
+  lockTarget(scope, false);
+  let proto = Object.getPrototypeOf(scope) as Record<string, unknown> | null;
+  while (proto && proto !== Object.prototype) {
+    lockTarget(proto, true);
+    proto = Object.getPrototypeOf(proto) as Record<string, unknown> | null;
+  }
+  if (options?.lockConstructorChains) {
+    lockSandboxConstructorChains();
+  }
+  if (options?.freezeScope) {
+    try {
+      Object.freeze(scope);
+    } catch {
+      // Ignore synthetic proxies/host objects that disallow freeze.
+    }
+  }
+}
+
 const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'eval', pattern: /\beval\b/ },
+  { label: 'eval(string)', pattern: /['"]eval['"]/, scanRawStrings: true },
   { label: 'Function', pattern: /\bFunction\b/ },
+  { label: 'Function(string)', pattern: /['"]Function['"]/, scanRawStrings: true },
   { label: 'import()', pattern: /\bimport\s*\(/ },
   { label: 'import.meta', pattern: /\bimport\s*\.\s*meta\b/ },
   { label: 'with', pattern: /\bwith\s*\(/ },
@@ -314,16 +477,41 @@ const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'localStorage', pattern: /\blocalStorage\b/ },
   { label: 'sessionStorage', pattern: /\bsessionStorage\b/ },
   { label: 'indexedDB', pattern: /\bindexedDB\b/ },
-  { label: 'document', pattern: /\bdocument\s*(?:\?\.|\.|\[)/ },
-  { label: 'window', pattern: /\bwindow\s*(?:\?\.|\.|\[)/ },
+  { label: 'document', pattern: /\bdocument\b/ },
+  { label: 'window', pattern: /\bwindow\b/ },
   { label: 'globalThis', pattern: /\bglobalThis\b/ },
   { label: 'self', pattern: /\bself\b/ },
+  { label: 'top', pattern: /\btop\b/ },
+  { label: 'parent', pattern: /\bparent\b/ },
+  { label: 'frames', pattern: /\bframes\b/ },
   { label: 'process', pattern: /\bprocess\s*(?:\?\.|\.|\[)/ },
   { label: 'prototype.constructor', pattern: /(?:\?\.|\.)\s*constructor\b/ },
   { label: 'destructure.constructor', pattern: /\{\s*[^}]*\bconstructor\b/ },
+  { label: 'constructor', pattern: /\bconstructor\b/ },
+  { label: 'prototype', pattern: /\bprototype\b/ },
   { label: 'bracket.constructor', pattern: /\[\s*['"`]constructor['"`]\s*\]/, scanRawStrings: true },
   { label: '__proto__', pattern: /\b__proto__\b/ },
   { label: 'bracket.__proto__', pattern: /\[\s*['"`]__proto__['"`]\s*\]/, scanRawStrings: true },
+  {
+    label: 'String.fromCharCode/fromCodePoint',
+    pattern: /\bString\s*(?:\?\.\s*|\.\s*)(?:fromCharCode|fromCodePoint)\b|\b(?:fromCharCode|fromCodePoint)\b/,
+  },
+  {
+    label: 'bracket.fromCharCode/fromCodePoint',
+    pattern: /\bString\s*(?:\?\.\s*)?\[\s*['"`](?:fromCharCode|fromCodePoint)['"`]\s*\]/,
+    scanRawStrings: true,
+  },
+  {
+    label: 'Object.prototype_reflection',
+    pattern:
+      /\bObject\s*(?:\?\.\s*|\.\s*)(?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)\b|\b(?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)\b/,
+  },
+  {
+    label: 'bracket.Object.prototype_reflection',
+    pattern:
+      /\bObject\s*(?:\?\.\s*)?\[\s*['"`](?:getPrototypeOf|setPrototypeOf|defineProperty|defineProperties|getOwnPropertyDescriptors?)['"`]\s*\]/,
+    scanRawStrings: true,
+  },
   { label: 'Worker', pattern: /\bWorker\b/ },
   { label: 'SharedWorker', pattern: /\bSharedWorker\b/ },
   { label: 'BroadcastChannel', pattern: /\bBroadcastChannel\b/ },
@@ -334,8 +522,8 @@ const FORBIDDEN_CODE_PATTERNS: readonly ForbiddenCodeRule[] = [
   { label: 'WebAssembly', pattern: /\bWebAssembly\b/ },
   { label: 'Atomics', pattern: /\bAtomics\b/ },
   { label: 'SharedArrayBuffer', pattern: /\bSharedArrayBuffer\b/ },
-  { label: 'navigator', pattern: /\bnavigator\s*(?:\?\.|\.|\[)/ },
-  { label: 'caches', pattern: /\bcaches\s*(?:\?\.|\.|\[)/ },
+  { label: 'navigator', pattern: /\bnavigator\b/ },
+  { label: 'caches', pattern: /\bcaches\b/ },
   { label: 'postMessage', pattern: /\bpostMessage\b/ },
   { label: 'addEventListener', pattern: /\baddEventListener\b/ },
   { label: 'removeEventListener', pattern: /\bremoveEventListener\b/ },

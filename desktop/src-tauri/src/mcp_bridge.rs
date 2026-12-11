@@ -1590,7 +1590,7 @@ impl reqwest::dns::Resolve for McpSafeDnsResolver {
 
             let resolved = if is_exempt_proxy {
                 for addr in &resolved {
-                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip(), true) {
+                    if !crate::assistant_proxy::net_guard::is_allowed_proxy_ip(addr.ip(), false) {
                         return Err(Box::new(McpDnsError(crate::i18n_error::code(
                             "MCP_CLIENT_URL_INVALID",
                         ))) as Box<dyn std::error::Error + Send + Sync>);
@@ -3696,20 +3696,31 @@ mod tests {
 
         let rt = tauri::async_runtime::handle();
 
-        // 1. McpSafeDnsResolver exempts only configured proxy hosts and loopback literals, blocking SSRF DNS rebinding.
+        // 1. McpSafeDnsResolver exempts only configured public/loopback proxy hosts and loopback literals, blocking private LAN & SSRF DNS rebinding.
         let mut exempt = HashSet::new();
         exempt.insert("proxy.corp.local".to_string());
         let proxy_lan: SocketAddr = "10.0.0.8:0".parse().unwrap();
-        let dns_with_proxy = McpSafeDnsResolver::with_lookup_and_proxy_hosts(
+        let dns_with_private_proxy = McpSafeDnsResolver::with_lookup_and_proxy_hosts(
             move |_| Ok(vec![proxy_lan]),
             exempt.clone(),
         );
         let proxy_name = reqwest::dns::Name::from_str("proxy.corp.local").unwrap();
+        let proxy_name_blocked = reqwest::dns::Name::from_str("proxy.corp.local").unwrap();
+        assert!(
+            rt.block_on(dns_with_private_proxy.resolve(proxy_name_blocked)).is_err(),
+            "MCP proxy host resolving to private LAN IP must be blocked"
+        );
+
+        let proxy_public: SocketAddr = "93.184.216.34:7897".parse().unwrap();
+        let dns_with_proxy = McpSafeDnsResolver::with_lookup_and_proxy_hosts(
+            move |_| Ok(vec![proxy_public]),
+            exempt.clone(),
+        );
         let proxy_resolved: Vec<SocketAddr> = rt
             .block_on(dns_with_proxy.resolve(proxy_name))
-            .expect("configured proxy host should resolve")
+            .expect("configured public proxy host should resolve")
             .collect();
-        assert_eq!(proxy_resolved, vec![proxy_lan]);
+        assert_eq!(proxy_resolved, vec![proxy_public]);
 
         for blocked_ip in [
             "10.0.0.8:0",

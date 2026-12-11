@@ -520,7 +520,7 @@ export default function ModLoadoutBuilder({
   };
 
   const handleSelectEquipment = (equip: LoadoutCatalogItem) => {
-    if (dirty && draft && draft.slots.some(s => s.itemId || s.rivenId)) {
+    if (dirty && draft && draft.slots.some(s => s.itemId || s.rivenId || s.customRiven)) {
       setEquipModalOpen(false);
       setPendingSwitch({ kind: 'equip', equip });
       return;
@@ -583,13 +583,16 @@ export default function ModLoadoutBuilder({
         ...s,
         itemId: item.id,
         rivenId: null,
+        customRiven: null,
         targetRank: maxRank,
         unresolvedName: undefined,
       }));
 
       if (advanceTarget) {
         const simulatedSlots = resolved.slots.map(s =>
-          s.slotIndex === slotIndex ? { ...s, itemId: item.id, rivenId: null } : s,
+          s.slotIndex === slotIndex
+            ? { ...s, itemId: item.id, rivenId: null, customRiven: null }
+            : s,
         );
         const nextIdx = findNextEmptySlotIndex(simulatedSlots, slotIndex, true);
         setTargetedSlotIndex(nextIdx);
@@ -619,13 +622,14 @@ export default function ModLoadoutBuilder({
         ...s,
         itemId: null,
         rivenId,
+        customRiven: null,
         targetRank: 8,
         unresolvedName: undefined,
       }));
 
       if (advanceTarget) {
         const simulatedSlots = resolved.slots.map(s =>
-          s.slotIndex === slotIndex ? { ...s, itemId: null, rivenId } : s,
+          s.slotIndex === slotIndex ? { ...s, itemId: null, rivenId, customRiven: null } : s,
         );
         setTargetedSlotIndex(findNextEmptySlotIndex(simulatedSlots, slotIndex, true));
       }
@@ -669,7 +673,7 @@ export default function ModLoadoutBuilder({
         return;
       }
       const emptyMain = resolved.slots.find(
-        s => s.slotKind === 'main' && !s.itemId && !s.rivenId && !s.unresolvedName,
+        s => s.slotKind === 'main' && !s.itemId && !s.rivenId && !s.customRiven && !s.unresolvedName,
       );
       if (!emptyMain) {
         setNotice(L('没有空闲主槽位可装配紫卡', 'No empty main slot available for this Riven'));
@@ -699,27 +703,32 @@ export default function ModLoadoutBuilder({
     if (dragData.kind === 'slot') {
       if (dragData.slotIndex === targetSlotIndex) return;
       if (editMode === 'swap') {
-        const next = swapLoadoutSlotPolarities(draft, dragData.slotIndex, targetSlotIndex);
-        if (next) {
-          setDraft(next);
-          setDirty(true);
-          setPurchasePlans(null);
+        let applied = false;
+        updateDraft(prev => {
+          const next = swapLoadoutSlotPolarities(prev, dragData.slotIndex, targetSlotIndex);
+          if (!next) return prev;
+          applied = true;
+          return next;
+        });
+        if (applied) {
           setNotice(L('已交换两个槽位极性', 'Swapped slot polarities'));
         }
         return;
       }
-      const next = swapLoadoutSlotMods(
-        draft,
-        dragData.slotIndex,
-        targetSlotIndex,
-        staticData.catalog,
-        activeEquipment,
-      );
-      if (next) {
-        setDraft(next);
-        setDirty(true);
-        setPurchasePlans(null);
-      } else {
+      let swapped = false;
+      updateDraft(prev => {
+        const next = swapLoadoutSlotMods(
+          prev,
+          dragData.slotIndex,
+          targetSlotIndex,
+          staticData.catalog,
+          activeEquipment,
+        );
+        if (!next) return prev;
+        swapped = true;
+        return next;
+      });
+      if (!swapped) {
         setNotice(L('这两个槽位类型不兼容，无法互换', 'Incompatible slot types cannot be swapped'));
       }
       return;
@@ -751,12 +760,16 @@ export default function ModLoadoutBuilder({
       setSwapSourceSlotIndex(null);
       return;
     }
-    const next = swapLoadoutSlotPolarities(draft, swapSourceSlotIndex, slotIndex);
+    const fromIdx = swapSourceSlotIndex;
     setSwapSourceSlotIndex(null);
-    if (next) {
-      setDraft(next);
-      setDirty(true);
-      setPurchasePlans(null);
+    let swapped = false;
+    updateDraft(prev => {
+      const next = swapLoadoutSlotPolarities(prev, fromIdx, slotIndex);
+      if (!next) return prev;
+      swapped = true;
+      return next;
+    });
+    if (swapped) {
       setNotice(L('已交换槽位极性', 'Swapped slot polarities'));
     }
   };
@@ -768,7 +781,7 @@ export default function ModLoadoutBuilder({
       ...prev,
       slots: prev.slots.map(s => {
         const res = byIdx.get(s.slotIndex);
-        if (!res || s.slotKind === 'arcane' || (!s.itemId && !s.rivenId)) return s;
+        if (!res || s.slotKind === 'arcane' || (!s.itemId && !s.rivenId && !s.customRiven)) return s;
         if (res.modPolarity === 'none') return s;
         return { ...s, slotPolarity: res.modPolarity };
       }),
@@ -778,9 +791,7 @@ export default function ModLoadoutBuilder({
 
   const handleResetBuild = (clearPolarities: boolean) => {
     if (!draft) return;
-    setDraft(clearLoadoutDraftSlots(draft, { clearPolarities }));
-    setDirty(true);
-    setPurchasePlans(null);
+    updateDraft(prev => clearLoadoutDraftSlots(prev, { clearPolarities }));
     setTargetedSlotIndex(null);
     setNotice(
       clearPolarities
@@ -884,7 +895,9 @@ export default function ModLoadoutBuilder({
       targetedSlotIndex !== null &&
       resolved.slots.find(s => s.slotIndex === targetedSlotIndex)?.slotKind === 'main'
         ? targetedSlotIndex
-        : (resolved.slots.find(s => s.slotKind === 'main' && !s.itemId && !s.riven)?.slotIndex ??
+        : (resolved.slots.find(
+            s => s.slotKind === 'main' && !s.itemId && !s.riven && !s.rivenId && !s.customRiven,
+          )?.slotIndex ??
             resolved.slots.find(s => s.slotKind === 'main')?.slotIndex ??
             null);
     if (mainTarget === null) return;

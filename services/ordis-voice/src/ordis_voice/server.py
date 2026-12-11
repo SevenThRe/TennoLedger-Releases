@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hmac
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -19,7 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .config import load_config, redacted_health_summary, validate_compliance
 from .models import AppConfig
 from .parser import MarkupParseError
-from .pipeline import VoicePipeline
+from .pipeline import SynthesisStreamFrame, VoicePipeline
 from .tts import TTSBackend, TTSError
 
 MAX_SYNTHESIS_TEXT_CHARS = 2000
@@ -31,6 +32,34 @@ ALLOWED_CORS_ORIGINS = [
     "tauri://localhost",
 ]
 ALLOWED_CORS_ORIGIN_REGEX = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
+
+_URI_RE = re.compile(r"""(?i)\b(?:https?|wss?|socks5h?|socks4a?|file)://[^\s"'<>)\]]+""")
+_AUTH_SCHEME_RE = re.compile(r"""(?i)\b(Bearer|Basic|Token|ApiKey|JWT)\s+[A-Za-z0-9._~+/=-]{4,}""")
+_KV_SECRET_RE = re.compile(
+    r"""(?i)\b(authorization|proxy[-_]?authorization|x-api-key|x-goog-api-key|x-auth-token|api[-_]?key|api_token|auth_token|access_token|refresh_token|client_secret|secret|password|token|key)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"<>)\]]+)"""
+)
+_KEY_PREFIX_RE = re.compile(
+    r"""\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{12,}|(?:sk_|gsk_|xai-|hf_|ghp_|gho_|github_pat_|tvly-)[A-Za-z0-9_-]{8,})\b"""
+)
+_WIN_PATH_RE = re.compile(r"""(?:[A-Za-z]:[\\/][^\s"'<>)\]]+|\\\\[^\s"'<>)\]]+)""")
+_POSIX_PATH_RE = re.compile(r"""(?<![A-Za-z0-9_.:])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+""")
+
+
+def _redact_tts_error_detail(raw: str, config: AppConfig, auth_token: str = "") -> str:
+    text = raw
+    for secret in (config.fish_speech.api_key.strip(), auth_token.strip()):
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    api_url = config.fish_speech.api_url.strip()
+    if api_url:
+        text = text.replace(api_url, "[REDACTED_URL]")
+    text = _URI_RE.sub("[REDACTED_URL]", text)
+    text = _AUTH_SCHEME_RE.sub(r"\1 [REDACTED]", text)
+    text = _KV_SECRET_RE.sub(r"\1=[REDACTED]", text)
+    text = _KEY_PREFIX_RE.sub("[REDACTED]", text)
+    text = _WIN_PATH_RE.sub("[REDACTED_PATH]", text)
+    text = _POSIX_PATH_RE.sub("[REDACTED_PATH]", text)
+    return text
 
 
 class _BodySizeLimitMiddleware:
@@ -214,16 +243,27 @@ def create_app(
         _validate_text_length(req.text)
         try:
             preset = resolved_config.get_preset(req.preset)
-            async with synth_semaphore:
-                wav_bytes, cache_hit = await pipeline.synthesize_wav_with_cache_status(
-                    req.text,
-                    preset_name=preset.name,
-                    strict_markup=req.strict,
-                )
+            cached_wav = pipeline.get_cached_wav(
+                req.text,
+                preset_name=preset.name,
+                strict_markup=req.strict,
+            )
+            if cached_wav is not None:
+                wav_bytes, cache_hit = cached_wav, True
+            else:
+                async with synth_semaphore:
+                    wav_bytes, cache_hit = await pipeline.synthesize_wav_with_cache_status(
+                        req.text,
+                        preset_name=preset.name,
+                        strict_markup=req.strict,
+                    )
         except (MarkupParseError, KeyError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TTSError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=_redact_tts_error_detail(str(exc), resolved_config, resolved_token),
+            ) from exc
 
         cache_status = "HIT" if cache_hit else "MISS"
         return Response(
@@ -251,31 +291,46 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def ndjson_stream() -> AsyncIterator[str]:
-            async with synth_semaphore:
-                try:
-                    async for frame in pipeline.synthesize_stream(
-                        req.text,
-                        preset_name=preset.name,
-                        strict_markup=req.strict,
-                        max_chars=req.max_chars,
-                    ):
-                        payload = {
-                            "index": frame.index,
-                            "mode": frame.mode.value,
-                            "text": frame.text,
-                            "sample_rate": frame.sample_rate,
-                            "duration_sec": round(frame.duration_sec, 6),
-                            "is_transition": frame.is_transition,
-                            "audio_wav_b64": base64.b64encode(frame.wav_bytes).decode("ascii"),
-                        }
-                        yield json.dumps(payload, ensure_ascii=False) + "\n"
-                except TTSError as exc:
-                    error_payload = {
-                        "type": "error",
-                        "error": "tts_error",
-                        "detail": str(exc),
-                    }
-                    yield json.dumps(error_payload, ensure_ascii=False) + "\n"
+            def _format_frame(frame: SynthesisStreamFrame) -> str:
+                payload = {
+                    "index": frame.index,
+                    "mode": frame.mode.value,
+                    "text": frame.text,
+                    "sample_rate": frame.sample_rate,
+                    "duration_sec": round(frame.duration_sec, 6),
+                    "is_transition": frame.is_transition,
+                    "audio_wav_b64": base64.b64encode(frame.wav_bytes).decode("ascii"),
+                }
+                return json.dumps(payload, ensure_ascii=False) + "\n"
+
+            try:
+                cached_frames = pipeline.get_cached_stream(
+                    req.text,
+                    preset_name=preset.name,
+                    strict_markup=req.strict,
+                    max_chars=req.max_chars,
+                )
+                if cached_frames is not None:
+                    for frame in cached_frames:
+                        yield _format_frame(frame)
+                    return
+
+                async for frame in pipeline.synthesize_stream(
+                    req.text,
+                    preset_name=preset.name,
+                    strict_markup=req.strict,
+                    max_chars=req.max_chars,
+                    segment_semaphore=synth_semaphore,
+                ):
+                    yield _format_frame(frame)
+            except TTSError as exc:
+                error_payload = {
+                    "type": "error",
+                    "error": "tts_error",
+                    "detail": _redact_tts_error_detail(str(exc), resolved_config, resolved_token),
+                }
+                yield json.dumps(error_payload, ensure_ascii=False) + "\n"
+                return
 
         return StreamingResponse(
             ndjson_stream(),

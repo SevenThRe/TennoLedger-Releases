@@ -18,7 +18,7 @@ test('Ducanator matches reference float ratio and distinguishes missing and zero
 });
 test('completion requires quantities, combines repeated identities and preserves incomplete inventory',()=>{
  const parts=[{itemId:'a',quantity:2},{itemId:'a',quantity:1},{itemId:'b',quantity:1}];
- assert.equal(inventoryCompletion(parts,id=>id==='a'?2:1),0.5);
+ assert.equal(inventoryCompletion(parts,id=>id==='a'?2:1),0.75);
  assert.equal(inventoryCompletion(parts,id=>id==='a'?3:1),1);
  assert.equal(inventoryCompletion(parts,id=>id==='a'?null:1),null);
  assert.equal(inventoryCompletion([],()=>0),null);

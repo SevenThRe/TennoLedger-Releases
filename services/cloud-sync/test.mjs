@@ -357,3 +357,68 @@ test('cloud-sync returns HTTP 400 on invalid base64 kdfSaltB64, nonceB64, and ci
     await ctx.close();
   }
 });
+
+test('cloud-sync pull returns accurate hasMore and nextSinceSeq pagination across limit boundaries', async () => {
+  const vaultId = 'vault_paginated_pull_01';
+  const vaultToken = 'c'.repeat(40);
+  const ctx = await start();
+  try {
+    await fetch(`${ctx.baseUrl}/api/v1/vaults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vaultId,
+        authToken: vaultToken,
+        kdfSaltB64: Buffer.alloc(16, 4).toString('base64'),
+      }),
+    });
+
+    await fetch(`${ctx.baseUrl}/api/v1/vaults/${vaultId}/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vaultToken}` },
+      body: JSON.stringify({
+        deltas: [
+          makeOpaqueDelta({ recordKey: 'rec/1' }),
+          makeOpaqueDelta({ recordKey: 'rec/2' }),
+          makeOpaqueDelta({ recordKey: 'rec/3' }),
+        ],
+      }),
+    });
+
+    const page1 = await (
+      await fetch(`${ctx.baseUrl}/api/v1/vaults/${vaultId}/pull?sinceSeq=0&limit=2`, {
+        headers: { Authorization: `Bearer ${vaultToken}` },
+      })
+    ).json();
+    assert.equal(page1.ok, true);
+    assert.equal(page1.headSeq, 3);
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.deltas.length, 2);
+    assert.equal(page1.nextSinceSeq, 2);
+
+    const page2 = await (
+      await fetch(
+        `${ctx.baseUrl}/api/v1/vaults/${vaultId}/pull?sinceSeq=${page1.nextSinceSeq}&limit=2`,
+        { headers: { Authorization: `Bearer ${vaultToken}` } },
+      )
+    ).json();
+    assert.equal(page2.ok, true);
+    assert.equal(page2.hasMore, false);
+    assert.equal(page2.deltas.length, 1);
+    assert.equal(page2.deltas[0].recordKey, 'rec/3');
+    assert.equal(page2.nextSinceSeq, 3);
+
+    const page3 = await (
+      await fetch(
+        `${ctx.baseUrl}/api/v1/vaults/${vaultId}/pull?sinceSeq=${page2.nextSinceSeq}&limit=2`,
+        { headers: { Authorization: `Bearer ${vaultToken}` } },
+      )
+    ).json();
+    assert.equal(page3.ok, true);
+    assert.equal(page3.hasMore, false);
+    assert.equal(page3.deltas.length, 0);
+    assert.equal(page3.nextSinceSeq, 3);
+  } finally {
+    await ctx.close();
+  }
+});

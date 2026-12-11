@@ -1025,17 +1025,48 @@ pub fn from_value(
                 .unwrap_or(0),
         );
     }
+    let xp_to_rank = |xp: u64, xp_per_rank: u32, max_rank: u32| -> u32 {
+        let scale: u128 = if xp_per_rank == 200 { 1000 } else { 500 };
+        let xp128 = xp as u128;
+        let mut rank = 0u32;
+        while rank < max_rank {
+            let next = (rank + 1) as u128;
+            if next * next * scale > xp128 {
+                break;
+            }
+            rank += 1;
+        }
+        rank
+    };
     let items: BTreeMap<_, _> = catalog.items.iter().map(|i| (i.id.as_str(), i)).collect();
     for entry in value["XPInfo"].as_array().unwrap() {
         let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_MASTERY_MISSING_TYPE"))?;
         let xp = entry.get("XP").and_then(numeric).ok_or_else(|| crate::i18n_error::code("INV_MASTERY_XP_INVALID"))?;
         if let Some(item) = items.get(id) {
-            let denominator = if item.xp_per_rank == 200 {
-                1000.0
-            } else {
-                500.0
+            let rank = xp_to_rank(xp, item.xp_per_rank, item.max_rank);
+            out.ranks
+                .entry(id.into())
+                .and_modify(|r| *r = (*r).max(rank))
+                .or_insert(rank);
+        }
+    }
+    if let Some(harnesses) = value.get("CrewShipHarnesses").and_then(Value::as_array) {
+        for entry in harnesses {
+            let Some(id) = entry.get("ItemType").and_then(Value::as_str) else {
+                continue;
             };
-            let rank = ((xp as f64 / denominator).sqrt().floor() as u32).min(item.max_rank);
+            if !id.starts_with("/Lotus/") || id.len() > 512 {
+                continue;
+            }
+            let xp = match entry.get("XP") {
+                None | Some(Value::Null) => 0,
+                Some(v) => numeric(v).ok_or_else(|| crate::i18n_error::code("INV_MASTERY_XP_INVALID"))?,
+            };
+            let (xp_per_rank, max_rank) = items
+                .get(id)
+                .map(|item| (item.xp_per_rank, item.max_rank))
+                .unwrap_or((200, 30));
+            let rank = xp_to_rank(xp, xp_per_rank, max_rank);
             out.ranks
                 .entry(id.into())
                 .and_modify(|r| *r = (*r).max(rank))
@@ -2184,5 +2215,40 @@ mod progenitor_bonus_tests {
         assert!(!standing.daily_remaining.contains_key("DailyAffiliationOverCap"));
         assert!(!standing.daily_remaining.contains_key("DailyAffiliationBad$Char"));
         crate::collection::validate(&out, &cat).unwrap();
+    }
+
+    #[test]
+    fn crew_ship_harnesses_merge_max_rank_and_use_exact_integer_thresholds() {
+        let catalog = crate::collection::catalog().unwrap();
+        let plexus = "/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness";
+        let excal = "/Lotus/Powersuits/Excalibur/Excalibur";
+        let raw = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "XPInfo": [
+                {"ItemType": excal, "XP": 899_999}
+            ],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "CrewShipHarnesses": [
+                {"ItemType": plexus, "XP": 0},
+                {"ItemType": plexus, "XP": 900_000},
+                {"ItemType": plexus}
+            ]
+        });
+        let snap = from_value(&raw, &catalog, None, "test", "2026-12-08T12:00:00Z").unwrap();
+        assert_eq!(snap.ranks.get(excal).copied(), Some(29));
+        assert_eq!(snap.ranks.get(plexus).copied(), Some(30));
+
+        let mut bad = raw.clone();
+        bad["CrewShipHarnesses"] = json!([{"ItemType": plexus, "XP": "bad"}]);
+        assert_eq!(
+            from_value(&bad, &catalog, None, "test", "2026-12-08T12:00:00Z")
+                .err()
+                .expect("expected Err"),
+            "ERR::INV_MASTERY_XP_INVALID"
+        );
     }
 }

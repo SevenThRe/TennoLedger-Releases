@@ -429,6 +429,7 @@ def test_server_bearer_auth_and_text_length_and_cache_header() -> None:
 @pytest.mark.asyncio
 async def test_server_concurrency_semaphore_caps_parallel_syntheses() -> None:
     import asyncio
+
     import httpx
 
     active = 0
@@ -553,6 +554,7 @@ def test_server_rejects_request_body_over_64kib_with_413() -> None:
 @pytest.mark.asyncio
 async def test_server_reports_accurate_per_request_cache_header_under_concurrency() -> None:
     import asyncio
+
     from httpx import ASGITransport, AsyncClient
 
     cfg = _make_config(backend="mock")
@@ -594,3 +596,190 @@ async def test_server_reports_accurate_per_request_cache_header_under_concurrenc
             assert resp_hit.status_code == 200
             assert resp_miss.headers.get("X-Ordis-Cache") == "MISS"
             assert resp_hit.headers.get("X-Ordis-Cache") == "HIT"
+
+
+@pytest.mark.asyncio
+async def test_server_cache_hit_bypasses_semaphore_and_stream_releases_semaphore_before_yield() -> None:
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    class _BlockingOnceBackend:
+        name = "blocking-once"
+
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.calls: list[str] = []
+
+        async def synthesize(
+            self,
+            text: str,
+            mode: VoiceMode,
+            *,
+            sample_rate: int = 24000,
+        ) -> AudioBuffer:
+            self.calls.append(text)
+            if text.startswith("Slow block"):
+                self.started.set()
+                await self.release.wait()
+            samples = np.zeros(int(sample_rate * 0.05), dtype=np.float32)
+            return AudioBuffer(samples=samples, sample_rate=sample_rate)
+
+        async def aclose(self) -> None:
+            return None
+
+    backend = _BlockingOnceBackend()
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, backend=backend, max_concurrent=1)
+
+    async with app.router.lifespan_context(app):
+        pipeline = app.state.pipeline
+        await pipeline.synthesize_wav("Prewarmed wav line.")
+        _ = [f async for f in pipeline.synthesize_stream("Prewarmed stream line.")]
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            slow_task = asyncio.create_task(
+                client.post("/api/synthesize", json={"text": "Slow block line."})
+            )
+            await asyncio.wait_for(backend.started.wait(), timeout=2.0)
+
+            # While semaphore(1) is saturated by slow_task, both /api/synthesize and /api/synthesize/stream
+            # cache HITs must complete without waiting on synth_semaphore.
+            hit_wav = await asyncio.wait_for(
+                client.post("/api/synthesize", json={"text": "Prewarmed wav line."}),
+                timeout=1.0,
+            )
+            assert hit_wav.status_code == 200
+            assert hit_wav.headers.get("X-Ordis-Cache") == "HIT"
+
+            hit_stream = await asyncio.wait_for(
+                client.post("/api/synthesize/stream", json={"text": "Prewarmed stream line."}),
+                timeout=1.0,
+            )
+            assert hit_stream.status_code == 200
+            assert len([ln for ln in hit_stream.text.splitlines() if ln.strip()]) >= 1
+
+            backend.release.set()
+            slow_resp = await asyncio.wait_for(slow_task, timeout=2.0)
+            assert slow_resp.status_code == 200
+
+            # Open streaming response and pause before consuming all lines: semaphore is ALREADY released after segment 0.
+            async with client.stream(
+                "POST",
+                "/api/synthesize/stream",
+                json={"text": "Stream segment one. Stream segment two.", "max_chars": 20},
+            ) as stream_resp:
+                assert stream_resp.status_code == 200
+                line_iter = stream_resp.aiter_lines()
+                first_line = await asyncio.wait_for(anext(line_iter), timeout=1.0)
+                assert json.loads(first_line)["index"] == 0
+                assert app.state.synth_semaphore._value == 1
+
+                other_resp = await asyncio.wait_for(
+                    client.post("/api/synthesize", json={"text": "Concurrent non-blocked line."}),
+                    timeout=1.0,
+                )
+                assert other_resp.status_code == 200
+                second_line = await asyncio.wait_for(anext(line_iter), timeout=1.0)
+                assert json.loads(second_line)["index"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pipeline_shared_byte_cap_evicts_across_wav_and_stream_and_aclose_guards_reuse() -> None:
+    from ordis_voice.pipeline import VoicePipeline
+    from ordis_voice.tts import MockTTSBackend
+
+    class _ExternalBackend(MockTTSBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    ext = _ExternalBackend()
+    cfg = _make_config(backend="mock", sample_rate=16000)
+    # 30 KiB cap holds 1 short WAV entry (~21 KiB), forcing cross-cache LRU eviction on the stream entry.
+    pipeline = VoicePipeline(cfg, backend=ext, cache_size=16, max_cache_bytes=30_000)
+    wav_one = await pipeline.synthesize_wav("Short clip one.")
+    assert pipeline.cache_stats()["bytes"] == len(wav_one)
+    assert pipeline.cache_stats()["wav_entries"] == 1
+
+    _frames = [f async for f in pipeline.synthesize_stream("Short stream clip.", max_chars=40)]
+    stats = pipeline.cache_stats()
+    assert stats["bytes"] <= stats["max_bytes"]
+    assert stats["wav_entries"] == 0
+    assert stats["stream_entries"] == 1
+
+    # aclose() must mark _closed = True even when _owns_backend is False, while keeping external backend open.
+    await pipeline.aclose()
+    assert ext.closed is False
+    with pytest.raises(RuntimeError):
+        await pipeline.synthesize("after close")
+    with pytest.raises(RuntimeError):
+        await pipeline.synthesize_wav("after close")
+    with pytest.raises(RuntimeError):
+        async for _ in pipeline.synthesize_stream("after close"):
+            pass
+
+    # Explicit close_backend=True still closes injected backend once.
+    await pipeline.aclose(close_backend=True)
+    assert ext.closed is True
+
+
+def test_server_redacts_urls_secrets_and_paths_in_tts_error_responses() -> None:
+    class _LeakingErrorBackend:
+        name = "leaking"
+
+        async def synthesize(
+            self,
+            text: str,
+            mode: VoiceMode,
+            *,
+            sample_rate: int = 24000,
+        ) -> AudioBuffer:
+            raise TTSError(
+                r"Failed POST https://alice:pass123@tts.internal.local:8443/v1/tts?api_key=sk-secret-key-9988 "
+                r"Bearer tok_secret_556677 reading C:\Users\Alice\voices\ref.wav and /home/alice/weights/model.pth"
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, backend=_LeakingErrorBackend())
+    with TestClient(app) as client:
+        resp_wav = client.post("/api/synthesize", json={"text": "Hello Ordis."})
+        assert resp_wav.status_code == 502
+        detail_wav = resp_wav.json()["detail"]
+        for leaked in [
+            "alice:pass123",
+            "tts.internal.local",
+            "sk-secret-key-9988",
+            "tok_secret_556677",
+            r"C:\Users\Alice",
+            "/home/alice/weights/model.pth",
+        ]:
+            assert leaked not in detail_wav, f"leaked {leaked} in {detail_wav}"
+        assert "[REDACTED_URL]" in detail_wav
+        assert "[REDACTED_PATH]" in detail_wav
+
+        resp_stream = client.post("/api/synthesize/stream", json={"text": "Hello Ordis."})
+        assert resp_stream.status_code == 200
+        err_frame = json.loads(resp_stream.text.splitlines()[0])
+        assert err_frame["type"] == "error"
+        detail_stream = err_frame["detail"]
+        for leaked in [
+            "alice:pass123",
+            "tts.internal.local",
+            "sk-secret-key-9988",
+            "tok_secret_556677",
+            r"C:\Users\Alice",
+            "/home/alice/weights/model.pth",
+        ]:
+            assert leaked not in detail_stream, f"leaked {leaked} in {detail_stream}"
+        assert "[REDACTED_URL]" in detail_stream
+        assert "[REDACTED_PATH]" in detail_stream
+

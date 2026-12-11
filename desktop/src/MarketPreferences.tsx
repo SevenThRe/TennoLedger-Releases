@@ -34,10 +34,11 @@ import {
 import './marketBulk.css';
 
 export function useMarketPreferences(){
+ const {i18n}=useTranslation();
  const read=()=>{try{return parseMarketPreferences(localStorage.getItem(marketPreferenceKey));}catch{return parseMarketPreferences(null);}};
  const [preferences,setPreferences]=useState(read),[error,setError]=useState('');
  useEffect(()=>{const reload=()=>setPreferences(read()),storage=(e:StorageEvent)=>{if(e.key===marketPreferenceKey||e.key===null)reload();};window.addEventListener(marketPreferenceEvent,reload);window.addEventListener('storage',storage);return()=>{window.removeEventListener(marketPreferenceEvent,reload);window.removeEventListener('storage',storage);};},[]);
- function update(patch:Partial<MarketPreferences>){try{const cur=read();const next={...cur,...patch,reprice:patch.reprice?{...cur.reprice,...patch.reprice}:cur.reprice};localStorage.setItem(marketPreferenceKey,JSON.stringify(next));setPreferences(next);setError('');window.dispatchEvent(new Event(marketPreferenceEvent));}catch{setError('市场偏好保存失败');}}
+ function update(patch:Partial<MarketPreferences>){try{const cur=read();const next={...cur,...patch,reprice:patch.reprice?{...cur.reprice,...patch.reprice}:cur.reprice};localStorage.setItem(marketPreferenceKey,JSON.stringify(next));setPreferences(next);setError('');window.dispatchEvent(new Event(marketPreferenceEvent));}catch{setError(i18n?.language?.startsWith('en')?'Failed to save market preferences':'市场偏好保存失败');}}
  return {preferences,update,error};
 }
 
@@ -142,6 +143,7 @@ export default function MarketPreferences(){
  const formatErr=(e:unknown)=>localizeBackendError(e,en?'en':'zh');
 
  const handleModeSelect=async(nextMode:'official'|'custom')=>{
+  const prevMode=feedMode;
   setFeedMode(nextMode);
   setFeedError('');
   setFeedMessage('');
@@ -155,6 +157,7 @@ export default function MarketPreferences(){
     });
     setFeedStatus(st);
    }catch(e){
+    setFeedMode(prevMode);
     setFeedError(formatErr(e));
    }finally{
     setFeedBusy(false);
@@ -211,13 +214,15 @@ export default function MarketPreferences(){
   setFeedError('');
   setFeedMessage('');
   try{
+   const draft=customUrlDraft.trim();
+   const clearUrl=(draft&&!draft.startsWith('tlpair1_')?draft:(feedStatus?.customUrl||'').trim())||null;
    const st=await invoke<PriceFeedStatusDto>('market_price_feed_clear_key',{
-    url:customUrlDraft.trim()||null,
+    url:clearUrl,
    });
    setFeedStatus(st);
    setAuthKeyDraft('');
    setGeneratedKey('');
-   setFeedMessage(L('密钥已清除','Key cleared'));
+   setFeedMessage(L('密钥与服务器指纹已清除','Key and server pin cleared'));
   }catch(e){
    setFeedError(formatErr(e));
   }finally{
@@ -340,7 +345,7 @@ export default function MarketPreferences(){
    ?(en?`${srcLabel} · ${count.toLocaleString()} items`:`${srcLabel} · ${count.toLocaleString()} 项`)
    :srcLabel;
  })();
- const logout=async()=>{setBusy(true);setActionError('');try{await invoke('market_logout');sessionChanged();}catch(e){setActionError(String(e));}finally{setBusy(false);}};
+ const logout=async()=>{setBusy(true);setActionError('');try{await invoke('market_logout');sessionChanged();}catch(e){setActionError(formatErr(e));}finally{setBusy(false);}};
  const updateReprice=(patch:Partial<MarketRepriceStrategy>)=>update({reprice:{...p.reprice,...patch}});
  const delayOptions=AUTO_TRADE_DELAY_OPTIONS.map(sec=>[
   String(sec),
@@ -469,14 +474,14 @@ export default function MarketPreferences(){
         >
          {L('一键生成','Generate')}
         </button>
-        {feedStatus?.hasAuthKey&&(
+        {(feedStatus?.hasAuthKey||feedStatus?.pqcEnabled||feedStatus?.hasPinnedTlsCa)&&(
          <button
           type="button"
           className="marketRepriceMiniBtn"
           disabled={!native||feedBusy}
           onClick={()=>void clearFeedKey()}
          >
-          {L('清除','Clear')}
+          {feedStatus?.hasAuthKey?L('清除','Clear'):L('重置指纹','Reset pin')}
          </button>
         )}
        </div>

@@ -747,4 +747,24 @@ class AutoTests(unittest.TestCase):
         ]
         self.assertEqual([c['itemId'] for c in reward_cards(symmetric_two, aliases, 2560, 1440, menu_scale=full)], ['vadarya_barrel', 'vadarya_barrel'])
 
+    def test_archwing_markup_stripped_and_nested_part_aliases_resolve(self):
+        aliases = Aliases([
+            dict(
+                id='odonata_prime',
+                name='<ARCHWING> Odonata Prime',
+                zh='<ARCHWING> 远古苍穹 Prime',
+                recipe={'parts': [{'itemId': 'od_bp'}, {'itemId': 'od_harness'}]},
+            ),
+            dict(id='od_bp', name='<ARCHWING> Blueprint', zh=''),
+            dict(id='od_harness', name='Harness', zh='外甲', recipe={'parts': [{'itemId': 'od_harness_bp'}]}),
+            dict(id='od_harness_bp', name='Harness Blueprint', zh='外甲蓝图'),
+            dict(id='imperator', name='Archwing Imperator', zh='凯旋将军'),
+        ])
+        self.assertEqual(aliases.exact('Odonata Prime'), 'odonata_prime')
+        self.assertEqual(aliases.exact('远古苍穹 Prime'), 'odonata_prime')
+        self.assertEqual(aliases.exact('Imperator'), 'imperator')
+        self.assertEqual(aliases.exact_reward('Odonata Prime Blueprint'), 'od_bp')
+        self.assertEqual(aliases.exact_reward('远古苍穹 Prime 蓝图'), 'od_bp')
+        self.assertEqual(aliases.exact_reward('Odonata Prime Harness Blueprint'), 'od_harness_bp')
+
 if __name__=='__main__': unittest.main()

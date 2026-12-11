@@ -315,10 +315,32 @@ export function createReleaseControlServer(options = {}) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
-        const rel = validateReleaseSubmission(await readJsonBody(req));
+        const body = await readJsonBody(req);
+        const rel = validateReleaseSubmission(body);
         const nowIso = new Date(nowFn()).toISOString();
         const existing = getReleaseByCvStmt.get(rel.channel, rel.version);
         const id = existing ? existing.id : randomUUID();
+        const explicitHalted = Object.hasOwn(body, 'halted') && typeof body.halted === 'boolean';
+        let halted = explicitHalted
+          ? rel.halted
+          : Boolean(existing && existing.halted === 1);
+        let haltReason = explicitHalted
+          ? rel.haltReason
+          : existing && existing.halted === 1
+            ? String(existing.halt_reason ?? '')
+            : '';
+        if (!halted && !explicitHalted && existing) {
+          const ks = evaluateKillSwitch({
+            sessions: existing.sessions,
+            crashes: existing.crashes,
+            minSessions: rel.minSessions,
+            maxCrashRate: rel.maxCrashRate,
+          });
+          if (ks.triggered) {
+            halted = true;
+            haltReason = `auto_crash_rate_exceeded (${(ks.crashRate * 100).toFixed(2)}% > ${(ks.maxCrashRate * 100).toFixed(2)}%)`;
+          }
+        }
 
         upsertReleaseStmt.run(
           id,
@@ -331,8 +353,8 @@ export function createReleaseControlServer(options = {}) {
           rel.notes,
           rel.minSessions,
           rel.maxCrashRate,
-          rel.halted ? 1 : 0,
-          rel.haltReason,
+          halted ? 1 : 0,
+          haltReason,
           existing ? existing.created_at : nowIso,
           nowIso,
         );
@@ -565,6 +587,20 @@ export function createReleaseControlServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const cliAdminToken = String(process.env.RELEASE_ADMIN_TOKEN ?? '').trim();
+  if (cliAdminToken.length < 32) {
+    process.stderr.write(
+      '[release-control] RELEASE_ADMIN_TOKEN must be at least 32 characters in CLI mode.\n',
+    );
+    process.exit(1);
+  }
+  const cliSigningPem = String(process.env.CONTROL_SIGNING_PRIVATE_KEY_PEM ?? '').trim();
+  if (!cliSigningPem) {
+    process.stderr.write(
+      '[release-control] CONTROL_SIGNING_PRIVATE_KEY_PEM is required in CLI mode.\n',
+    );
+    process.exit(1);
+  }
   const host = process.env.HOST ?? '127.0.0.1';
   const port = parsePositiveInt(process.env.PORT, 8797, { min: 1, max: 65535 });
   const server = createReleaseControlServer({

@@ -29,6 +29,7 @@ import {
 } from '../services/market-edge/model.mjs';
 import {
   buildDeltaManifest,
+  canonicalJson,
   computeCatalogDiff,
   signManifestPayload,
 } from '../services/refpack-pipeline/model.mjs';
@@ -36,7 +37,18 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_USER_AGENT = 'TennoLedger-StaticDataFeed/1.0 (+https://github.com/SevenThRe/TennoLedger-Releases)';
 const WFM_ITEMS_URL = 'https://api.warframe.market/v2/items';
-const WFM_ORDERS_TOP_URL = slug => `https://api.warframe.market/v2/orders/item/${encodeURIComponent(slug)}/top`;
+const WFM_ORDERS_TOP_URL = (slug, meta = null) => {
+  const base = `https://api.warframe.market/v2/orders/item/${encodeURIComponent(slug)}/top`;
+  const params = new URLSearchParams();
+  if (meta && meta.maxRank !== null && meta.maxRank !== undefined) {
+    params.set('rank', '0');
+  }
+  if (meta && meta.hasIntact) {
+    params.set('subtype', 'intact');
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+};
 const MAX_HISTORY_DAYS = 365;
 const MAX_PREV_SNAPSHOT_ITEM_AGE_MS = 24 * 3_600_000;
 
@@ -194,12 +206,12 @@ export function buildMarketStaticFeed({
     const sellStats = computeAntiManipulationStats(sellPrices);
     const buyStats = computeAntiManipulationStats(buyPrices);
     const quote = calculateOrderbookQuote(rawOrders);
-    if (sellStats.median === null && buyStats.median === null && quote.price === null) continue;
+    if (quote.price === null || !(quote.sampleCount > 0)) continue;
 
     const meta = itemsMeta[slug] ?? {};
-    const medianPlat = quote.fairPrice ?? sellStats.median ?? buyStats.median;
-    const lowestAsk = quote.minimumSell ?? sellStats.min;
-    const highestBid = quote.credibleTopBid ?? buyStats.max;
+    const medianPlat = quote.fairPrice ?? quote.price;
+    const lowestAsk = quote.minimumSell;
+    const highestBid = quote.credibleTopBid ?? quote.maximumBuy;
     const spread =
       lowestAsk !== null && highestBid !== null ? Number((lowestAsk - highestBid).toFixed(2)) : null;
 
@@ -208,11 +220,11 @@ export function buildMarketStaticFeed({
       name: meta.name ?? items[slug]?.name ?? slug,
       ducats: parseOptionalFiniteNumber(meta.ducats) ?? parseOptionalFiniteNumber(items[slug]?.ducats),
       medianPlat,
-      meanPlat: quote.price ?? sellStats.mean ?? buyStats.mean,
+      meanPlat: quote.price,
       lowestAsk,
       highestBid,
       spread,
-      sellCount: sellPrices.length,
+      sellCount: quote.sampleCount,
       buyCount: buyPrices.length,
       outliersRemoved: sellStats.outliersRemoved,
       manipulationRisk: sellStats.manipulationRisk,
@@ -364,7 +376,11 @@ export async function fetchLiveWfmBatch({
     const name = item?.i18n?.en?.name ?? slug;
     const ducats = parseOptionalFiniteNumber(item?.ducats);
     const tags = Array.isArray(item?.tags) ? item.tags : [];
-    itemsMeta[slug] = { name, ducats, tags };
+    const maxRank = Number.isInteger(item?.maxRank) ? item.maxRank : null;
+    const hasIntact =
+      Array.isArray(item?.subtypes) &&
+      item.subtypes.some(s => String(s).trim().toLowerCase() === 'intact');
+    itemsMeta[slug] = { name, ducats, tags, maxRank, hasIntact };
     const tier = classifyCatalogTier({ slug, ducats, tags }, requiredSlugs);
     if (tier === 0) tier0.push(slug);
     else if (tier === 1) tier1.push(slug);
@@ -392,7 +408,7 @@ export async function fetchLiveWfmBatch({
     const slug = selected[i];
     if (i > 0 && delayMs > 0) await sleep(delayMs);
     try {
-      const resp = await fetchJsonWithTimeout(WFM_ORDERS_TOP_URL(slug), { fetchImpl });
+      const resp = await fetchJsonWithTimeout(WFM_ORDERS_TOP_URL(slug, itemsMeta[slug]), { fetchImpl });
       const sell = Array.isArray(resp?.data?.sell) ? resp.data.sell : [];
       const buy = Array.isArray(resp?.data?.buy) ? resp.data.buy : [];
       ordersBySlug[slug] = [
@@ -457,8 +473,8 @@ function signManifestPayloadPqc(manifestObj, pqcSigningKeyPem) {
   const pubSpki = createPublicKey(privKey).export({ type: 'spki', format: 'der' });
   const rawPub = Buffer.from(pubSpki).subarray(pubSpki.length - ML_DSA_65_RAW_PUB_BYTES);
   const keyId = computePqcKeyId(rawPub);
-  const canonicalJson = JSON.stringify(manifestObj);
-  const msg = Buffer.from(`TL-MANIFEST-PQC-V1|${canonicalJson}`, 'utf8');
+  const canonical = canonicalJson(manifestObj);
+  const msg = Buffer.from(`TL-MANIFEST-PQC-V1|${canonical}`, 'utf8');
   const sig = cryptoSign(null, msg, privKey);
   return {
     alg: 'ML-DSA-65',

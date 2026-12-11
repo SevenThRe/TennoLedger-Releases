@@ -2,7 +2,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -38,23 +38,30 @@ fn stamp(t: i64) -> String {
         .unwrap_or(chrono::DateTime::UNIX_EPOCH)
         .to_rfc3339()
 }
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn task_err(e: impl std::fmt::Display) -> String {
+    crate::i18n_error::with_detail("PRICE_ENGINE_TASK_FAILED", e)
+}
+fn db_lock_err(_: impl std::fmt::Display) -> String {
+    crate::i18n_error::code("DB_LOCK_FAILED")
+}
+fn http_err(e: impl std::fmt::Display) -> String {
+    crate::i18n_error::with_detail("PRICE_ENGINE_HTTP_FAILED", e)
 }
 
 fn read_bounded_json_reader(reader: impl Read, content_length: Option<u64>) -> Result<Value, String> {
     if content_length.is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
-        return Err("WM response too large".into());
+        return Err(crate::i18n_error::code("MARKET_RESPONSE_TOO_LARGE"));
     }
     let mut bytes = Vec::new();
     reader
         .take((MAX_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(err)?;
+        .map_err(|_| crate::i18n_error::code("MARKET_RESPONSE_READ_FAILED"))?;
     if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("WM response too large".into());
+        return Err(crate::i18n_error::code("MARKET_RESPONSE_TOO_LARGE"));
     }
-    serde_json::from_slice(&bytes).map_err(err)
+    serde_json::from_slice(&bytes)
+        .map_err(|_| crate::i18n_error::code("MARKET_RESPONSE_INVALID_JSON"))
 }
 
 fn read_bounded_json(response: reqwest::blocking::Response) -> Result<Value, String> {
@@ -260,10 +267,12 @@ fn round_price(price: f64) -> f64 {
     (price * 100.).round() / 100.
 }
 
-// Explicit base variant: unranked, intact requiem mods, empty stars, no subtype.
+// Explicit base variant: unranked, intact requiem mods, empty stars, null/empty/intact subtype.
 // Other variants stay in the existing interactive order composer, never pollute base valuations.
 pub fn calculate(data: &Value) -> Result<Value, String> {
-    let orders = data.as_array().ok_or("Invalid WM orders array")?;
+    let orders = data
+        .as_array()
+        .ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))?;
     let mut ingame_sell: BTreeMap<String, SellSample> = BTreeMap::new();
     let mut online_sell: BTreeMap<String, SellSample> = BTreeMap::new();
     let mut offline_sell: BTreeMap<String, f64> = BTreeMap::new();
@@ -288,9 +297,14 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
         {
             continue;
         }
-        if o.get("subtype").is_some_and(|v| !v.is_null())
-            || o.get("charges")
-                .is_some_and(|v| !v.is_null() && v.as_u64() != Some(3))
+        if o.get("subtype").is_some_and(|v| {
+            !v.is_null()
+                && !v
+                    .as_str()
+                    .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("intact"))
+        }) || o
+            .get("charges")
+            .is_some_and(|v| !v.is_null() && v.as_u64() != Some(3))
         {
             continue;
         }
@@ -458,15 +472,17 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
 }
 
 pub fn normalize_top_orders_payload(top: &Value) -> Result<Value, String> {
-    let obj = top.as_object().ok_or("Invalid WM top orders payload")?;
+    let obj = top
+        .as_object()
+        .ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))?;
     let sell = obj
         .get("sell")
         .and_then(Value::as_array)
-        .ok_or("Missing WM top sell orders array")?;
+        .ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))?;
     let buy = obj
         .get("buy")
         .and_then(Value::as_array)
-        .ok_or("Missing WM top buy orders array")?;
+        .ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))?;
     let mut combined = Vec::with_capacity(sell.len() + buy.len());
     for (side, rows) in [("sell", sell), ("buy", buy)] {
         for row in rows {
@@ -1427,11 +1443,11 @@ mod tests {
             Some((MAX_RESPONSE_BYTES + 1) as u64)
         )
         .unwrap_err()
-        .contains("too large"));
+        .contains("MARKET_RESPONSE_TOO_LARGE"));
         let large = vec![b' '; MAX_RESPONSE_BYTES + 1];
         assert!(read_bounded_json_reader(&large[..], None)
             .unwrap_err()
-            .contains("too large"));
+            .contains("MARKET_RESPONSE_TOO_LARGE"));
     }
 
     #[test]
@@ -1886,6 +1902,7 @@ mod tests {
 pub struct PriceEngine {
     db: Mutex<Connection>,
     active: Mutex<HashSet<(String, String)>>,
+    active_platforms: Mutex<BTreeSet<String>>,
     stop: AtomicBool,
     client: reqwest::blocking::Client,
     revision: AtomicU64,
@@ -1899,6 +1916,19 @@ pub struct PriceEngine {
     feed_wake: Arc<(Mutex<u64>, Condvar)>,
 }
 impl PriceEngine {
+    fn track_platform(&self, platform: &str) {
+        if ["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
+            if let Ok(mut set) = self.active_platforms.lock() {
+                set.insert(platform.to_string());
+            }
+        }
+    }
+    fn tracked_platforms(&self) -> Vec<String> {
+        self.active_platforms
+            .lock()
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_else(|_| vec!["pc".to_string()])
+    }
     pub fn set_notifier(&self, callback: impl Fn() + Send + Sync + 'static) {
         if let Ok(mut slot) = self.notifier.lock() {
             *slot = Some(Box::new(callback));
@@ -2013,9 +2043,9 @@ impl PriceEngine {
         }
     }
     pub fn open(path: &Path) -> Result<Arc<Self>, String> {
-        let mut db = Connection::open(path).map_err(err)?;
-        db.busy_timeout(Duration::from_secs(2)).map_err(err)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE INDEX IF NOT EXISTS idx_price_quotes_due ON price_quotes(platform, next_due, priority DESC, required DESC); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
+        let mut db = Connection::open(path).map_err(task_err)?;
+        db.busy_timeout(Duration::from_secs(2)).map_err(task_err)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE INDEX IF NOT EXISTS idx_price_quotes_due ON price_quotes(platform, next_due, priority DESC, required DESC); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(task_err)?;
         let signature = seed_signature();
         let stored_signature: Option<String> = db
             .query_row(
@@ -2024,10 +2054,10 @@ impl PriceEngine {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(err)?;
+            .map_err(task_err)?;
         let catalog_non_empty: bool = db
             .query_row("SELECT EXISTS(SELECT 1 FROM price_catalog)", [], |r| r.get(0))
-            .map_err(err)?;
+            .map_err(task_err)?;
         let mut seeded = false;
         let guard_rev: Option<String> = db
             .query_row(
@@ -2036,21 +2066,21 @@ impl PriceEngine {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(err)?;
+            .map_err(task_err)?;
         if guard_rev.as_deref() != Some("v1") {
-            let tx = db.transaction().map_err(err)?;
+            let tx = db.transaction().map_err(task_err)?;
             tx.execute(
                 "UPDATE price_quotes SET fetched=NULL, quote=NULL, next_due=0 \
                  WHERE quote IS NOT NULL AND COALESCE(CAST(json_extract(quote, '$.sampleCount') AS INTEGER), 0) <= 2",
                 [],
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
             tx.execute(
                 "INSERT OR REPLACE INTO price_meta VALUES('thin_bot_guard_rev','v1')",
                 [],
             )
-            .map_err(err)?;
-            tx.commit().map_err(err)?;
+            .map_err(task_err)?;
+            tx.commit().map_err(task_err)?;
             seeded = true;
         }
         let depth_rev: Option<String> = db
@@ -2060,20 +2090,20 @@ impl PriceEngine {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(err)?;
+            .map_err(task_err)?;
         if depth_rev.as_deref() != Some("v1") {
-            let tx = db.transaction().map_err(err)?;
+            let tx = db.transaction().map_err(task_err)?;
             tx.execute(
                 "UPDATE price_quotes SET next_due=0 WHERE quote IS NOT NULL",
                 [],
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
             tx.execute(
                 "INSERT OR REPLACE INTO price_meta VALUES('depth_clearing_rev','v1')",
                 [],
             )
-            .map_err(err)?;
-            tx.commit().map_err(err)?;
+            .map_err(task_err)?;
+            tx.commit().map_err(task_err)?;
             seeded = true;
         }
         let cold_bot_rev: Option<String> = db
@@ -2083,49 +2113,58 @@ impl PriceEngine {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(err)?;
+            .map_err(task_err)?;
         if cold_bot_rev.as_deref() != Some("v1") {
-            let tx = db.transaction().map_err(err)?;
+            let tx = db.transaction().map_err(task_err)?;
             tx.execute(
                 "UPDATE price_quotes SET fetched=NULL, quote=NULL, next_due=0 WHERE quote IS NOT NULL",
                 [],
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
             tx.execute("DELETE FROM price_observations", [])
-                .map_err(err)?;
+                .map_err(task_err)?;
             tx.execute(
                 "INSERT OR REPLACE INTO price_meta VALUES('cold_mod_bot_guard_rev','v1')",
                 [],
             )
-            .map_err(err)?;
-            tx.commit().map_err(err)?;
+            .map_err(task_err)?;
+            tx.commit().map_err(task_err)?;
             seeded = true;
         }
         if stored_signature.as_deref() != Some(signature.as_str()) || !catalog_non_empty {
-            let transaction = db.transaction().map_err(err)?;
-            let seed: Value = serde_json::from_str(SEED_WM_PRICES).map_err(err)?;
-            for row in seed["rows"].as_array().ok_or("Invalid seed catalog")? {
+            let transaction = db.transaction().map_err(task_err)?;
+            let seed: Value = serde_json::from_str(SEED_WM_PRICES).map_err(|e| {
+                crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", e)
+            })?;
+            for row in seed["rows"].as_array().ok_or_else(|| {
+                crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", "rows")
+            })? {
                 transaction
                     .execute(
                         "INSERT OR IGNORE INTO price_catalog VALUES(?1,?2)",
                         params![row["slug"].as_str(), row.to_string()],
                     )
-                    .map_err(err)?;
+                    .map_err(task_err)?;
             }
-            let relics: Value = serde_json::from_str(SEED_RELIC_CATALOG).map_err(err)?;
-            for relic in relics["items"].as_array().ok_or("Invalid relic catalog")? {
-                for reward in relic["rewards"]
-                    .as_array()
-                    .ok_or("Invalid reward catalog")?
-                {
+            let relics: Value = serde_json::from_str(SEED_RELIC_CATALOG).map_err(|e| {
+                crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", e)
+            })?;
+            for relic in relics["items"].as_array().ok_or_else(|| {
+                crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", "relics")
+            })? {
+                for reward in relic["rewards"].as_array().ok_or_else(|| {
+                    crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", "rewards")
+                })? {
                     if let Some(slug) = reward["marketSlug"].as_str() {
-                        transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(err)?;
+                        transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(task_err)?;
                     }
                 }
             }
             // Pre-register Prime sets as low-priority background targets (required=0)
             // so overlay set prices warm naturally without inflating coverage.required.
-            let sets: Value = serde_json::from_str(SEED_INVENTORY_SETS).map_err(err)?;
+            let sets: Value = serde_json::from_str(SEED_INVENTORY_SETS).map_err(|e| {
+                crate::i18n_error::with_detail("PRICE_ENGINE_SEED_INVALID", e)
+            })?;
             if let Some(set_rows) = sets["sets"].as_array() {
                 for set in set_rows {
                     if let Some(slug) = set["slug"].as_str() {
@@ -2134,25 +2173,27 @@ impl PriceEngine {
                                 "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
                                 [slug],
                             )
-                            .map_err(err)?;
+                            .map_err(task_err)?;
                     }
                 }
             }
             // Seed only same-algorithm observations, preserving their actual timestamps.
-            for row in seed["rows"].as_array().unwrap() {
-                if row["algorithm"] != ALGORITHM {
-                    continue;
-                }
-                if let Some(t) = row["priceFetchedAt"]
-                    .as_str()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|t| t.timestamp())
-                {
-                    if t > now() || now() - t > 86400 {
+            if let Some(seed_rows) = seed["rows"].as_array() {
+                for row in seed_rows {
+                    if row["algorithm"] != ALGORITHM {
                         continue;
                     }
-                    let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
-                    transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(err)?;
+                    if let Some(t) = row["priceFetchedAt"]
+                        .as_str()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .map(|t| t.timestamp())
+                    {
+                        if t > now() || now() - t > 86400 {
+                            continue;
+                        }
+                        let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
+                        transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(task_err)?;
+                    }
                 }
             }
             transaction
@@ -2160,9 +2201,19 @@ impl PriceEngine {
                     "INSERT OR REPLACE INTO price_meta VALUES('seed_signature',?1)",
                     [&signature],
                 )
-                .map_err(err)?;
-            transaction.commit().map_err(err)?;
+                .map_err(task_err)?;
+            transaction.commit().map_err(task_err)?;
             seeded = true;
+        }
+        let mut initial_platforms = BTreeSet::from(["pc".to_string()]);
+        if let Ok(mut stmt) = db.prepare("SELECT DISTINCT platform FROM price_quotes") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for p in rows.flatten() {
+                    if ["pc", "ps4", "xbox", "switch", "mobile"].contains(&p.as_str()) {
+                        initial_platforms.insert(p);
+                    }
+                }
+            }
         }
         let client = reqwest::blocking::Client::builder()
             .https_only(true)
@@ -2171,11 +2222,12 @@ impl PriceEngine {
             .connect_timeout(Duration::from_secs(3))
             .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
             .build()
-            .map_err(err)?;
+            .map_err(http_err)?;
         let app_dir = path.parent().map(Path::to_path_buf);
         let engine = Arc::new(Self {
             db: Mutex::new(db),
             active: Mutex::new(HashSet::new()),
+            active_platforms: Mutex::new(initial_platforms),
             stop: AtomicBool::new(false),
             client,
             revision: AtomicU64::new(if seeded { 1 } else { 0 }),
@@ -2195,21 +2247,22 @@ impl PriceEngine {
     }
     pub fn request(&self, slug: &str, platform: &str) -> Result<(), String> {
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
-            return Err("Invalid platform".into());
+            return Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"));
         }
         if !valid_catalog_slug(slug) {
-            return Err("Invalid market slug".into());
+            return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
         }
-        let db = self.db.lock().map_err(err)?;
+        self.track_platform(platform);
+        let db = self.db.lock().map_err(db_lock_err)?;
         let exists: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)",
                 [slug],
                 |r| r.get(0),
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
         if !exists {
-            return Err("Unknown market item".into());
+            return Err(crate::i18n_error::code("CATALOG_ITEM_NOT_FOUND"));
         }
         let at = now();
         db.execute(
@@ -2219,23 +2272,24 @@ impl PriceEngine {
              THEN MIN(next_due, ?3) ELSE next_due END",
             params![slug, platform, at],
         )
-        .map_err(err)?;
+        .map_err(task_err)?;
         Ok(())
     }
     pub fn request_many(&self, slugs: &[String], platform: &str) -> Result<(), String> {
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
-            return Err("Invalid platform".into());
+            return Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"));
         }
+        self.track_platform(platform);
         if slugs.is_empty() {
             return Ok(());
         }
         let at = now();
-        let mut db = self.db.lock().map_err(err)?;
-        let tx = db.transaction().map_err(err)?;
+        let mut db = self.db.lock().map_err(db_lock_err)?;
+        let tx = db.transaction().map_err(task_err)?;
         {
             let mut check = tx
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)")
-                .map_err(err)?;
+                .map_err(task_err)?;
             let mut upsert = tx
                 .prepare_cached(
                     "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,1,0) \
@@ -2243,28 +2297,28 @@ impl PriceEngine {
                      next_due=CASE WHEN fetched IS NULL OR fetched <= ?3 - 600 OR next_due <= ?3 \
                      THEN MIN(next_due, ?3) ELSE next_due END",
                 )
-                .map_err(err)?;
+                .map_err(task_err)?;
             for slug in slugs {
                 if !valid_catalog_slug(slug) {
                     continue;
                 }
                 let exists: bool = check
                     .query_row([slug.as_str()], |r| r.get(0))
-                    .map_err(err)?;
+                    .map_err(task_err)?;
                 if !exists {
                     continue;
                 }
                 upsert
                     .execute(params![slug.as_str(), platform, at])
-                    .map_err(err)?;
+                    .map_err(task_err)?;
             }
         }
-        tx.commit().map_err(err)?;
+        tx.commit().map_err(task_err)?;
         Ok(())
     }
     fn job(&self) -> Result<Option<(String, String)>, String> {
-        let mut active = self.active.lock().map_err(err)?;
-        let db = self.db.lock().map_err(err)?;
+        let mut active = self.active.lock().map_err(db_lock_err)?;
+        let db = self.db.lock().map_err(db_lock_err)?;
         let current = now();
         let feed_fresh = db
             .query_row(
@@ -2282,14 +2336,14 @@ impl PriceEngine {
         } else {
             "SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64"
         };
-        let mut statement = db.prepare(sql).map_err(err)?;
+        let mut statement = db.prepare(sql).map_err(task_err)?;
         let rows = statement
             .query_map([current], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
-            .map_err(err)?;
+            .map_err(task_err)?;
         for row in rows {
-            let key = row.map_err(err)?;
+            let key = row.map_err(task_err)?;
             if active.insert(key.clone()) {
                 return Ok(Some(key));
             }
@@ -2385,7 +2439,7 @@ impl PriceEngine {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
-                .map_err(err)?;
+                .map_err(task_err)?;
             if let Some((Some(prev_fetched), Some(prev_quote))) = existing {
                 let prev_age = at - prev_fetched;
                 let prev_valid = (0..=12 * 3600).contains(&prev_age)
@@ -2407,18 +2461,18 @@ impl PriceEngine {
         result: Result<Value, String>,
         at: i64,
     ) -> Result<(), String> {
-        let mut connection = self.db.lock().map_err(err)?;
-        let db = connection.transaction().map_err(err)?;
+        let mut connection = self.db.lock().map_err(db_lock_err)?;
+        let db = connection.transaction().map_err(task_err)?;
         let history: Vec<f64> = if result.is_ok() {
             let mut stmt = db
                 .prepare("SELECT price FROM price_observations WHERE slug=?1 AND platform=?2 AND price IS NOT NULL AND price>0 AND attempted>=?3 AND attempted<=?4 ORDER BY attempted DESC LIMIT 12")
-                .map_err(err)?;
+                .map_err(task_err)?;
             let rows = stmt
                 .query_map(params![slug, platform, at - 72 * 3600, at], |r| r.get::<_, f64>(0))
-                .map_err(err)?;
+                .map_err(task_err)?;
             let mut out = vec![];
             for r in rows {
-                let p = r.map_err(err)?;
+                let p = r.map_err(task_err)?;
                 if p.is_finite() && p > 0. {
                     out.push(p);
                 }
@@ -2448,8 +2502,8 @@ impl PriceEngine {
                             ALGORITHM
                         ],
                     )
-                    .map_err(err)?;
-                    db.execute("UPDATE price_quotes SET fetched=?3,attempted=?3,next_due=?4,quote=?5,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600,stabilized.to_string()]).map_err(err)?;
+                    .map_err(task_err)?;
+                    db.execute("UPDATE price_quotes SET fetched=?3,attempted=?3,next_due=?4,quote=?5,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600,stabilized.to_string()]).map_err(task_err)?;
                 } else {
                     db.execute(
                         "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -2463,8 +2517,8 @@ impl PriceEngine {
                             ALGORITHM
                         ],
                     )
-                    .map_err(err)?;
-                    db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600]).map_err(err)?;
+                    .map_err(task_err)?;
+                    db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600]).map_err(task_err)?;
                 }
             }
             Err(error) => {
@@ -2480,19 +2534,19 @@ impl PriceEngine {
                         ALGORITHM
                     ],
                 )
-                .map_err(err)?;
+                .map_err(task_err)?;
                 let failures: i64 = db
                     .query_row(
                         "SELECT failures FROM price_quotes WHERE slug=?1 AND platform=?2",
                         params![slug, platform],
                         |r| r.get(0),
                     )
-                    .map_err(err)?;
+                    .map_err(task_err)?;
                 let delay = (30_i64 * 2_i64.pow((failures as u32).min(5))).min(900);
-                db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,failures=failures+1,error=?5,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+delay,error]).map_err(err)?;
+                db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,failures=failures+1,error=?5,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+delay,error]).map_err(task_err)?;
             }
         }
-        db.commit().map_err(err)?;
+        db.commit().map_err(task_err)?;
         drop(connection);
         self.bump_revision();
         Ok(())
@@ -2514,7 +2568,7 @@ impl PriceEngine {
     }
     fn fetch_wfm_json(&self, url: String, platform: &str) -> Result<Value, String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
-            return Err("Price engine stopped".into());
+            return Err(crate::i18n_error::code("PRICE_ENGINE_STOPPED"));
         }
         let response = self
             .http_client()
@@ -2523,7 +2577,7 @@ impl PriceEngine {
             .header("Crossplay", "true")
             .header("Language", "en")
             .send()
-            .map_err(err)?;
+            .map_err(http_err)?;
         if response.status().as_u16() == 429 {
             let retry = response
                 .headers()
@@ -2532,18 +2586,21 @@ impl PriceEngine {
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(60);
             crate::wm_rate::backoff(retry);
-            return Err(format!("HTTP 429; retry after {retry}s"));
+            return Err(crate::i18n_error::with_params(
+                "MARKET_HTTP_RATE_LIMITED",
+                json!({ "status": 429, "detail": format!(" (retry after {retry}s)") }),
+            ));
         }
-        let response = response.error_for_status().map_err(err)?;
+        let response = response.error_for_status().map_err(http_err)?;
         let body: Value = read_bounded_json(response)?;
         if body.get("error").is_some_and(|v| !v.is_null()) {
-            return Err("WM error response".into());
+            return Err(crate::i18n_error::code("MARKET_SCHEMA_CHANGED"));
         }
         Ok(body)
     }
     fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
         if !valid_catalog_slug(slug) {
-            return Err("Invalid market slug".into());
+            return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
         }
         let top_url = format!("https://api.warframe.market/v2/orders/item/{slug}/top");
         if let Ok(top_body) = self.fetch_wfm_json(top_url, platform) {
@@ -2559,6 +2616,23 @@ impl PriceEngine {
         let computed = calculate(&body["data"])?;
         crate::price_feed::enqueue_public_refresh_hint(slug, platform);
         Ok(computed)
+    }
+    pub fn clear_feed_key(
+        &self,
+        dir: &Path,
+        base_url: Option<&str>,
+    ) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        let status = {
+            let db = self
+                .db
+                .lock()
+                .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
+            crate::price_feed::clear_saved_auth_key_files(dir, base_url)?;
+            crate::price_feed::clear_custom_sync_meta(&db)?;
+            crate::price_feed::read_status(&db, Some(dir))
+        };
+        self.wake_feed_sync();
+        Ok(status)
     }
     pub fn app_dir(&self) -> Option<&Path> {
         self.app_dir.as_deref()
@@ -2855,6 +2929,19 @@ impl PriceEngine {
             warning,
             at,
         )?;
+        if source_label.starts_with("custom-") {
+            if let Some(inst) = body
+                .get("instanceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO price_meta VALUES('feed_custom_instance',?1)",
+                    [inst],
+                );
+            }
+        }
         tx.commit()
             .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_TASK_FAILED", e))?;
         drop(conn);
@@ -2864,6 +2951,10 @@ impl PriceEngine {
         Ok(applied)
     }
     pub fn sync_feed_once(&self, platform: &str) -> Result<crate::price_feed::PriceFeedStatus, String> {
+        if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
+            return Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"));
+        }
+        self.track_platform(platform);
         let (cfg, custom_since_rev, etags) = {
             let db = self
                 .db
@@ -2881,7 +2972,9 @@ impl PriceEngine {
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(0);
             let mut etags = BTreeMap::new();
-            if let Ok(mut stmt) = db.prepare("SELECT key,value FROM price_meta WHERE key LIKE 'feed_etag:%'") {
+            if let Ok(mut stmt) = db.prepare(
+                "SELECT key,value FROM price_meta WHERE key LIKE 'feed_etag:%' OR key = 'feed_custom_instance'",
+            ) {
                 if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                     for pair in rows.flatten() {
                         etags.insert(pair.0, pair.1);
@@ -3055,7 +3148,17 @@ impl PriceEngine {
                         if let Ok(s) = service.feed_wake.0.lock() {
                             seen_seq = *s;
                         }
-                        let _ = service.sync_feed_once("pc");
+                        let platforms = if cfg.mode == "custom" {
+                            service.tracked_platforms()
+                        } else {
+                            vec!["pc".to_string()]
+                        };
+                        for plat in platforms {
+                            if service.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _ = service.sync_feed_once(&plat);
+                        }
                         last_sync = Instant::now();
                     }
                     let (lock, cvar) = &*service.feed_wake;
@@ -3072,14 +3175,14 @@ impl PriceEngine {
     }
     fn refresh_catalog(&self) -> Result<(), String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
-            return Err("Price engine stopped".into());
+            return Err(crate::i18n_error::code("PRICE_ENGINE_STOPPED"));
         }
         let response = self
             .http_client()
             .get("https://api.warframe.market/v2/items")
             .header("Language", "zh-hans")
             .send()
-            .map_err(err)?;
+            .map_err(http_err)?;
         if response.status().as_u16() == 429 {
             let retry = response
                 .headers()
@@ -3088,17 +3191,20 @@ impl PriceEngine {
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(60);
             crate::wm_rate::backoff(retry);
-            return Err(format!("HTTP 429; retry after {retry}s"));
+            return Err(crate::i18n_error::with_params(
+                "MARKET_HTTP_RATE_LIMITED",
+                json!({ "status": 429, "detail": format!(" (retry after {retry}s)") }),
+            ));
         }
-        let response = response.error_for_status().map_err(err)?;
+        let response = response.error_for_status().map_err(http_err)?;
         let body: Value = read_bounded_json(response)?;
         if body.get("error").is_some_and(|v| !v.is_null()) {
-            return Err("WM error response".into());
+            return Err(crate::i18n_error::code("MARKET_SCHEMA_CHANGED"));
         }
         let rows = body["data"]
             .as_array()
             .filter(|r| r.len() > 100)
-            .ok_or("Invalid WM catalog")?;
+            .ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))?;
         let mut validated = Vec::with_capacity(rows.len());
         for row in rows {
             if let Some(slug) = valid_catalog_row(row) {
@@ -3106,28 +3212,28 @@ impl PriceEngine {
             }
         }
         if validated.len() <= 100 {
-            return Err("Invalid WM catalog".into());
+            return Err(crate::i18n_error::code("MARKET_SCHEMA_CHANGED"));
         }
-        let mut db = self.db.lock().map_err(err)?;
-        let tx = db.transaction().map_err(err)?;
+        let mut db = self.db.lock().map_err(db_lock_err)?;
+        let tx = db.transaction().map_err(task_err)?;
         for (slug, payload) in validated {
             tx.execute(
                 "INSERT OR REPLACE INTO price_catalog VALUES(?1,?2)",
                 params![slug, payload],
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
         }
         tx.execute(
             "DELETE FROM price_observations WHERE attempted<?1",
             [now() - 7 * 86400],
         )
-        .map_err(err)?;
+        .map_err(task_err)?;
         tx.execute(
             "INSERT OR REPLACE INTO price_meta VALUES('catalog_updated',?1)",
             [now().to_string()],
         )
-        .map_err(err)?;
-        tx.commit().map_err(err)?;
+        .map_err(task_err)?;
+        tx.commit().map_err(task_err)?;
         drop(db);
         self.bump_revision();
         Ok(())
@@ -3145,8 +3251,9 @@ impl PriceEngine {
             platform
         };
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
-            return Err("Invalid platform".into());
+            return Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"));
         }
+        self.track_platform(platform);
         let rev = self.revision.load(Ordering::Acquire);
         let at = now();
         if let Ok(cache) = self.snapshot_cache.lock() {
@@ -3156,7 +3263,7 @@ impl PriceEngine {
                 }
             }
         }
-        let db = self.db.lock().map_err(err)?;
+        let db = self.db.lock().map_err(db_lock_err)?;
         let mut statement = db
             .prepare(
                 "SELECT c.data,q.fetched,q.attempted,q.quote,q.error,q.required \
@@ -3164,7 +3271,7 @@ impl PriceEngine {
                  LEFT JOIN price_quotes q ON c.slug=q.slug AND q.platform=?1 \
                  ORDER BY c.slug",
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
         let mut rows = vec![];
         let expected: i64 = db
             .query_row(
@@ -3172,7 +3279,7 @@ impl PriceEngine {
                 [platform],
                 |r| r.get(0),
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
         let (mut found, mut fresh, mut priced, mut failed, mut empty) = (0, 0, 0, 0, 0);
         let records = statement
             .query_map([platform], |r| {
@@ -3185,10 +3292,10 @@ impl PriceEngine {
                     r.get::<_, Option<i64>>(5)?,
                 ))
             })
-            .map_err(err)?;
+            .map_err(task_err)?;
         for record in records {
-            let (data, fetched, attempted, quote, error, required) = record.map_err(err)?;
-            let mut row: Value = serde_json::from_str(&data).map_err(err)?;
+            let (data, fetched, attempted, quote, error, required) = record.map_err(task_err)?;
+            let mut row: Value = serde_json::from_str(&data).map_err(task_err)?;
             let q: Value = quote
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or(Value::Null);
@@ -3249,14 +3356,14 @@ impl PriceEngine {
     }
     pub fn quote(&self, slug: &str, platform: &str) -> Result<Value, String> {
         self.request(slug, platform)?;
-        let db = self.db.lock().map_err(err)?;
+        let db = self.db.lock().map_err(db_lock_err)?;
         let (q, t, error): (Option<String>, Option<i64>, Option<String>) = db
             .query_row(
                 "SELECT quote,fetched,error FROM price_quotes WHERE slug=?1 AND platform=?2",
                 params![slug, platform],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(err)?;
+            .map_err(task_err)?;
         let mut q = q
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .unwrap_or(json!({"price":null,"algorithm":ALGORITHM,"source":SOURCE}));
@@ -3449,6 +3556,92 @@ mod catalog_validation_tests {
         );
 
         drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn void_relic_intact_subtype_is_accepted_while_radiant_excluded() {
+        let orders = json!([
+            {
+                "visible": true,
+                "type": "sell",
+                "platinum": 8,
+                "quantity": 2,
+                "subtype": "intact",
+                "user": {"id": "r1", "status": "ingame"}
+            },
+            {
+                "visible": true,
+                "type": "sell",
+                "platinum": 9,
+                "quantity": 1,
+                "subtype": "Intact",
+                "user": {"id": "r2", "status": "ingame"}
+            },
+            {
+                "visible": true,
+                "type": "sell",
+                "platinum": 45,
+                "quantity": 1,
+                "subtype": "radiant",
+                "user": {"id": "r3", "status": "ingame"}
+            },
+            {
+                "visible": true,
+                "type": "sell",
+                "platinum": 35,
+                "quantity": 1,
+                "subtype": "flawless",
+                "user": {"id": "r4", "status": "ingame"}
+            }
+        ]);
+        let quote = calculate(&orders).unwrap();
+        assert_eq!(quote["price"], 8.5);
+        assert_eq!(quote["sampleCount"], 2);
+    }
+
+    #[test]
+    fn tracks_active_console_and_mobile_platforms_and_clears_custom_sync_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-plat-track-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("market-prices.sqlite3");
+        {
+            let service = PriceEngine::open(&db_path).unwrap();
+            assert_eq!(service.tracked_platforms(), vec!["pc".to_string()]);
+            let _ = service.snapshot_for_platform("ps4").unwrap();
+            let _ = service.request_many(&["frost_prime_set".into()], "switch").unwrap();
+            assert!(service.sync_feed_once("steam").unwrap_err().contains("MARKET_PLATFORM_UNSUPPORTED"));
+            let tracked = service.tracked_platforms();
+            assert!(tracked.contains(&"pc".to_string()));
+            assert!(tracked.contains(&"ps4".to_string()));
+            assert!(tracked.contains(&"switch".to_string()));
+
+            {
+                let db = service.db.lock().unwrap();
+                db.execute("INSERT INTO price_meta VALUES('feed_custom_rev:ps4','7')", []).unwrap();
+                db.execute("INSERT INTO price_meta VALUES('feed_etag:custom:ps4','\"r7\"')", []).unwrap();
+                db.execute("INSERT INTO price_meta VALUES('feed_custom_instance','inst1')", []).unwrap();
+            }
+            service.clear_feed_key(&dir, None).unwrap();
+            let db = service.db.lock().unwrap();
+            let left: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM price_meta WHERE key LIKE 'feed_custom_rev:%' OR key LIKE 'feed_etag:custom:%' OR key = 'feed_custom_instance'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0);
+        }
+        {
+            // Reopening engine reloads persisted distinct platforms from price_quotes
+            let reopened = PriceEngine::open(&db_path).unwrap();
+            assert!(reopened.tracked_platforms().contains(&"switch".to_string()));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

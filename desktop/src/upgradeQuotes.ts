@@ -36,7 +36,7 @@ export function rankQuotes(orders:UpgradeOrder[],rank:unknown):RankQuoteSummary{
  const buy=buys[0]?buys[0].platinum/(buys[0].perTrade??1):null;
  return buildRankQuotes(sell,buy,sells.length,buys.length);
 }
-export function createUpgradeBookCache(load:(slug:string,platform:string,force?:boolean)=>Promise<UpgradeBookResponse>,options:{now?:()=>number;wait?:(ms:number)=>Promise<void>;ttl?:number;interval?:number;concurrency?:number}={}){
+export function createUpgradeBookCache(load:(slug:string,platform:string,force?:boolean)=>Promise<UpgradeBookResponse>,options:{now?:()=>number;wait?:(ms:number)=>Promise<void>;ttl?:number;interval?:number;concurrency?:number;cacheKeyExtra?:()=>string}={}){
  const now=options.now??Date.now,wait=options.wait??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
  const ttl=options.ttl??15*60*1000,interval=options.interval??400,maxConcurrency=Math.max(1,Math.floor(options.concurrency??1));
  const cache=new Map<string,{at:number;book:UpgradeBook}>(),pending=new Map<string,Promise<UpgradeBook>>(),retryAfter=new Map<string,number>();
@@ -46,7 +46,8 @@ export function createUpgradeBookCache(load:(slug:string,platform:string,force?:
  return (slug:string,platform='pc',options:UpgradeBookOptions=false):Promise<UpgradeBook>=>{
   const force=typeof options==='boolean'?options:Boolean(options?.forceRefresh);
   if(!/^[a-z0-9_]+$/.test(slug)||!upgradePlatforms.includes(platform as any))return Promise.reject(Error('物品或平台无效'));
-  const key=JSON.stringify([platform,slug]),old=cache.get(key);
+  const extra=optionsKeyExtra();
+  const key=extra?JSON.stringify([platform,slug,extra]):JSON.stringify([platform,slug]),old=cache.get(key);
   const active=pending.get(key);if(active)return active;
   if(!force&&old&&now()-old.at>=0&&now()-old.at<ttl)return Promise.resolve(old.book);
   if(!force&&(retryAfter.get(key)??0)>now())return Promise.reject(Error('行情稍后重试 / Retry quotes later'));
@@ -73,6 +74,9 @@ export function createUpgradeBookCache(load:(slug:string,platform:string,force?:
   }
   return job;
  };
+ function optionsKeyExtra(){
+  return typeof options.cacheKeyExtra==='function'?options.cacheKeyExtra():'';
+ }
 }
 function readCrossplayPreference():boolean{
  try{
@@ -86,7 +90,7 @@ function readCrossplayPreference():boolean{
  }catch{}
  return true;
 }
-export const loadUpgradeBook=createUpgradeBookCache((slug,platform,forceRefresh=false)=>invoke<UpgradeBookResponse>('market_request',{action:'book',key:slug,platform,token:'',body:{},forceRefresh,priority:'bulk',crossplay:readCrossplayPreference()}),{interval:0,concurrency:3});
+export const loadUpgradeBook=createUpgradeBookCache((slug,platform,forceRefresh=false)=>invoke<UpgradeBookResponse>('market_request',{action:'book',key:slug,platform,token:'',body:{},forceRefresh,priority:'bulk',crossplay:readCrossplayPreference()}),{interval:0,concurrency:3,cacheKeyExtra:()=>String(readCrossplayPreference())});
 
 const ALECA_SLUG_RE=/^[a-z0-9_]+$/;
 export function createAlecaLiquidityCache(

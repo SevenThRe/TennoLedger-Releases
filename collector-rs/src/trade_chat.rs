@@ -72,7 +72,8 @@ fn gap_crosses_whisper(gap: &str) -> bool {
 
 fn extract_partner(prefix: &str) -> Option<String> {
     let line = prefix.rsplit('\n').next().unwrap_or(prefix);
-    let before_colon = line.rsplit_once(':').or_else(|| line.rsplit_once('：'))?.0;
+    let idx = line.rfind(':').into_iter().chain(line.rfind('：')).max()?;
+    let before_colon = &line[..idx];
     let tail = before_colon
         .rsplit(|c: char| matches!(c, '"' | '“' | '”' | ']' | '】'))
         .next()
@@ -220,5 +221,13 @@ mod tests {
         let word_qty = candidates(r#"Hi! I want to buy: "Arcane Energize" quantity: 2 for 800 platinum."#);
         assert_eq!(word_qty.len(), 1);
         assert_eq!(word_qty[0].quantity, 2);
+    }
+
+    #[test]
+    fn extract_partner_prefers_later_fullwidth_colon_over_timestamp_ascii_colon() {
+        let msg = r#"[12:34] Alice：我想购买："Torid" 10 白金"#;
+        let got = candidates(msg);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].partner.as_deref(), Some("Alice"));
     }
 }

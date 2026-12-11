@@ -228,12 +228,22 @@ class TestBuildPortableSinglePassVerify(unittest.TestCase):
 
 
 class TestPowerShellPipelineScripts(unittest.TestCase):
+    def setUp(self) -> None:
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        if not ps:
+            self.skipTest("PowerShell (powershell/pwsh) is not installed on this host")
+        self._ps_exe = ps
+
     def _run_ps51(self, command: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         run_env = os.environ.copy()
         if env:
             run_env.update(env)
+        args = [self._ps_exe, "-NoProfile"]
+        if pathlib.Path(self._ps_exe).stem.lower() == "powershell":
+            args += ["-ExecutionPolicy", "Bypass"]
+        args += ["-Command", command]
         return subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            args,
             capture_output=True,
             text=True,
             env=run_env,

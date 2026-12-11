@@ -207,6 +207,32 @@ export function groupVisibilityResults(
   ?{id:i.order.id,status,message}
   :{id:i.order.id,status:i.reason==='无需变更'||i.reason==='价格未变'?'unchanged':'skipped',message:i.reason});
 }
+const BULK_ORDER_SNAPSHOT_TTL_MS=25000;
+function applyLocalBulkMutation(orders:readonly BulkOrder[],item:BulkItem):BulkOrder[]{
+ if(item.action==='delete')return orders.filter(o=>o.id!==item.order.id);
+ if(item.action==='close'){
+  const dec=typeof item.body.quantity==='number'&&item.body.quantity>0?item.body.quantity:1;
+  const out:BulkOrder[]=[];
+  for(const o of orders){
+   if(o.id!==item.order.id){out.push(o);continue;}
+   const rem=o.quantity-dec;
+   if(rem>0)out.push({...o,quantity:rem});
+  }
+  return out;
+ }
+ if(item.action==='update'){
+  return orders.map(o=>{
+   if(o.id!==item.order.id)return o;
+   return {
+    ...o,
+    ...(typeof item.body.platinum==='number'?{platinum:item.body.platinum}:{}),
+    ...(typeof item.body.quantity==='number'?{quantity:item.body.quantity}:{}),
+    ...(typeof item.body.visible==='boolean'?{visible:item.body.visible}:{}),
+   };
+  });
+ }
+ return [...orders];
+}
 export class MarketBulkRunner{
  private cancelled=false;private used=false;private started=false;
  cancel(){this.cancelled=true;}
@@ -215,6 +241,8 @@ export class MarketBulkRunner{
   if(this.used||this.started)throw Error('此任务已执行，请刷新订单后重新预览');this.used=true;this.started=true;
   const result=plan.items.map(i=>({id:i.order.id,status:(i.action?'pending':i.reason==='无需变更'||i.reason==='价格未变'?'unchanged':'skipped') as BulkStatus,message:i.reason}));
   const publish=()=>io.publish(result.map(r=>({...r})));publish();
+  let cachedOrders:BulkOrder[]|null=null;
+  let cachedOrdersAt=0;
   try{for(let index=0;index<plan.items.length;index++){
    const item=plan.items[index],row=result[index];if(row.status!=='pending')continue;
    if(this.cancelled||!sameBulkContext(plan.context,io.context()))break;
@@ -224,16 +252,20 @@ export class MarketBulkRunner{
     await io.wait();if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}
     const invalid=await io.validate?.(item);if(invalid){row.status='skipped';row.message=invalid;publish();continue;}
     if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}
-    let latest:BulkOrder[];
-    // Reads may be retried once; writes are never retried on an ambiguous transport failure.
-    try{latest=await io.read();}catch{await io.wait();if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}latest=await io.read();}
-    const matches=latest.filter(o=>o.id===item.order.id);
+    if(!cachedOrders||Date.now()-cachedOrdersAt>BULK_ORDER_SNAPSHOT_TTL_MS){
+     // Preflight order snapshot once per batch window (with 1 bounded retry); avoids N redundant GET /v2/orders/my calls.
+     try{cachedOrders=await io.read();}catch{await io.wait();if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}cachedOrders=await io.read();}
+     cachedOrdersAt=Date.now();
+    }
+    const matches=cachedOrders.filter(o=>o.id===item.order.id);
     if(matches.length!==1||bulkOrderFingerprint(matches[0])!==bulkOrderFingerprint(item.order)){row.status='skipped';row.message='订单已变化，请重新预览';publish();continue;}
     await io.wait();if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='pending';break;}
     const reserved=await io.reserve?.(item);if(reserved){row.status='skipped';row.message=reserved;publish();continue;}
     if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='cancelled';row.message='发送前已取消；已预留的成交请手动核对';break;}
-    sent=true;await io.write(item);row.status='succeeded';row.message='市场已返回成功回执';
-   }catch(error){const uncertain=sent&&!marketWriteDefinitelyRejected(error);row.status=uncertain?'uncertain':'failed';row.message=String(error)+(uncertain?'；请刷新核对，未自动重试':sent?'；市场已明确拒绝，未变更订单':'；读取失败，未发送变更');publish();break;}
+    sent=true;await io.write(item);
+    cachedOrders=applyLocalBulkMutation(cachedOrders,item);
+    row.status='succeeded';row.message='市场已返回成功回执';
+   }catch(error){cachedOrders=null;const uncertain=sent&&!marketWriteDefinitelyRejected(error);row.status=uncertain?'uncertain':'failed';row.message=String(error)+(uncertain?'；请刷新核对，未自动重试':sent?'；市场已明确拒绝，未变更订单':'；读取失败，未发送变更');publish();break;}
    publish();
   }}finally{for(const row of result)if(row.status==='pending'||row.status==='running'){row.status='cancelled';row.message='未执行；已完成变更保留';}this.started=false;publish();}
   return result;

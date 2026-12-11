@@ -400,11 +400,11 @@ export const COMPANION_PET_REGISTRY: Readonly<Record<OrdisAppearance, CompanionP
     },
     auraTheme: {
       voiceGradient:
-        'radial-gradient(circle, rgba(255,98,84,0.42) 0%, rgba(245,222,158,0.18) 55%, rgba(0,0,0,0) 75%)',
+        'radial-gradient(circle, rgba(255,64,32,0.44) 0%, rgba(196,28,10,0.18) 55%, rgba(0,0,0,0) 75%)',
       glitchGradient:
         'radial-gradient(circle, rgba(255,36,66,0.48) 0%, rgba(56,232,255,0.22) 55%, rgba(0,0,0,0) 75%)',
       ambientGradient:
-        'radial-gradient(circle, rgba(255,98,84,0.32) 0%, rgba(245,222,158,0.14) 55%, rgba(0,0,0,0) 75%)',
+        'radial-gradient(circle, rgba(255,64,32,0.34) 0%, rgba(184,26,10,0.14) 55%, rgba(0,0,0,0) 75%)',
     },
     audioTimbre: {
       cutoffMult: 0.82,

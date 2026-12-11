@@ -377,7 +377,7 @@ struct Active {
 enum Command {
     Connect(PresenceCredential, bool),
     Set { epoch: u64, status: String },
-    Auto { epoch: u64, enabled: bool },
+    Auto { epoch: u64, enabled: bool, offline_online: bool },
     Stop(Option<mpsc::SyncSender<()>>),
 }
 struct Actor {
@@ -538,7 +538,18 @@ fn connect(credential: PresenceCredential) -> Result<Active, String> {
     })
 }
 fn auto_status(running: Option<bool>) -> Option<&'static str> {
-    running.map(|open| if open { "ingame" } else { "invisible" })
+    auto_status_with_offline(running, false)
+}
+fn auto_status_with_offline(running: Option<bool>, offline_online: bool) -> Option<&'static str> {
+    running.map(|open| {
+        if open {
+            "ingame"
+        } else if offline_online {
+            "online"
+        } else {
+            "invisible"
+        }
+    })
 }
 fn auto_retry_delay_secs(failures: u32) -> u64 {
     (5u64 << failures.min(6)).min(300)
@@ -655,6 +666,7 @@ fn actor() -> &'static Actor {
             let mut retry_at: Option<Instant> = None;
             let mut backoff = 0u32;
             let mut auto_epoch: Option<u64> = None;
+            let mut auto_offline_online = false;
             let mut auto_checked: Option<Instant> = None;
             let mut desired_manual_status: Option<(u64, String)> = None;
             let mut auto_failures = 0u32;
@@ -794,15 +806,23 @@ fn actor() -> &'static Actor {
                                 }
                             }
                         }
-                        Command::Auto { epoch, enabled } => {
+                        Command::Auto {
+                            epoch,
+                            enabled,
+                            offline_online,
+                        } => {
                             auto_failures = 0;
                             auto_retry_after = None;
                             last_auto_target = None;
                             auto_debouncer.reset();
+                            let current = crate::market::presence_epoch_current(epoch);
+                            if current {
+                                auto_offline_online = enabled && offline_online;
+                            }
                             apply_auto_command(
                                 epoch,
                                 enabled,
-                                crate::market::presence_epoch_current(epoch),
+                                current,
                                 &mut active,
                                 &mut auto_epoch,
                                 &mut auto_checked,
@@ -900,7 +920,7 @@ fn actor() -> &'static Actor {
                     let raw_running = game_running();
                     last_disconnected_game = raw_running;
                     let debounced = auto_debouncer.observe(raw_running, now);
-                    if let Some(target) = auto_status(debounced) {
+                    if let Some(target) = auto_status_with_offline(debounced, auto_offline_online) {
                         if last_auto_target != Some(target) {
                             auto_failures = 0;
                             auto_retry_after = None;
@@ -1100,9 +1120,10 @@ pub async fn market_presence(
                     .map_err(|_| crate::i18n_error::code("PRESENCE_WORKER_BUSY"))?;
             }
             "auto" => {
-                let enabled = match status.as_deref() {
-                    Some("true") => true,
-                    Some("false") => false,
+                let (enabled, offline_online) = match status.as_deref() {
+                    Some("true" | "true:invisible") => (true, false),
+                    Some("true:online" | "online") => (true, true),
+                    Some("false") => (false, false),
                     _ => return Err(crate::i18n_error::code("PRESENCE_AUTO_MODE_INVALID")),
                 };
                 worker
@@ -1110,6 +1131,7 @@ pub async fn market_presence(
                     .try_send(Command::Auto {
                         epoch: credential.epoch,
                         enabled,
+                        offline_online,
                     })
                     .map_err(|_| crate::i18n_error::code("PRESENCE_WORKER_BUSY"))?;
             }
@@ -1148,6 +1170,9 @@ mod tests {
         assert_eq!(auto_status(Some(true)), Some("ingame"));
         assert_eq!(auto_status(Some(false)), Some("invisible"));
         assert_eq!(auto_status(None), None);
+        assert_eq!(auto_status_with_offline(Some(true), true), Some("ingame"));
+        assert_eq!(auto_status_with_offline(Some(false), true), Some("online"));
+        assert_eq!(auto_status_with_offline(None, true), None);
     }
 
     #[test]

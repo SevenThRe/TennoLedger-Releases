@@ -5,6 +5,8 @@ import {isMarketSessionResetError,native} from './api';
 import {useMarketSession} from './MarketAccount';
 import {useMarketPreferences} from './MarketPreferences';
 import {marketPreferenceKey,parseMarketPreferences,saveMarketBook} from './marketPreferencesModel';
+import {readStoredOrderPriceRules} from './useMarketOrderLocks';
+import {resolveOrderPriceRule} from './marketOrderLockModel';
 import {marketDisplayName} from './marketModel';
 import {notifyMarketOrdersChanged} from './marketEvents';
 import {showInfoToast,showSuccessToast} from './appToast';
@@ -28,10 +30,11 @@ import {getMarketPriceStore} from './useMarketPrices';
 type Row=Record<string,any>;
 
 const STARTUP_SETTLE_DELAY_MS=2500;
-const WRITE_SPACING_MS=350;
+const WRITE_SPACING_MS=40;
 const BOOK_CONCURRENCY=2;
 
 const PROTECTED_GUARDRAILS=new Set<RepriceGuardrail>([
+ 'price-locked',
  'max-drop-exceeded',
  'buy-spike-exceeded',
  'cross-side-inversion',
@@ -71,13 +74,17 @@ export function MarketAutoRepriceRuntime(){
  enRef.current=en;
 
  const runnerRef=useRef<MarketBulkRunner|null>(null);
+ const runningRef=useRef(false);
+ const intervalMinutes=preferences.reprice.autoRepriceIntervalMinutes??0;
 
  useEffect(()=>{
-  if(!native||!preferences.reprice.autoRepriceOnStartup)return;
+  const wantStartup=preferences.reprice.autoRepriceOnStartup;
+  const wantPeriodic=intervalMinutes>0;
+  if(!native||(!wantStartup&&!wantPeriodic))return;
   if(!session.connected||session.verified!==true||!ctx.accountId)return;
 
   const sessionKey=`${ctx.accountId}:${ctx.platform}`;
-  if(startupRepriceAttempted.has(sessionKey))return;
+  if(wantStartup&&!wantPeriodic&&startupRepriceAttempted.has(sessionKey))return;
 
   let cancelled=false;
   let committedAttempt=false;
@@ -93,183 +100,201 @@ export function MarketAutoRepriceRuntime(){
 
   const isCurrent=()=>!cancelled&&sameBulkContext(activeCtx,ctxRef.current);
 
-  const request=(action:string,key='',body:Row={},forceRefresh=false)=>
-   invoke<{data:unknown;fetchedAt?:string}>('market_request_scoped',{
-    action,
-    key,
-    platform:activeCtx.platform,
-    body,
-    expectedAccount:activeCtx.accountId,
-    expectedPlatform:activeCtx.platform,
-    expectedGeneration:activeGeneration??null,
-    forceRefresh,
-   }).catch(err=>{
-    if(isMarketSessionResetError(err))window.dispatchEvent(new Event('market-session-changed'));
-    throw err;
-   });
-
-  const timer=window.setTimeout(()=>{
-   void (async()=>{
+  const runAutoRepricePass=async(mode:'startup'|'periodic')=>{
+   if(!isCurrent()||runningRef.current)return;
+   if(mode==='startup'){
     if(!isCurrent()||startupRepriceAttempted.has(sessionKey))return;
     startupRepriceAttempted.add(sessionKey);
-    try{
-     const livePrefs=parseMarketPreferences(localStorage.getItem(marketPreferenceKey));
-     const strategy=livePrefs.reprice;
-     if(!strategy.autoRepriceOnStartup){
-      startupRepriceAttempted.delete(sessionKey);
-      return;
-     }
+   }
+   runningRef.current=true;
+   try{
+    const livePrefs=parseMarketPreferences(localStorage.getItem(marketPreferenceKey));
+    const strategy=livePrefs.reprice;
+    const crossplay=livePrefs.crossplay;
+    if(mode==='startup'&&!strategy.autoRepriceOnStartup){
+     startupRepriceAttempted.delete(sessionKey);
+     return;
+    }
+    if(mode==='periodic'&&(strategy.autoRepriceIntervalMinutes??0)<=0){
+     return;
+    }
 
-     const [itemsRes,mineRes]=await Promise.all([
-      invoke<{data:unknown}>('market_request',{action:'items',key:'',platform:activeCtx.platform,token:'',body:{}}),
-      request('mine'),
-     ]);
-     if(!isCurrent()){
-      startupRepriceAttempted.delete(sessionKey);
-      return;
-     }
-     if(!Array.isArray(itemsRes.data)){
-      startupRepriceAttempted.delete(sessionKey);
-      return;
-     }
-
-     const itemsById=new Map<string,Row>();
-     for(const item of itemsRes.data as Row[]){
-      if(typeof item?.id==='string')itemsById.set(item.id,item);
-     }
-     const allOrders=decodeOrders(mineRes.data);
-     if(!allOrders.length){
-      committedAttempt=true;
-      return;
-     }
-
-     const candidateOrders=allOrders.filter(order=>{
-      if(strategy.sideScope==='sell'&&order.type!=='sell')return false;
-      if(strategy.sideScope==='buy'&&order.type!=='buy')return false;
-      if(strategy.skipHiddenOrders&&order.visible===false)return false;
-      return true;
+    const request=(action:string,key='',body:Row={},forceRefresh=false,priority?:'interactive'|'bulk')=>
+     invoke<{data:unknown;fetchedAt?:string}>('market_request_scoped',{
+      action,
+      key,
+      platform:activeCtx.platform,
+      body,
+      expectedAccount:activeCtx.accountId,
+      expectedPlatform:activeCtx.platform,
+      expectedGeneration:activeGeneration??null,
+      forceRefresh,
+      crossplay,
+      ...(priority?{priority}:{}),
+     }).catch(err=>{
+      if(isMarketSessionResetError(err))window.dispatchEvent(new Event('market-session-changed'));
+      throw err;
      });
-     if(!candidateOrders.length){
-      committedAttempt=true;
-      return;
-     }
 
-     const ownIds=new Set(allOrders.map(o=>o.id));
-     const snapshotBySlug=new Map<string,SnapshotRowQuote>();
-     const snapRows=getMarketPriceStore(activeCtx.platform).getSnapshot().snapshot?.rows??[];
-     for(const row of snapRows){
-      if(row&&typeof row.slug==='string')snapshotBySlug.set(row.slug,row as unknown as SnapshotRowQuote);
-     }
-     const slugToItemId=new Map<string,string>();
-     for(const order of candidateOrders){
+    const [itemsRes,mineRes]=await Promise.all([
+     invoke<{data:unknown}>('market_request',{action:'items',key:'',platform:activeCtx.platform,token:'',body:{},priority:'bulk',crossplay}),
+     request('mine','',{},false,'bulk'),
+    ]);
+    if(!isCurrent()){
+     if(mode==='startup')startupRepriceAttempted.delete(sessionKey);
+     return;
+    }
+    if(!Array.isArray(itemsRes.data)){
+     if(mode==='startup')startupRepriceAttempted.delete(sessionKey);
+     return;
+    }
+
+    const itemsById=new Map<string,Row>();
+    for(const item of itemsRes.data as Row[]){
+     if(typeof item?.id==='string')itemsById.set(item.id,item);
+    }
+    const allOrders=decodeOrders(mineRes.data);
+    if(!allOrders.length){
+     if(mode==='startup')committedAttempt=true;
+     return;
+    }
+
+    const orderRules=readStoredOrderPriceRules(activeCtx.accountId,activeCtx.platform);
+    const ruleFor=(order:BulkOrder)=>resolveOrderPriceRule(orderRules,order);
+
+    const candidateOrders=allOrders.filter(order=>{
+     if(ruleFor(order)?.locked)return false;
+     if(strategy.sideScope==='sell'&&order.type!=='sell')return false;
+     if(strategy.sideScope==='buy'&&order.type!=='buy')return false;
+     if(strategy.skipHiddenOrders&&order.visible===false)return false;
+     return true;
+    });
+    if(!candidateOrders.length){
+     if(mode==='startup')committedAttempt=true;
+     return;
+    }
+
+    const ownIds=new Set(allOrders.map(o=>o.id));
+    const snapshotBySlug=new Map<string,SnapshotRowQuote>();
+    const snapRows=getMarketPriceStore(activeCtx.platform).getSnapshot().snapshot?.rows??[];
+    for(const row of snapRows){
+     if(row&&typeof row.slug==='string')snapshotBySlug.set(row.slug,row as unknown as SnapshotRowQuote);
+    }
+    const slugToItemId=new Map<string,string>();
+    for(const order of candidateOrders){
+     const s=itemsById.get(order.itemId)?.slug;
+     if(typeof s==='string'&&s)slugToItemId.set(s,order.itemId);
+    }
+    const hybridPlan=selectHybridLiveVerifyTargets({
+     orders:candidateOrders,
+     slugForOrder:order=>{
       const s=itemsById.get(order.itemId)?.slug;
-      if(typeof s==='string'&&s)slugToItemId.set(s,order.itemId);
-     }
-     const hybridPlan=selectHybridLiveVerifyTargets({
-      orders:candidateOrders,
-      slugForOrder:order=>{
-       const s=itemsById.get(order.itemId)?.slug;
-       return typeof s==='string'&&s?s:null;
-      },
-      snapshotBySlug,
-      ownIds,
-      accountId:activeCtx.accountId,
-      strategy,
-     });
-     if(!hybridPlan.fetchSpecs.length&&!hybridPlan.preEvaluated.size){
-      committedAttempt=true;
-      return;
-     }
+      return typeof s==='string'&&s?s:null;
+     },
+     snapshotBySlug,
+     ownIds,
+     accountId:activeCtx.accountId,
+     strategy,
+     ruleForOrder:ruleFor,
+    });
+    if(!hybridPlan.fetchSpecs.length&&!hybridPlan.preEvaluated.size){
+     if(mode==='startup')committedAttempt=true;
+     return;
+    }
 
-     const books=new Map<string,BulkQuote[]>();
-     const bookTimes=new Map<string,string>();
-     const bookErrors=new Set<string>();
-     const specs=hybridPlan.fetchSpecs;
-     let nextIndex=0;
-     const worker=async()=>{
-      while(isCurrent()){
-       const idx=nextIndex++;
-       if(idx>=specs.length)return;
-       const spec=specs[idx];
-       try{
-        const reply=await request(spec.action,spec.slug,spec.query as Row,true);
-        if(!isCurrent())return;
-        const rows=decodeOrders(reply.data,slugToItemId.get(spec.slug)) as BulkQuote[];
-        const fetchedAt=reply.fetchedAt||new Date().toISOString();
-        books.set(spec.cacheKey,rows);
-        bookTimes.set(spec.cacheKey,fetchedAt);
-        if(spec.action==='book'){
-         saveMarketBook(localStorage,spec.slug,activeCtx.platform,rows,fetchedAt);
-        }
-       }catch{
-        books.set(spec.cacheKey,[]);
-        bookErrors.add(spec.cacheKey);
+    const books=new Map<string,BulkQuote[]>();
+    const bookTimes=new Map<string,string>();
+    const bookErrors=new Set<string>();
+    const specs=hybridPlan.fetchSpecs;
+    let nextIndex=0;
+    const worker=async()=>{
+     while(isCurrent()){
+      const idx=nextIndex++;
+      if(idx>=specs.length)return;
+      const spec=specs[idx];
+      try{
+       const reply=await request(spec.action,spec.slug,spec.query as Row,true,'bulk');
+       if(!isCurrent())return;
+       const rows=decodeOrders(reply.data,slugToItemId.get(spec.slug)) as BulkQuote[];
+       const fetchedAt=reply.fetchedAt||new Date().toISOString();
+       books.set(spec.cacheKey,rows);
+       bookTimes.set(spec.cacheKey,fetchedAt);
+       if(spec.action==='book'){
+        saveMarketBook(localStorage,spec.slug,activeCtx.platform,rows,fetchedAt);
        }
+      }catch{
+       books.set(spec.cacheKey,[]);
+       bookErrors.add(spec.cacheKey);
       }
-     };
-     await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,specs.length)},worker));
-     if(!isCurrent()){
-      startupRepriceAttempted.delete(sessionKey);
-      return;
      }
+    };
+    await Promise.all(Array.from({length:Math.min(BOOK_CONCURRENCY,specs.length)},worker));
+    if(!isCurrent()){
+     if(mode==='startup')startupRepriceAttempted.delete(sessionKey);
+     return;
+    }
 
-     const prices=new Map<string,number|null>();
-     const priceErrors=new Set<string>();
-     const priceReasons=new Map<string,string>();
-     const priceDetails=new Map<string,string>();
-     const protectedPrices=new Map<string,number|null>();
-     let protectedCount=0;
-     let filteredOutliers=0;
+    const prices=new Map<string,number|null>();
+    const priceErrors=new Set<string>();
+    const priceReasons=new Map<string,string>();
+    const priceDetails=new Map<string,string>();
+    const protectedPrices=new Map<string,number|null>();
+    let protectedCount=0;
+    let filteredOutliers=0;
 
-     const curEn=enRef.current;
-     for(const order of candidateOrders){
-      const slug=itemsById.get(order.itemId)?.slug as string|undefined;
-      const pre=hybridPlan.preEvaluated.get(order.id);
-      if(pre){
-       prices.set(order.id,pre.evaluation.targetPrice);
-       priceReasons.set(order.id,curEn?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
-       priceDetails.set(order.id,curEn?pre.evaluation.detailEn:pre.evaluation.detailZh);
-       if(slug)bookTimes.set(slug,pre.fetchedAt);
-       continue;
-      }
-      const lookupKey=hybridPlan.orderFetchKey.get(order.id)??slug??'';
-      if(!slug||bookErrors.has(lookupKey)){
-       priceErrors.add(order.id);
-       prices.set(order.id,null);
-       continue;
-      }
-      const ev=evaluateBulkReprice(order,books.get(lookupKey)??[],ownIds,activeCtx.accountId,strategy);
-      filteredOutliers+=ev.filteredOutliers;
-      if(ev.guardrail&&PROTECTED_GUARDRAILS.has(ev.guardrail))protectedCount++;
-      prices.set(order.id,ev.targetPrice);
-      priceReasons.set(order.id,curEn?ev.reasonEn:ev.reasonZh);
-      priceDetails.set(order.id,curEn?ev.detailEn:ev.detailZh);
-      if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
-      if(bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
+    const curEn=enRef.current;
+    for(const order of candidateOrders){
+     const slug=itemsById.get(order.itemId)?.slug as string|undefined;
+     const pre=hybridPlan.preEvaluated.get(order.id);
+     if(pre){
+      prices.set(order.id,pre.evaluation.targetPrice);
+      priceReasons.set(order.id,curEn?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
+      priceDetails.set(order.id,curEn?pre.evaluation.detailEn:pre.evaluation.detailZh);
+      if(slug&&pre.fetchedAt)bookTimes.set(slug,pre.fetchedAt);
+      continue;
      }
-
-     const plan=buildBulkPlan('prices',candidateOrders,allOrders,activeCtx,{
-      id:crypto.randomUUID(),
-      createdAt:new Date().toISOString(),
-      label:order=>{
-       const item=itemsById.get(order.itemId);
-       return item?marketDisplayName(item,undefined,curEn?'en':'zh-CN'):order.itemId;
-      },
-      prices,
-      priceErrors,
-      priceReasons,
-      priceDetails,
-      protectedPrices,
-      scope:'all',
-     });
-     const strategyTag=formatRepriceStrategySummary(strategy,curEn);
-     for(const item of plan.items){
-      const slug=itemsById.get(item.order.itemId)?.slug as string|undefined;
-      item.source=`${curEn?'Startup auto-reprice':'启动自动调价'} · ${strategyTag} · ${bookTimes.get(slug??'')??''}`;
+     const lookupKey=hybridPlan.orderFetchKey.get(order.id)??slug??'';
+     if(!slug||bookErrors.has(lookupKey)){
+      priceErrors.add(order.id);
+      prices.set(order.id,null);
+      continue;
      }
+     const ev=evaluateBulkReprice(order,books.get(lookupKey)??[],ownIds,activeCtx.accountId,strategy,ruleFor(order));
+     filteredOutliers+=ev.filteredOutliers;
+     if(ev.guardrail&&PROTECTED_GUARDRAILS.has(ev.guardrail))protectedCount++;
+     prices.set(order.id,ev.targetPrice);
+     priceReasons.set(order.id,curEn?ev.reasonEn:ev.reasonZh);
+     priceDetails.set(order.id,curEn?ev.detailEn:ev.detailZh);
+     if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
+     if(bookTimes.has(lookupKey))bookTimes.set(slug,bookTimes.get(lookupKey)!);
+    }
 
-     const actionable=plan.items.filter(item=>item.action==='update');
-     if(!actionable.length){
+    const plan=buildBulkPlan('prices',candidateOrders,allOrders,activeCtx,{
+     id:crypto.randomUUID(),
+     createdAt:new Date().toISOString(),
+     label:order=>{
+      const item=itemsById.get(order.itemId);
+      return item?marketDisplayName(item,undefined,curEn?'en':'zh-CN'):order.itemId;
+     },
+     prices,
+     priceErrors,
+     priceReasons,
+     priceDetails,
+     protectedPrices,
+     scope:'all',
+    });
+    const strategyTag=formatRepriceStrategySummary(strategy,curEn);
+    const modeLabel=mode==='startup'
+     ?(curEn?'Startup auto-reprice':'启动自动调价')
+     :(curEn?'Periodic auto-reprice':'定时巡检调价');
+    for(const item of plan.items){
+     const slug=itemsById.get(item.order.itemId)?.slug as string|undefined;
+     item.source=`${modeLabel} · ${strategyTag} · ${bookTimes.get(slug??'')??''}`;
+    }
+
+    const actionable=plan.items.filter(item=>item.action==='update');
+    if(!actionable.length){
+     if(mode==='startup'){
       committedAttempt=true;
       if(protectedCount>0){
        showInfoToast(
@@ -281,57 +306,67 @@ export function MarketAutoRepriceRuntime(){
         {dedupeKey:`startup-reprice:${sessionKey}`},
        );
       }
-      return;
      }
-
-     committedAttempt=true;
-     const runner=new MarketBulkRunner();
-     runnerRef.current=runner;
-     const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
-     try{
-      const results=await runner.run(plan,{
-       context:()=>isCurrent()?activeCtx:{accountId:'',platform:''},
-       wait:()=>new Promise(resolve=>setTimeout(resolve,WRITE_SPACING_MS)),
-       read:async()=>decodeOrders((await request('mine')).data),
-       write:item=>request(item.action!,item.order.id,item.body),
-       publish:()=>{},
-      });
-      try{localStorage.setItem(historyKey,JSON.stringify({plan,results}));}catch{}
-      const succeeded=results.filter(r=>r.status==='succeeded').length;
-      if(succeeded>0){
-       await notifyMarketOrdersChanged({kind:'mutated',source:'startup-auto-reprice'});
-       const protectSuffix=protectedCount>0
-        ?(curEn?`, ${protectedCount} protected`:`，保护跳过 ${protectedCount} 条`)
-        :'';
-       const baitSuffix=filteredOutliers>0
-        ?(curEn?`, ${filteredOutliers} bait filtered`:`，过滤 ${filteredOutliers} 条异常单`)
-        :'';
-       showSuccessToast(
-        curEn
-         ?`WFM startup auto-reprice: updated ${succeeded} order${succeeded>1?'s':''}${protectSuffix}${baitSuffix}`
-         :`WM 启动自动调价完成：已同步 ${succeeded} 条订单${protectSuffix}${baitSuffix}`,
-        undefined,
-        undefined,
-        {dedupeKey:`startup-reprice:${sessionKey}`},
-       );
-      }
-     }finally{
-      if(runnerRef.current===runner)runnerRef.current=null;
-     }
-    }catch{
-     if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
+     return;
     }
-   })();
-  },STARTUP_SETTLE_DELAY_MS);
+
+    if(mode==='startup')committedAttempt=true;
+    const runner=new MarketBulkRunner();
+    runnerRef.current=runner;
+    const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([activeCtx.accountId,activeCtx.platform]);
+    try{
+     const results=await runner.run(plan,{
+      context:()=>isCurrent()?activeCtx:{accountId:'',platform:''},
+      wait:()=>new Promise(resolve=>setTimeout(resolve,WRITE_SPACING_MS)),
+      read:async()=>decodeOrders((await request('mine','',{},false,'bulk')).data),
+      write:item=>request(item.action!,item.order.id,item.body),
+      publish:()=>{},
+     });
+     try{localStorage.setItem(historyKey,JSON.stringify({plan,results}));}catch{}
+     const succeeded=results.filter(r=>r.status==='succeeded').length;
+     if(succeeded>0){
+      await notifyMarketOrdersChanged({kind:'mutated',source:mode==='startup'?'startup-auto-reprice':'periodic-auto-reprice'});
+      const protectSuffix=protectedCount>0
+       ?(curEn?`, ${protectedCount} protected`:`，保护跳过 ${protectedCount} 条`)
+       :'';
+      const baitSuffix=filteredOutliers>0
+       ?(curEn?`, ${filteredOutliers} bait filtered`:`，过滤 ${filteredOutliers} 条异常单`)
+       :'';
+      showSuccessToast(
+       curEn
+        ?`WFM ${mode==='startup'?'startup':'periodic'} auto-reprice: updated ${succeeded} order${succeeded>1?'s':''}${protectSuffix}${baitSuffix}`
+        :`WM ${mode==='startup'?'启动自动调价':'定时巡检调价'}完成：已同步 ${succeeded} 条订单${protectSuffix}${baitSuffix}`,
+       undefined,
+       undefined,
+       {dedupeKey:`${mode}-reprice:${sessionKey}:${Math.floor(Date.now()/60000)}`},
+      );
+     }
+    }finally{
+     if(runnerRef.current===runner)runnerRef.current=null;
+    }
+   }catch{
+    if(mode==='startup'&&!committedAttempt)startupRepriceAttempted.delete(sessionKey);
+   }finally{
+    runningRef.current=false;
+   }
+  };
+
+  const startupTimer=wantStartup&&!startupRepriceAttempted.has(sessionKey)
+   ?window.setTimeout(()=>{void runAutoRepricePass('startup');},STARTUP_SETTLE_DELAY_MS)
+   :null;
+  const periodicTimer=wantPeriodic
+   ?window.setInterval(()=>{void runAutoRepricePass('periodic');},Math.max(5,intervalMinutes)*60*1000)
+   :null;
 
   return()=>{
-   window.clearTimeout(timer);
+   if(startupTimer!==null)window.clearTimeout(startupTimer);
+   if(periodicTimer!==null)window.clearInterval(periodicTimer);
    cancel();
    if(!committedAttempt)startupRepriceAttempted.delete(sessionKey);
    window.removeEventListener('market-session-changed',cancel);
    window.removeEventListener('myframe-account-changed',cancel);
   };
- },[preferences.reprice.autoRepriceOnStartup,session.connected,session.verified,session.sessionGeneration,ctx.accountId,ctx.platform]);
+ },[preferences.reprice.autoRepriceOnStartup,intervalMinutes,session.connected,session.verified,session.sessionGeneration,ctx.accountId,ctx.platform]);
 
  return null;
 }

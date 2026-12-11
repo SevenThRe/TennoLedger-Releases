@@ -25,9 +25,11 @@ import {
  gameTradeCandidate,
  matchTradeFinish,
  parseGameTradeFinished,
+ planSharedPartSiblingTrims,
  type FinishMarketItem,
  type GameTradeFinished,
 } from './tradeFinishModel';
+import type {LiveCollection} from './useCollectionSnapshot';
 import {
  TradeAutoCountdown,
  autoOverlayMatches,
@@ -126,8 +128,10 @@ export function TradeAutoSettleRuntime(){
   const activeCtx={...ctx};
   const activeStorageKey=storageKey;
 
-  const request=(action:string,key='',body:any={})=>
-   invoke<{data:any}>('market_request_scoped',{
+  const request=(action:string,key='',body:any={})=>{
+   let crossplay=true;
+   try{crossplay=parseMarketPreferences(localStorage.getItem(marketPreferenceKey)).crossplay;}catch{}
+   return invoke<{data:any}>('market_request_scoped',{
     action,
     key,
     platform:activeCtx.platform,
@@ -135,10 +139,12 @@ export function TradeAutoSettleRuntime(){
     expectedAccount:activeCtx.accountId,
     expectedPlatform:activeCtx.platform,
     expectedGeneration:activeSessionGeneration??null,
+    crossplay,
    }).catch(err=>{
     if(isMarketSessionResetError(err))window.dispatchEvent(new Event('market-session-changed'));
     throw err;
    });
+  };
 
   const loadStaticData=async():Promise<{sets:InventorySet[];market:FinishMarketItem[]}>=>{
    if(!setsRef.current){
@@ -290,7 +296,7 @@ export function TradeAutoSettleRuntime(){
        persist({status:'inflight',at:new Date().toISOString()});
        const result=await runner.run(plan,{
         context:()=>current()&&canContinueAutoSettle(event)?activeCtx:{accountId:'',platform:''},
-        wait:()=>new Promise(r=>setTimeout(r,300)),
+        wait:()=>new Promise(r=>setTimeout(r,40)),
         read:async()=>decodeOrders((await request('mine')).data),
         validate:async()=>current()&&canContinueAutoSettle(event)?null:'Automatic completion stopped',
         reserve:async item=>{
@@ -342,6 +348,35 @@ export function TradeAutoSettleRuntime(){
         const nextStatus:Receipt['status']=allDone?'done':'review';
         persist({status:nextStatus,at:new Date().toISOString(),results:result});
         if(succeeded.length>0){
+         let trimmedCount=0;
+         if(candidate.side==='sale'){
+          try{
+           const [postMine,snap]=await Promise.all([
+            request('mine'),
+            invoke<LiveCollection|null>('load_collection'),
+           ]);
+           if(current()&&aliveRef.current&&snap?.complete&&snap.accountScope===activeScope){
+            const postOrders=decodeOrders(postMine.data);
+            const trims=planSharedPartSiblingTrims({
+             candidate,
+             match:found,
+             remainingOrders:postOrders,
+             market,
+             sets,
+             snapshot:snap,
+             activeScope,
+            });
+            for(const trim of trims){
+             if(!current()||!aliveRef.current)break;
+             try{
+              if(trim.action==='delete')await request('delete',trim.order.id,{});
+              else await request('update',trim.order.id,{quantity:trim.newQuantity});
+              trimmedCount++;
+             }catch{}
+            }
+           }
+          }catch{}
+         }
          await notifyMarketOrdersChanged({kind:'mutated',source:'background-auto-trade'});
          const curEn=stateRef.current.en;
          const succeededIds=new Set(succeeded.map(r=>r.id));
@@ -349,10 +384,13 @@ export function TradeAutoSettleRuntime(){
           .filter(i=>succeededIds.has(i.order.id))
           .map(i=>`${i.label} ×${i.body.quantity}`)
           .join(', ');
+         const trimSuffix=trimmedCount>0
+          ?(curEn?` (synced ${trimmedCount} shared-part sibling order${trimmedCount===1?'':'s'})`:`（已联动修剪 ${trimmedCount} 条共用部件挂单）`)
+          :'';
          showSuccessToast(
           curEn
-           ?`Auto-settled WFM order: ${summary}`
-           :`已自动结算 WM 订单：${summary}`,
+           ?`Auto-settled WFM order: ${summary}${trimSuffix}`
+           :`已自动结算 WM 订单：${summary}${trimSuffix}`,
           undefined,
           undefined,
           {dedupeKey:`bg-auto-settle:${event.id}`},

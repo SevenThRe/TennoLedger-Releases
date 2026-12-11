@@ -18,6 +18,9 @@ const MODDABLE_EQUIPMENT_GROUPS: &[&str] = &[
     "Hoverboards",
     "MechSuits",
     "CrewShipHarnesses",
+    "SpecialItems",
+    "DataKnives",
+    "OperatorAmps",
 ];
 
 fn extract_oid(value: &Value) -> Option<&str> {
@@ -186,7 +189,9 @@ mod tests {
     {"ItemType":"/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod","ItemId":{"$oid":"5f0000000000000000000001"}},
     {"ItemType":"/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod","ItemId":{"$oid":"5f0000000000000000000002"}},
     {"ItemType":"/Lotus/Upgrades/Mods/Warframe/AvatarHealthMaxMod","ItemId":"5f0000000000000000000003"},
-    {"ItemType":"/Lotus/Upgrades/Mods/Railjack/PlexusMod","ItemId":{"oid":"5f0000000000000000000004"}}
+    {"ItemType":"/Lotus/Upgrades/Mods/Railjack/PlexusMod","ItemId":{"oid":"5f0000000000000000000004"}},
+    {"ItemType":"/Lotus/Upgrades/Mods/Pistol/WeaponCritChanceMod","ItemId":"5f0000000000000000000005"},
+    {"ItemType":"/Lotus/Upgrades/Mods/DataSpike/Cipher/AutoHackMod","ItemId":"5f0000000000000000000006"}
    ],
    "Suits":[
     {"ItemType":"/Lotus/Powersuits/Excalibur/Excalibur","Configs":[
@@ -205,6 +210,12 @@ mod tests {
    ],
    "CrewShipHarnesses":[
     {"ItemType":"/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness","Configs":[{"Upgrades":["5f0000000000000000000004"]}]}
+   ],
+   "SpecialItems":[
+    {"ItemType":"/Lotus/Powersuits/Cowgirl/Pistols/CowgirlPistols","Configs":[{"Upgrades":["5f0000000000000000000005"]}]}
+   ],
+   "DataKnives":[
+    {"ItemType":"/Lotus/Weapons/Tenno/HackingDevices/TnHackingDevice/TnHackingDeviceWeapon","Configs":[{"Upgrades":["5f0000000000000000000006"]}]}
    ]
   });
   let snapshot=crate::inventory_data::from_value(&raw,&crate::collection::catalog().unwrap(),None,"test","2026-10-24T00:00:00Z").unwrap();
@@ -224,6 +235,14 @@ mod tests {
   assert_eq!(
    used_by["/Lotus/Upgrades/Mods/Railjack/PlexusMod"],
    vec!["/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness"]
+  );
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/Pistol/WeaponCritChanceMod"],
+   vec!["/Lotus/Powersuits/Cowgirl/Pistols/CowgirlPistols"]
+  );
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/DataSpike/Cipher/AutoHackMod"],
+   vec!["/Lotus/Weapons/Tenno/HackingDevices/TnHackingDevice/TnHackingDeviceWeapon"]
   );
   let serialized=serde_json::to_string(&snapshot).unwrap();
   assert!(serialized.contains("modUsedBy"));

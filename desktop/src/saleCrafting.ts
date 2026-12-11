@@ -8,7 +8,7 @@ const clamp=(v:bigint)=>Number(v>BigInt(cap)?BigInt(cap):v);
 const add=(a:number,b:number)=>clamp(BigInt(a)+BigInt(b));
 const multiply=(a:number,b:number)=>clamp(BigInt(a)*BigInt(b));
 /** Independent implementation of InventorySaleSafety.Apply; no inventory mutations. */
-export function reserveCraftingStock<T extends CraftStock>(rows:readonly T[],recipes:readonly SaleRecipe[]|null,isCompleted:(recipe:SaleRecipe)=>boolean|null,countOwned:(id:string)=>number|null,pendingBlueprints:ReadonlySet<string>|null):(T&CraftReservation)[]{
+export function reserveCraftingStock<T extends CraftStock>(rows:readonly T[],recipes:readonly SaleRecipe[]|null,isCompleted:(recipe:SaleRecipe)=>boolean|null,countOwned:(id:string)=>number|null,pendingBlueprints:ReadonlySet<string>|null,pendingCounts:ReadonlyMap<string,number>|null=null):(T&CraftReservation)[]{
  const output=rows.map(row=>({...row,safeToSell:null,keepForCrafting:0,neededForItems:[]} as T&CraftReservation));
  if(recipes===null||pendingBlueprints===null||rows.some(r=>!valid(r.owned)))return output;
  const confirmedPendingBlueprints=pendingBlueprints;
@@ -26,7 +26,10 @@ export function reserveCraftingStock<T extends CraftStock>(rows:readonly T[],rec
   for(const child of c.components??[])relevant=inspect(child,plan,path)||relevant;
   path.delete(c);
   if(relevant){plan.relevant.add(c);if(!c.id||!valid(c.needed)||c.needed===0||!valid(c.output))plan.valid=false;
-   if(c.id&&isPending(c.components)&&valid(c.output))pendingOutputs.set(c.id,Math.max(1,c.output));
+   if(c.id&&isPending(c.components)&&valid(c.output)){
+    const pendingRuns=c.components?.reduce((m,ch)=>ch&&ch.kind!=='other'&&confirmedPendingBlueprints.has(ch.id)?Math.max(m,pendingCounts?.get(ch.id)??1):m,0)||1;
+    pendingOutputs.set(c.id,multiply(Math.max(1,pendingRuns),Math.max(1,c.output)));
+   }
   }return relevant;
  }
  for(const recipe of [...recipes].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
@@ -37,7 +40,7 @@ export function reserveCraftingStock<T extends CraftStock>(rows:readonly T[],rec
   if(!plan.valid||typeof completed!=='boolean')plan.parts.forEach(id=>unknown.add(id));
   else if(!completed&&!isPending(recipe.components))plans.push(plan);
  }
- function available(id:string){if(!stock.has(id)){let n=countOwned(id);if(n===null||!valid(n))throw Error('Unknown crafting stock');if(confirmedPendingBlueprints.has(id))n=Math.max(0,n-1);stock.set(id,add(n,pendingOutputs.get(id)??0));}return stock.get(id)!;}
+ function available(id:string){if(!stock.has(id)){let n=countOwned(id);if(n===null||!valid(n))throw Error('Unknown crafting stock');if(confirmedPendingBlueprints.has(id))n=Math.max(0,n-Math.max(1,pendingCounts?.get(id)??1));stock.set(id,add(n,pendingOutputs.get(id)??0));}return stock.get(id)!;}
  function reserve(c:SaleComponent,crafts:number,plan:Plan){
   if(!plan.relevant.has(c))return;
   const needed=multiply(c.needed,crafts),used=Math.min(needed,available(c.id));stock.set(c.id,stock.get(c.id)!-used);

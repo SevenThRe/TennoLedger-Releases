@@ -13,12 +13,15 @@ import {
  marketPreferenceEvent,
  marketPreferenceKey,
  parseMarketPreferences,
+ type AutoOfflineStatus,
  type MarketPreferences,
 } from './marketPreferencesModel';
 import {
+ REPRICE_INTERVAL_OPTIONS,
  REPRICE_MAX_DROP_OPTIONS,
  REPRICE_OFFSET_QUICK_VALUES,
  REPRICE_PRESETS,
+ clampRepriceIntervalMinutes,
  clampRepriceMaxDropPercent,
  clampRepriceMinFloor,
  clampRepriceOffset,
@@ -363,6 +366,16 @@ export default function MarketPreferences(){
     ?L(`${pct}%（推荐）`,`${pct}% (recommended)`)
     :`${pct}%`,
  ] as [string,string]);
+ const intervalOptions=REPRICE_INTERVAL_OPTIONS.map(mins=>[
+  String(mins),
+  mins===0
+   ?L('关闭（仅手动或启动时）','Off (manual or startup only)')
+   :mins===60
+    ?L('每 60 分钟','Every 60 minutes')
+    :mins===120
+     ?L('每 2 小时','Every 2 hours')
+     :L(`每 ${mins} 分钟`,`Every ${mins} minutes`),
+ ] as [string,string]);
 
  return (
   <section className="settingGroup marketPreferences">
@@ -541,7 +554,17 @@ export default function MarketPreferences(){
      <span>{L('启动软件时自动调整 WM 挂单价格','Auto-adjust WFM order prices on app startup')}</span>
      <input type="checkbox" role="switch" checked={p.reprice.autoRepriceOnStartup} onChange={e=>updateReprice({autoRepriceOnStartup:e.target.checked})}/>
     </label>
-    <p className="settingsHint">{L('开启后，每次启动软件并验证 WM 登录状态后，自动拉取当前挂单的实时盘口，按下方策略与防欺骗规则同步调整价格。','When enabled, TennoLedger checks live WFM books once per startup after verifying your WFM session and adjusts eligible orders using the strategy below.')}</p>
+    <p className="settingsHint">{L('开启后，每次启动软件并验证 WM 登录状态后，自动拉取当前挂单的实时盘口，按下方策略与防欺骗规则同步调整价格（已启用价格锁的订单会自动跳过）。','When enabled, TennoLedger checks live WFM books once per startup after verifying your WFM session and adjusts unlocked orders using the strategy below.')}</p>
+
+    <label className="settingRow">
+     <span>{L('挂机期间后台定时巡检调价','Periodic background auto-reprice')}</span>
+     <ThemeSelect
+      label={L('后台定时巡检调价','Periodic background auto-reprice')}
+      value={String(p.reprice.autoRepriceIntervalMinutes??0)}
+      onChange={value=>updateReprice({autoRepriceIntervalMinutes:clampRepriceIntervalMinutes(value,0)})}
+      options={intervalOptions}
+     />
+    </label>
 
     <div className="marketRepricePresetRow" role="group" aria-label={L('快捷定价预设','Quick pricing presets')}>
      <span className="marketRepriceSubLabel">{L('快捷策略','Presets')}</span>
@@ -659,6 +682,8 @@ export default function MarketPreferences(){
 
    <label className="settingRow"><span>{L('买入 / 卖出仅显示游戏中玩家','In-game traders only in Buy / Sell')}</span><input type="checkbox" role="switch" checked={p.marketInGameOnly} onChange={e=>update({marketInGameOnly:e.target.checked})}/></label>
    <p className="settingsHint">{L('关闭后同时显示在线与离线玩家','Turn off to also show Online and Offline traders')}</p>
+   <label className="settingRow"><span>{L('交易挂牌包含全部语区卖家（不过滤非英语报价）','Include all language regions in trading quotes')}</span><input type="checkbox" role="switch" checked={p.marketAllLocales} onChange={e=>update({marketAllLocales:e.target.checked})}/></label>
+   <label className="settingRow"><span>{L('启用跨平台存档共享市场池（Crossplay）','Enable WFM Crossplay shared order pool')}</span><input type="checkbox" role="switch" checked={p.crossplay} onChange={e=>update({crossplay:e.target.checked})}/></label>
    <label className="settingRow"><span>{L('成交后后台自动结算 WM 挂单','Auto-settle WFM orders in background after trades')}</span><input type="checkbox" role="switch" checked={p.autoCompleteTrades} onChange={e=>update({autoCompleteTrades:e.target.checked})}/></label>
    <p className="settingsHint">{L('不依赖游戏覆盖层；道场成交且唯一匹配挂单时，在倒计时结束后自动扣减或关闭对应 WM 订单。','Works even when the game overlay is closed or disabled; exact single-order matches automatically close after the countdown.')}</p>
    <label className="settingRow"><span>{L('购买成交后在悬浮窗自动提交 WM 好评','Auto-submit positive WFM review on purchases in overlay')}</span><input type="checkbox" role="switch" checked={p.autoPositiveReviewOnPurchase} onChange={e=>update({autoPositiveReviewOnPurchase:e.target.checked})}/></label>
@@ -666,6 +691,7 @@ export default function MarketPreferences(){
    <label className="settingRow"><span>{L('自动结算与好评倒计时','Auto-settle & review countdown')}</span><ThemeSelect label={L('自动结算与好评倒计时','Auto-settle and review countdown')} value={String(p.autoTradeDelaySeconds)} onChange={value=>update({autoTradeDelaySeconds:clampAutoTradeDelaySeconds(value)})} options={delayOptions}/></label>
    <p className="settingsHint">{L('同时控制自动结算 WM 订单与买入自动好评的等待时长，方便在需要时手动取消。','Controls the wait time before auto-settling WFM orders and auto-submitting purchase reviews.')}</p>
    <label className="settingRow"><span>{L('重启后记住市场 Auto 状态',"Remember WFM 'Auto' status when TennoLedger is restarted")}</span><input type="checkbox" role="switch" checked={p.autoKeepEnabled} onChange={e=>update({autoKeepEnabled:e.target.checked})}/></label>
+   <label className="settingRow"><span>{L('游戏关闭时 Auto 状态','Auto status when Warframe is closed')}</span><ThemeSelect label={L('游戏关闭时 Auto 状态','Auto status when Warframe is closed')} value={p.autoOfflineStatus} onChange={value=>update({autoOfflineStatus:value as AutoOfflineStatus})} options={[['invisible',L('隐身（默认）','Invisible (default)')],['online',L('在线（接收网页私信）','Online (receive web DMs)')]]}/></label>
    <label className="settingRow"><span>{L('切换 Auto 模式时不再询问是否记住',`Don't show "remember Auto status" window when changing 'Auto' mode`)}</span><input type="checkbox" role="switch" checked={p.skipWarningAutoKeep} onChange={e=>update({skipWarningAutoKeep:e.target.checked})}/></label>
    {(error||appError||actionError)&&<p role="alert">{error||appError||actionError}</p>}
   </section>

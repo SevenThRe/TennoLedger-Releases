@@ -94,6 +94,9 @@ export type AppToastStore = {
   dismiss: (id: string, options?: AppToastDismissOptions) => void;
   pause: (id: string) => void;
   resume: (id: string) => void;
+  pauseAll: () => void;
+  resumeAll: () => void;
+  isPausedAll: () => boolean;
   clear: () => void;
   getSnapshot: () => readonly AppToastItem[];
   getHistory: () => readonly AppToastHistoryItem[];
@@ -126,6 +129,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
 
   let seq = 0;
+  let allPaused = false;
   let items: AppToastItem[] = [];
   let history: AppToastHistoryItem[] = [];
   const timers = new Map<string, TimerHandle>();
@@ -300,6 +304,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
 
     if (existingIndex >= 0) {
       const existing = items[existingIndex];
+      const nextPaused = allPaused || existing.paused;
       const updated: AppToastItem = {
         ...existing,
         tone: input.tone,
@@ -307,12 +312,17 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
         title,
         durationMs,
         remainingMs: durationMs,
-        startedAt: !existing.paused && durationMs > 0 ? createdAt : null,
+        paused: nextPaused,
+        startedAt: !nextPaused && durationMs > 0 ? createdAt : null,
         count: existing.count + 1,
         revision: existing.revision + 1,
         action: input.action ?? existing.action,
       };
-      items = items.map((item, idx) => (idx === existingIndex ? updated : item));
+      items = [
+        ...items.slice(0, existingIndex),
+        ...items.slice(existingIndex + 1),
+        updated,
+      ];
       if (recordToHistory) {
         pushHistory({
           id: existing.id,
@@ -327,7 +337,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       emit();
       if (!updated.paused && durationMs > 0) {
         armTimer(updated.id, durationMs);
-      } else if (durationMs === 0) {
+      } else {
         stopTimer(updated.id);
       }
       return updated;
@@ -340,8 +350,8 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       title,
       durationMs,
       remainingMs: durationMs,
-      paused: false,
-      startedAt: durationMs > 0 ? createdAt : null,
+      paused: allPaused,
+      startedAt: !allPaused && durationMs > 0 ? createdAt : null,
       createdAt,
       count: 1,
       revision: 1,
@@ -367,7 +377,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     }
     emit();
 
-    if (durationMs > 0) {
+    if (!allPaused && durationMs > 0) {
       armTimer(item.id, durationMs);
     }
     return item;
@@ -388,6 +398,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
   };
 
   const resume = (id: string) => {
+    if (allPaused) return;
     const index = items.findIndex((item) => item.id === id);
     if (index < 0) return;
     const current = items[index];
@@ -411,7 +422,60 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     armTimer(id, current.remainingMs);
   };
 
+  const pauseAll = () => {
+    allPaused = true;
+    if (!items.length) return;
+    const pausedAt = now();
+    let changed = false;
+    items = items.map((item) => {
+      stopTimer(item.id);
+      if (item.paused) return item;
+      changed = true;
+      const elapsed = item.startedAt !== null ? Math.max(0, pausedAt - item.startedAt) : 0;
+      const remainingMs = Math.max(0, item.remainingMs - elapsed);
+      return { ...item, remainingMs, paused: true, startedAt: null };
+    });
+    if (changed) emit();
+  };
+
+  const resumeAll = () => {
+    if (!allPaused && !items.some((item) => item.paused)) return;
+    allPaused = false;
+    if (!items.length) return;
+    const resumedAt = now();
+    const expiredIds: string[] = [];
+    const toArm: Array<{ id: string; remainingMs: number }> = [];
+    let changed = false;
+
+    items = items.map((item) => {
+      if (!item.paused) return item;
+      changed = true;
+      if (item.durationMs === 0) {
+        return { ...item, paused: false, startedAt: null };
+      }
+      if (item.remainingMs <= 0) {
+        expiredIds.push(item.id);
+        return item;
+      }
+      toArm.push({ id: item.id, remainingMs: item.remainingMs });
+      return { ...item, paused: false, startedAt: resumedAt };
+    });
+
+    for (const id of expiredIds) {
+      dismiss(id, { reason: 'timeout' });
+    }
+    if (changed && !expiredIds.length) {
+      emit();
+    }
+    for (const entry of toArm) {
+      armTimer(entry.id, entry.remainingMs);
+    }
+  };
+
+  const isPausedAll = (): boolean => allPaused;
+
   const clear = () => {
+    allPaused = false;
     for (const id of timers.keys()) {
       clearTimer(timers.get(id)!);
     }
@@ -466,6 +530,9 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     dismiss,
     pause,
     resume,
+    pauseAll,
+    resumeAll,
+    isPausedAll,
     clear,
     getSnapshot,
     getHistory,
@@ -534,6 +601,14 @@ export function pauseAppToast(id: string): void {
 
 export function resumeAppToast(id: string): void {
   appToastStore.resume(id);
+}
+
+export function pauseAllAppToasts(): void {
+  appToastStore.pauseAll();
+}
+
+export function resumeAllAppToasts(): void {
+  appToastStore.resumeAll();
 }
 
 export function clearAppToasts(): void {

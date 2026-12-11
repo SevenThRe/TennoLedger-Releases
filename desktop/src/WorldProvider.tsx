@@ -6,7 +6,8 @@ import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
-import {appToastStore,dismissAppToast,isWindowForeground,markAppToastHistoryItemRead,markAppToastHistoryItemsRead,pauseAppToast,resumeAppToast,type AppToastTone} from './appToast';
+import {appToastStore,dismissAppToast,isWindowForeground,markAppToastHistoryItemRead,markAppToastHistoryItemsRead,pauseAllAppToasts,resumeAllAppToasts,type AppToastTone} from './appToast';
+import {computeAppToastStackLayout,orderToastsNewestFirst} from './appToastStackModel';
 import {useEscapeHandler} from './escapeStack';
 import {useCopyFeedback} from './useCopyFeedback';
 import {MOTION_DURATIONS,MOTION_SPRINGS} from './motionModel';
@@ -50,89 +51,297 @@ function toastIcon(tone:AppToastTone){
 }
 
 export function AppToastHost(){
- const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced,springs,durations}=useMotion();
  const [focusedId,setFocusedId]=useState<string|null>(null);
+ const [hovered,setHovered]=useState(false);
+ const [focusWithin,setFocusWithin]=useState(false);
+ const [heightsById,setHeightsById]=useState<Record<string,number>>({});
+ const stackRef=useRef<HTMLDivElement|null>(null);
+ const pointerSelectingRef=useRef(false);
+ const cardNodesRef=useRef<Map<string,HTMLDivElement>>(new Map());
+ const observerRef=useRef<ResizeObserver|null>(null);
+ const leaveTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
  const {isCopied,markCopied}=useCopyFeedback(1400);
  const items=useSyncExternalStore(appToastStore.subscribe,appToastStore.getSnapshot,appToastStore.getSnapshot);
+ const orderedItems=useMemo(()=>orderToastsNewestFirst(items),[items]);
+
+ useEffect(()=>{
+  if(typeof ResizeObserver==='undefined')return;
+  const observer=new ResizeObserver(entries=>{
+   setHeightsById(prev=>{
+    let next:Record<string,number>|null=null;
+    for(const entry of entries){
+     const el=entry.target as HTMLElement;
+     const id=el.dataset.toastId;
+     if(!id)continue;
+     const measured=Math.round(el.offsetHeight);
+     if(measured>0&&prev[id]!==measured){
+      if(!next)next={...prev};
+      next[id]=measured;
+     }
+    }
+    return next??prev;
+   });
+  });
+  observerRef.current=observer;
+  for(const node of cardNodesRef.current.values())observer.observe(node);
+  return()=>{
+   observer.disconnect();
+   observerRef.current=null;
+  };
+ },[]);
+
+ const bindCardRef=useCallback((id:string,node:HTMLDivElement|null)=>{
+  const prevNode=cardNodesRef.current.get(id);
+  if(prevNode&&prevNode!==node){
+   observerRef.current?.unobserve(prevNode);
+   cardNodesRef.current.delete(id);
+  }
+  if(node){
+   cardNodesRef.current.set(id,node);
+   observerRef.current?.observe(node);
+   const measured=Math.round(node.offsetHeight);
+   if(measured>0){
+    setHeightsById(prev=>(prev[id]===measured?prev:{...prev,[id]:measured}));
+   }
+  }
+ },[]);
+
+ useEffect(()=>{
+  if(items.length===0){
+   if(leaveTimerRef.current!==null){
+    clearTimeout(leaveTimerRef.current);
+    leaveTimerRef.current=null;
+   }
+   setHovered(false);
+   setFocusWithin(false);
+   setFocusedId(null);
+  }else if(
+   typeof document!=='undefined'&&
+   (!stackRef.current||!stackRef.current.contains(document.activeElement))
+  ){
+   setFocusWithin(false);
+  }
+  const activeIds=new Set(items.map(item=>item.id));
+  setHeightsById(prev=>{
+   const keys=Object.keys(prev);
+   if(keys.every(k=>activeIds.has(k)))return prev;
+   const next:Record<string,number>={};
+   for(const k of keys){
+    if(activeIds.has(k))next[k]=prev[k];
+   }
+   return next;
+  });
+ },[items]);
+
+ const shouldPauseAll=orderedItems.length>0&&(hovered||focusWithin);
+ useEffect(()=>{
+  if(shouldPauseAll)pauseAllAppToasts();
+  else resumeAllAppToasts();
+ },[shouldPauseAll]);
+
+ useEffect(()=>()=>{
+  if(leaveTimerRef.current!==null)clearTimeout(leaveTimerRef.current);
+  resumeAllAppToasts();
+ },[]);
+
+ useEffect(()=>{
+  if(!hovered)return;
+  const onPointerDown=(event:PointerEvent)=>{
+   const target=event.target as Node|null;
+   if(target&&stackRef.current?.contains(target))return;
+   setHovered(false);
+  };
+  document.addEventListener('pointerdown',onPointerDown);
+  return()=>document.removeEventListener('pointerdown',onPointerDown);
+ },[hovered]);
+
+ const handleStackEnter=()=>{
+  if(leaveTimerRef.current!==null){
+   clearTimeout(leaveTimerRef.current);
+   leaveTimerRef.current=null;
+  }
+  setHovered(true);
+ };
+
+ const handleStackLeave=()=>{
+  if(leaveTimerRef.current!==null)clearTimeout(leaveTimerRef.current);
+  leaveTimerRef.current=setTimeout(()=>{
+   leaveTimerRef.current=null;
+   setHovered(false);
+  },130);
+ };
+
+ const isExpanded=orderedItems.length>1&&(hovered||focusWithin);
+ const layout=useMemo(
+  ()=>
+   computeAppToastStackLayout({
+    heights:orderedItems.map(item=>heightsById[item.id]??0),
+    expanded:isExpanded,
+   }),
+  [orderedItems,heightsById,isExpanded],
+ );
+
  useEscapeHandler(focusedId!==null&&items.some(i=>i.id===focusedId),()=>{
   if(!focusedId)return false;
   dismissAppToast(focusedId);
   setFocusedId(null);
   return true;
  });
+
  return createPortal(
-  <div className="appToastHost" aria-live="polite" aria-atomic="false">
-   <AnimatePresence mode="popLayout" initial={false}>
-    {items.map(item=>{
-     const copied=isCopied(item.id);
-     return (
-     <m.div
-      key={item.id}
-      layout={reduced?false:'position'}
-      initial={reduced?{opacity:0}:{opacity:0,x:20,scale:0.97}}
-      animate={{opacity:1,x:0,scale:1}}
-      exit={reduced?{opacity:0}:{opacity:0,x:16,scale:0.98}}
-      transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel}
-      className={`appToast appToast-${item.tone}`}
-      role={item.tone==='error'?'alert':'status'}
-      tabIndex={0}
-      onMouseEnter={()=>pauseAppToast(item.id)}
-      onMouseLeave={()=>resumeAppToast(item.id)}
-      onFocus={()=>{setFocusedId(item.id);pauseAppToast(item.id);}}
-      onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null)){setFocusedId(cur=>cur===item.id?null:cur);resumeAppToast(item.id);}}}
-     >
-      <span className="appToastIcon">{toastIcon(item.tone)}</span>
-      <span className="appToastBody">
-       {item.title&&(
-        <span className="appToastHeaderRow">
-         <b className="appToastTitle">{item.title}</b>
-         {item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
+  <div
+   className={
+    'appToastHost'+
+    (layout.isCollapsible?' is-multi':'')+
+    (layout.isCollapsed?' is-collapsed':'')+
+    (isExpanded?' is-expanded':'')
+   }
+   aria-live="polite"
+   aria-atomic="false"
+  >
+   <div
+    ref={stackRef}
+    className={'appToastStack'+(orderedItems.length>0?' is-active':'')}
+    style={layout.containerHeight>0?{height:`${layout.containerHeight}px`}:undefined}
+    onMouseEnter={handleStackEnter}
+    onMouseLeave={handleStackLeave}
+    onPointerDownCapture={()=>{pointerSelectingRef.current=true;}}
+    onPointerUpCapture={()=>{pointerSelectingRef.current=false;}}
+    onPointerCancelCapture={()=>{pointerSelectingRef.current=false;}}
+    onFocusCapture={e=>{
+     if(pointerSelectingRef.current)return;
+     const target=e.target as HTMLElement|null;
+     const keyboardFocus=typeof target?.matches==='function'?target.matches(':focus-visible'):true;
+     if(keyboardFocus)setFocusWithin(true);
+    }}
+    onBlurCapture={e=>{
+     if(!e.currentTarget.contains(e.relatedTarget as Node|null)){
+      setFocusWithin(false);
+     }
+    }}
+   >
+    <AnimatePresence initial={false}>
+     {orderedItems.map((item,idx)=>{
+      const pose=layout.cards[idx]??{
+       stackIndex:idx,
+       depth:0,
+       y:0,
+       scale:1,
+       opacity:1,
+       contentOpacity:1,
+       clipTopPx:0,
+       zIndex:1,
+       isFront:idx===0,
+      };
+      const stackedBehind=layout.isCollapsed&&!pose.isFront;
+      const copied=isCopied(item.id);
+      const cardStyle:CSSProperties={
+       zIndex:pose.zIndex,
+       '--stack-depth':String(pose.depth),
+       ...(pose.clipTopPx>0?{clipPath:`inset(${pose.clipTopPx}px -24px -36px -24px)`}:{}),
+      } as CSSProperties;
+      return (
+      <m.div
+       key={item.id}
+       ref={node=>bindCardRef(item.id,node)}
+       data-toast-id={item.id}
+       data-stack-index={pose.stackIndex}
+       initial={
+        reduced
+         ?{opacity:0,x:0,y:pose.y,scale:pose.scale}
+         :{opacity:0,x:18,y:pose.y,scale:Number((pose.scale*0.97).toFixed(4))}
+       }
+       animate={{opacity:pose.opacity,x:0,y:pose.y,scale:pose.scale}}
+       exit={
+        reduced
+         ?{opacity:0}
+         :{
+           opacity:0,
+           x:18,
+           scale:Number((pose.scale*0.97).toFixed(4)),
+           transition:{duration:durations.t2Exit||0.14,ease:'easeOut'},
+          }
+       }
+       transition={
+        reduced
+         ?{
+           opacity:{duration:durations.t1Fade||MOTION_DURATIONS.t1Fade,ease:'easeOut'},
+           default:{duration:0},
+          }
+         :springs.panel??MOTION_SPRINGS.panel
+       }
+       style={cardStyle}
+       className={`appToast appToast-${item.tone}${stackedBehind?' is-stacked-behind':''}`}
+       role={item.tone==='error'?'alert':'status'}
+       tabIndex={stackedBehind?-1:0}
+       aria-hidden={stackedBehind?true:undefined}
+       onClick={()=>{
+        if(stackedBehind)handleStackEnter();
+       }}
+       onFocus={()=>setFocusedId(item.id)}
+       onBlur={e=>{
+        if(!e.currentTarget.contains(e.relatedTarget as Node|null)){
+         setFocusedId(cur=>(cur===item.id?null:cur));
+        }
+       }}
+      >
+       <span className="appToastIcon">{toastIcon(item.tone)}</span>
+       <span className="appToastBody">
+        {item.title&&(
+         <span className="appToastHeaderRow">
+          <b className="appToastTitle">{item.title}</b>
+          {item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={springs.tactile??MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
+         </span>
+        )}
+        <span className="appToastMessageRow">
+         <span className="appToastMessage">{item.message}</span>
+         {!item.title&&item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={springs.tactile??MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
         </span>
-       )}
-       <span className="appToastMessageRow">
-        <span className="appToastMessage">{item.message}</span>
-        {!item.title&&item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
+        {(item.action||item.tone==='error')&&(
+         <span className="appToastActions">
+          {item.action&&(
+           <button
+            type="button"
+            className="appToastActionBtn"
+            tabIndex={stackedBehind?-1:0}
+            onClick={e=>{
+             e.stopPropagation();
+             item.action?.onClick();
+             if(item.action?.dismissOnClick!==false)dismissAppToast(item.id);
+            }}
+           >{item.action.label}</button>
+          )}
+          {item.tone==='error'&&typeof navigator!=='undefined'&&navigator.clipboard?.writeText&&(
+           <button
+            type="button"
+            className={'appToastActionBtn is-subtle motionCopyBtn'+(copied?' is-copied':'')}
+            tabIndex={stackedBehind?-1:0}
+            onClick={e=>{
+             e.stopPropagation();
+             const payload=item.title?`${item.title}: ${item.message}`:item.message;
+             void navigator.clipboard.writeText(payload).then(()=>markCopied(item.id)).catch(()=>{});
+            }}
+           >{copied?(en?'Copied':'已复制'):(en?'Copy error':'复制错误')}</button>
+          )}
+         </span>
+        )}
        </span>
-       {(item.action||item.tone==='error')&&(
-        <span className="appToastActions">
-         {item.action&&(
-          <button
-           type="button"
-           className="appToastActionBtn"
-           onClick={e=>{
-            e.stopPropagation();
-            item.action?.onClick();
-            if(item.action?.dismissOnClick!==false)dismissAppToast(item.id);
-           }}
-          >{item.action.label}</button>
-         )}
-         {item.tone==='error'&&typeof navigator!=='undefined'&&navigator.clipboard?.writeText&&(
-          <button
-           type="button"
-           className={'appToastActionBtn is-subtle motionCopyBtn'+(copied?' is-copied':'')}
-           onClick={e=>{
-            e.stopPropagation();
-            const payload=item.title?`${item.title}: ${item.message}`:item.message;
-            void navigator.clipboard.writeText(payload).then(()=>markCopied(item.id)).catch(()=>{});
-           }}
-          >{copied?(en?'Copied':'已复制'):(en?'Copy error':'复制错误')}</button>
-         )}
-        </span>
-       )}
-      </span>
-      <span className="appToastControls">
-       <button
-        type="button"
-        className="appToastDismiss"
-        aria-label={en?'Dismiss notification':'关闭提示'}
-        title={en?'Dismiss notification':'关闭提示'}
-        onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
-       >×</button>
-      </span>
-      {item.durationMs>0&&<span key={item.revision} className="appToastProgress" aria-hidden="true" style={{'--toast-duration':`${item.durationMs}ms`,animationPlayState:item.paused?'paused':'running'} as CSSProperties}/>}
-     </m.div>
-    );})}
-   </AnimatePresence>
+       <span className="appToastControls">
+        <button
+         type="button"
+         className="appToastDismiss"
+         tabIndex={stackedBehind?-1:0}
+         aria-label={en?'Dismiss notification':'关闭提示'}
+         title={en?'Dismiss notification':'关闭提示'}
+         onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
+        >×</button>
+       </span>
+       {item.durationMs>0&&<span key={item.revision} className="appToastProgress" aria-hidden="true" style={{'--toast-duration':`${item.durationMs}ms`,animationPlayState:item.paused?'paused':'running'} as CSSProperties}/>}
+      </m.div>
+     );})}
+    </AnimatePresence>
+   </div>
   </div>,
   document.body,
  );

@@ -1,8 +1,13 @@
 import {
+ bulkStockKey,
  bulkVariant,
  type BulkOrder,
  type BulkQuote,
 } from './marketBulkModel.ts';
+import {
+ sanitizeOrderPriceBound,
+ type OrderPriceRule,
+} from './marketOrderLockModel.ts';
 
 export type RepriceReference=
  |'lowest-credible'
@@ -16,6 +21,7 @@ export type RepriceDataSource='snapshot-hybrid'|'live'|'aleca-public'|'local-cac
 
 export type MarketRepriceStrategy={
  autoRepriceOnStartup:boolean;
+ autoRepriceIntervalMinutes?:number;
  sideScope:RepriceSideScope;
  reference:RepriceReference;
  offsetPlatinum:number;
@@ -81,9 +87,11 @@ export const REPRICE_PRESETS:readonly RepricePreset[]=[
 
 export const REPRICE_OFFSET_QUICK_VALUES=[-2,-1,0,1,2] as const;
 export const REPRICE_MAX_DROP_OPTIONS=[15,25,35,50,0] as const;
+export const REPRICE_INTERVAL_OPTIONS=[0,15,30,60,120] as const;
 
 export const DEFAULT_MARKET_REPRICE_STRATEGY:MarketRepriceStrategy={
  autoRepriceOnStartup:false,
+ autoRepriceIntervalMinutes:0,
  sideScope:'sell',
  reference:'top5-average',
  offsetPlatinum:-1,
@@ -93,6 +101,14 @@ export const DEFAULT_MARKET_REPRICE_STRATEGY:MarketRepriceStrategy={
  minPlatinumFloor:1,
  skipHiddenOrders:true,
 };
+
+export function clampRepriceIntervalMinutes(value:unknown,fallback=0):number{
+ const parsed=typeof value==='number'?value:typeof value==='string'&&value.trim()?Number(value):NaN;
+ if(!Number.isFinite(parsed))return fallback;
+ const rounded=Math.round(parsed);
+ if(rounded<=0)return 0;
+ return Math.max(5,Math.min(720,rounded));
+}
 
 export function clampRepriceOffset(value:unknown,fallback=DEFAULT_MARKET_REPRICE_STRATEGY.offsetPlatinum):number{
  const parsed=typeof value==='number'?value:typeof value==='string'&&value.trim()?Number(value):NaN;
@@ -129,6 +145,7 @@ export function parseMarketRepriceStrategy(raw:unknown):MarketRepriceStrategy{
    :DEFAULT_MARKET_REPRICE_STRATEGY.sideScope;
  return {
   autoRepriceOnStartup:v.autoRepriceOnStartup===true,
+  autoRepriceIntervalMinutes:clampRepriceIntervalMinutes(v.autoRepriceIntervalMinutes,0),
   sideScope,
   reference,
   offsetPlatinum:clampRepriceOffset(v.offsetPlatinum),
@@ -176,6 +193,7 @@ export function formatRepriceStrategySummary(strategy:MarketRepriceStrategy,en:b
 }
 
 export type RepriceGuardrail=
+ |'price-locked'
  |'no-quotes'
  |'thin-market'
  |'max-drop-exceeded'
@@ -207,7 +225,7 @@ type Offer={
  reputation:number|null;
 };
 
-type BookQuote=BulkQuote&{
+export type BookQuote=BulkQuote&{
  user?:{
   id?:string;
   status?:string;
@@ -317,6 +335,52 @@ function deduplicateSideOffers(
   }else{
    if(q.platinum>existing.price)byUser.set(q.user.id,{price:q.platinum,quantity:q.quantity,reputation:rep});
    else if(q.platinum===existing.price)existing.quantity+=q.quantity;
+  }
+ }
+ const offers=[...byUser.values()].sort((a,b)=>
+  side==='sell'
+   ?a.price-b.price||b.quantity-a.quantity
+   :b.price-a.price||b.quantity-a.quantity,
+ );
+ return {offers,excludedNegativeRep};
+}
+
+function deduplicateCrossPackOffers(
+ quotes:readonly BookQuote[],
+ targetOrder:BulkOrder,
+ side:'sell'|'buy',
+ ownIds:ReadonlySet<string>,
+ accountId:string,
+ antiSpoof:boolean,
+):{offers:Offer[];excludedNegativeRep:number}{
+ let excludedNegativeRep=0;
+ const targetSpec=bulkStockKey(targetOrder);
+ const targetPack=Math.max(1,targetOrder.perTrade??1);
+ const byUser=new Map<string,Offer>();
+ for(const q of quotes){
+  if(!q.user?.id||q.user.id===accountId||ownIds.has(q.id))continue;
+  if(q.type!==side||q.user.status!=='ingame'||q.visible===false)continue;
+  if(!Number.isSafeInteger(q.quantity)||q.quantity<=0)continue;
+  const qPack=q.perTrade==null?1:q.perTrade;
+  if(!Number.isSafeInteger(qPack)||qPack<1||qPack>6||qPack>q.quantity)continue;
+  if(!Number.isSafeInteger(q.platinum)||q.platinum<=0||q.platinum>MAX_PLATINUM)continue;
+  if(bulkStockKey(q)!==targetSpec)continue;
+  const rep=readReputation(q);
+  if(antiSpoof&&rep!==null&&rep<0){
+   excludedNegativeRep++;
+   continue;
+  }
+  const scaledPrice=Math.max(1,Math.min(MAX_PLATINUM,Math.round((q.platinum/qPack)*targetPack)));
+  const trades=Math.max(1,Math.floor(q.quantity/qPack));
+  const existing=byUser.get(q.user.id);
+  if(!existing){
+   byUser.set(q.user.id,{price:scaledPrice,quantity:trades,reputation:rep});
+  }else if(side==='sell'){
+   if(scaledPrice<existing.price)byUser.set(q.user.id,{price:scaledPrice,quantity:trades,reputation:rep});
+   else if(scaledPrice===existing.price)existing.quantity+=trades;
+  }else{
+   if(scaledPrice>existing.price)byUser.set(q.user.id,{price:scaledPrice,quantity:trades,reputation:rep});
+   else if(scaledPrice===existing.price)existing.quantity+=trades;
   }
  }
  const offers=[...byUser.values()].sort((a,b)=>
@@ -490,13 +554,30 @@ function emptyEvaluation(guardrail:RepriceGuardrail,reasonZh:string,reasonEn:str
  };
 }
 
+function resolveOrderPriceBounds(
+ order:BulkOrder,
+ strategy:MarketRepriceStrategy,
+ orderRule:OrderPriceRule|null|undefined,
+):{floor:number;ceiling:number;customMin:number|null;customMax:number|null}{
+ const baseFloor=order.type==='sell'?clampRepriceMinFloor(strategy.minPlatinumFloor,1):1;
+ const customMin=orderRule?sanitizeOrderPriceBound(orderRule.minPlatinum):null;
+ const customMax=orderRule?sanitizeOrderPriceBound(orderRule.maxPlatinum):null;
+ const floor=customMin!==null?Math.max(baseFloor,customMin):baseFloor;
+ const ceiling=customMax!==null?Math.max(floor,customMax):MAX_PLATINUM;
+ return {floor,ceiling,customMin,customMax};
+}
+
 export function evaluateBulkReprice(
  order:BulkOrder,
  quotes:readonly BookQuote[],
  ownIds:ReadonlySet<string>,
  accountId:string,
  strategy:MarketRepriceStrategy,
+ orderRule?:OrderPriceRule|null,
 ):RepriceEvaluation{
+ if(orderRule?.locked){
+  return emptyEvaluation('price-locked','已启用价格锁，保持当前价格','Price locked; keeping current price');
+ }
  if(strategy.sideScope==='sell'&&order.type!=='sell'){
   return emptyEvaluation('side-excluded','策略仅调整卖单，已跳过买单','Sell-only strategy; buy order skipped');
  }
@@ -508,9 +589,16 @@ export function evaluateBulkReprice(
  }
 
  const targetVariant=bulkVariant(order);
- const sameSide=deduplicateSideOffers(quotes,targetVariant,order.type,ownIds,accountId,strategy.antiSpoofProtection);
+ const exactSameSide=deduplicateSideOffers(quotes,targetVariant,order.type,ownIds,accountId,strategy.antiSpoofProtection);
+ const targetPack=Math.max(1,order.perTrade??1);
+ const sameSide=(targetPack>1&&exactSameSide.offers.length<2)
+  ?(()=>{
+    const cross=deduplicateCrossPackOffers(quotes,order,order.type,ownIds,accountId,strategy.antiSpoofProtection);
+    return cross.offers.length>exactSameSide.offers.length?cross:exactSameSide;
+   })()
+  :exactSameSide;
  const oppositeSideName:('sell'|'buy')=order.type==='sell'?'buy':'sell';
- const oppositeSide=deduplicateSideOffers(
+ const exactOppositeSide=deduplicateSideOffers(
   quotes,
   sameSpecOtherSideVariant(order,oppositeSideName),
   oppositeSideName,
@@ -518,6 +606,12 @@ export function evaluateBulkReprice(
   accountId,
   strategy.antiSpoofProtection,
  );
+ const oppositeSide=(targetPack>1&&exactOppositeSide.offers.length<2)
+  ?(()=>{
+    const crossOpp=deduplicateCrossPackOffers(quotes,order,oppositeSideName,ownIds,accountId,strategy.antiSpoofProtection);
+    return crossOpp.offers.length>exactOppositeSide.offers.length?crossOpp:exactOppositeSide;
+   })()
+  :exactOppositeSide;
 
  const cleanedOpposite=oppositeSideName==='buy'
   ?cleanBuyOffers(oppositeSide.offers,strategy.antiSpoofProtection)
@@ -571,12 +665,13 @@ export function evaluateBulkReprice(
 
  const stats=pickReferencePrice(cleaned.credible,order.type,strategy.reference);
  const offset=effectiveOffsetForOrder(order,strategy);
- const floor=order.type==='sell'?clampRepriceMinFloor(strategy.minPlatinumFloor,1):1;
- let rawTarget=Math.max(floor,Math.min(MAX_PLATINUM,Math.round(stats.referencePrice+offset)));
+ const bounds=resolveOrderPriceBounds(order,strategy,orderRule);
+ const unclampedTarget=Math.round(stats.referencePrice+offset);
+ let rawTarget=Math.max(bounds.floor,Math.min(bounds.ceiling,unclampedTarget));
 
  if(strategy.antiSpoofProtection&&oppositeAnchor!==null){
   if(order.type==='sell'&&rawTarget<=oppositeAnchor){
-   rawTarget=Math.max(floor,oppositeAnchor+1);
+   rawTarget=Math.max(bounds.floor,Math.min(bounds.ceiling,oppositeAnchor+1));
   }else if(order.type==='buy'&&rawTarget>=oppositeAnchor){
    if(oppositeAnchor<=1){
     return {
@@ -593,7 +688,7 @@ export function evaluateBulkReprice(
      detailEn:`Opposite anchor ${oppositeAnchor}p`,
     };
    }
-   rawTarget=Math.max(1,oppositeAnchor-1);
+   rawTarget=Math.max(bounds.floor,Math.min(bounds.ceiling,Math.max(1,oppositeAnchor-1)));
   }
  }
 
@@ -611,8 +706,18 @@ export function evaluateBulkReprice(
  })[strategy.reference];
  const filteredTagZh=filteredOutliers>0?` · 过滤 ${filteredOutliers} 条异常单`:'';
  const filteredTagEn=filteredOutliers>0?` · ${filteredOutliers} bait filtered`:'';
- const detailZh=`${refTagZh} ${stats.referencePrice}P（${cleaned.credible.length} 人${filteredTagZh}）`;
- const detailEn=`${refTagEn} ${stats.referencePrice}p (${cleaned.credible.length} traders${filteredTagEn})`;
+ const boundTagZh=bounds.customMin!==null&&unclampedTarget<bounds.floor
+  ?` · 保底 ${bounds.floor}P`
+  :bounds.customMax!==null&&unclampedTarget>bounds.ceiling
+   ?` · 上限 ${bounds.ceiling}P`
+   :'';
+ const boundTagEn=bounds.customMin!==null&&unclampedTarget<bounds.floor
+  ?` · Floor ${bounds.floor}p`
+  :bounds.customMax!==null&&unclampedTarget>bounds.ceiling
+   ?` · Cap ${bounds.ceiling}p`
+   :'';
+ const detailZh=`${refTagZh} ${stats.referencePrice}P（${cleaned.credible.length} 人${filteredTagZh}）${boundTagZh}`;
+ const detailEn=`${refTagEn} ${stats.referencePrice}p (${cleaned.credible.length} traders${filteredTagEn})${boundTagEn}`;
 
  // Thin-market guard: only 1 competitor order on the market and it deviates sharply from current listing.
  if(strategy.antiSpoofProtection&&cleaned.credible.length===1&&order.platinum>0){
@@ -695,12 +800,23 @@ export function evaluateBulkReprice(
  };
 }
 
-/** Apply offset, floor, and max-drop guardrails when pricing from scalar AlecaFrame cache. */
+/** Apply offset, floor, per-order price lock/bounds, and max-drop guardrails when pricing from scalar AlecaFrame cache. */
 export function evaluateScalarReprice(
  order:BulkOrder,
  basePrice:number|null,
  strategy:MarketRepriceStrategy,
+ orderRuleOrLabel?:OrderPriceRule|string|null,
+ explicitOrderRule?:OrderPriceRule|null,
 ):RepriceEvaluation{
+ const orderRule:OrderPriceRule|null=
+  explicitOrderRule!==undefined
+   ?explicitOrderRule
+   :orderRuleOrLabel&&typeof orderRuleOrLabel==='object'
+    ?orderRuleOrLabel
+    :null;
+ if(orderRule?.locked){
+  return emptyEvaluation('price-locked','已启用价格锁，保持当前价格','Price locked; keeping current price');
+ }
  if(strategy.sideScope==='sell'&&order.type!=='sell'){
   return emptyEvaluation('side-excluded','策略仅调整卖单，已跳过买单','Sell-only strategy; buy order skipped');
  }
@@ -714,10 +830,21 @@ export function evaluateScalarReprice(
   return emptyEvaluation('no-quotes','没有可用的相同规格报价','No matching quote available');
  }
  const offset=effectiveOffsetForOrder(order,strategy);
- const floor=order.type==='sell'?clampRepriceMinFloor(strategy.minPlatinumFloor,1):1;
- const rawTarget=Math.max(floor,Math.min(MAX_PLATINUM,Math.round(basePrice+offset)));
- const detailZh=`缓存基准 ${basePrice}P`;
- const detailEn=`Cached ref ${basePrice}p`;
+ const bounds=resolveOrderPriceBounds(order,strategy,orderRule);
+ const unclampedTarget=Math.round(basePrice+offset);
+ const rawTarget=Math.max(bounds.floor,Math.min(bounds.ceiling,unclampedTarget));
+ const boundTagZh=bounds.customMin!==null&&unclampedTarget<bounds.floor
+  ?` · 保底 ${bounds.floor}P`
+  :bounds.customMax!==null&&unclampedTarget>bounds.ceiling
+   ?` · 上限 ${bounds.ceiling}P`
+   :'';
+ const boundTagEn=bounds.customMin!==null&&unclampedTarget<bounds.floor
+  ?` · Floor ${bounds.floor}p`
+  :bounds.customMax!==null&&unclampedTarget>bounds.ceiling
+   ?` · Cap ${bounds.ceiling}p`
+   :'';
+ const detailZh=`缓存基准 ${basePrice}P${boundTagZh}`;
+ const detailEn=`Cached ref ${basePrice}p${boundTagEn}`;
 
  const maxDrop=clampRepriceMaxDropPercent(strategy.maxDropPercent,0);
  if(maxDrop>0&&order.platinum>0){
@@ -901,17 +1028,26 @@ export function selectHybridLiveVerifyTargets(params:{
  ownIds:ReadonlySet<string>;
  accountId:string;
  strategy:MarketRepriceStrategy;
+ ruleForOrder?:(order:BulkOrder)=>OrderPriceRule|null;
  nowMs?:number;
 }):{
  preEvaluated:Map<string,{evaluation:RepriceEvaluation;fetchedAt:string}>;
  fetchSpecs:LiveBookFetchSpec[];
  orderFetchKey:Map<string,string>;
 }{
- const {orders,slugForOrder,snapshotBySlug,ownIds,accountId,strategy,nowMs=Date.now()}=params;
+ const {orders,slugForOrder,snapshotBySlug,ownIds,accountId,strategy,ruleForOrder,nowMs=Date.now()}=params;
  const preEvaluated=new Map<string,{evaluation:RepriceEvaluation;fetchedAt:string}>();
  const pendingBySlug=new Map<string,{queries:Map<string,BookTopQuery>;orders:BulkOrder[]}>();
 
  for(const order of orders){
+  const rule=ruleForOrder?.(order)??null;
+  if(rule?.locked){
+   preEvaluated.set(order.id,{
+    evaluation:evaluateBulkReprice(order,[],ownIds,accountId,strategy,rule),
+    fetchedAt:'',
+   });
+   continue;
+  }
   const slug=slugForOrder(order);
   if(!slug)continue;
   if(order.type==='sell'&&isBaseUnrankedOrder(order)){
@@ -922,7 +1058,7 @@ export function selectHybridLiveVerifyTargets(params:{
     const synthetic=snapshotRowToSyntheticQuotes(order,snap);
     const ingameSellers=synthetic.filter(q=>q.type==='sell').length;
     if(ingameSellers>=3){
-     const ev=evaluateBulkReprice(order,synthetic,ownIds,accountId,strategy);
+     const ev=evaluateBulkReprice(order,synthetic,ownIds,accountId,strategy,rule);
      if(ev.guardrail===null&&ev.targetPrice===order.platinum){
       preEvaluated.set(order.id,{evaluation:ev,fetchedAt:snap.priceFetchedAt!});
       continue;

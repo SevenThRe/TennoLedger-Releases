@@ -1,10 +1,38 @@
 export type ListingPart={id:string;quantity:number};
-export type ListingCandidate={id:string;itemId:string;slug:string;name:string;kind:'set'|'part';parts:ListingPart[];favorite:boolean;reserveSet:boolean;blockedReason?:string;maxAdditional?:number};
+export type ListingCategory='prime'|'nonprime'|'mod'|'arcane'|'relic';
+export type ListingCandidate={
+ id:string;
+ itemId:string;
+ quoteKey?:string;
+ slug:string;
+ name:string;
+ kind:'set'|'part';
+ listingCategory?:ListingCategory;
+ rank?:number|null;
+ subtype?:string|null;
+ imageItemId?:string;
+ imageOverride?:string;
+ guardCountIds?:string[];
+ parts:ListingPart[];
+ favorite:boolean;
+ reserveSet:boolean;
+ blockedReason?:string;
+ maxAdditional?:number;
+};
 export type ListingOptions={preferSets:boolean;keepNear:number;keepFavorites:boolean;mode:'median'|'lowest';offset:number;percent:boolean;minimum:number;maximum:number;deviationPlat:number;deviationPercent:number;maxOrders:number;maxQuantity:number};
 export const defaultListingOptions:ListingOptions={preferSets:true,keepNear:2,keepFavorites:true,mode:'median',offset:-1,percent:false,minimum:1,maximum:800000,deviationPlat:5,deviationPercent:20,maxOrders:20,maxQuantity:10};
 export type ListingOffer={price:number;quantity:number};
 export type ListingQuote={at:number;prices:number[];offers?:ListingOffer[];fallbackOnline?:boolean};
-export type ListingInventoryGuard={kind:'listing_parts_v1';accountScope:string;counts:Record<string,number>;pendingRecipes:Record<string,number>;favorites:string[];watchIds:string[];keepFavorites:boolean};
+export type ListingInventoryGuard={
+ kind:'listing_parts_v1';
+ accountScope:string;
+ counts:Record<string,number>;
+ pendingRecipes:Record<string,number>;
+ favorites:string[];
+ watchIds:string[];
+ keepFavorites:boolean;
+ upgradeRanks?:Record<string,Record<string,number>>;
+};
 export type ListingRow={candidate:ListingCandidate;available:number;quantity:number;price:number|null;reference:number|null;quoteAt:number;warnings:string[];reason:string;parts:ListingPart[]};
 export const validQuantity=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=2147483647;
 export function validateListingOptions(o:ListingOptions){
@@ -53,11 +81,19 @@ export function listingPrice(quote:ListingQuote|undefined,o:ListingOptions,now:n
  if(Math.abs(price-reference)>o.deviationPlat||Math.abs(price-reference)/reference*100>o.deviationPercent)warnings.push(AUTO_DEVIATION_WARNING);
  return {price,reference,warnings,reason:''};
 }
+export const candidateQuoteKey=(c:Pick<ListingCandidate,'itemId'|'quoteKey'|'rank'|'subtype'>):string=>
+ c.quoteKey??(c.rank!=null||c.subtype!=null?`${c.itemId}:r=${c.rank??''}:s=${c.subtype??''}`:c.itemId);
+
 /** All set and part rows draw from one ledger. Unknown stock never means zero. */
 export function allocateListings(candidates:readonly ListingCandidate[],stock:Readonly<Record<string,number|null>>,reserved:Readonly<Record<string,number|null>>,listed:Readonly<Record<string,number>>,quotes:Readonly<Record<string,ListingQuote>>,options:ListingOptions,now:number,selection?:ReadonlySet<string>,overrides:Readonly<Record<string,{quantity:number;price:number}>>={}){
  validateListingOptions(options);
- const ids=new Set<string>(),marketIds=new Set<string>();
- const parsed=candidates.map(c=>{if(!c.id||ids.has(c.id)||!c.itemId||marketIds.has(c.itemId))throw Error('重复物品映射 / Duplicate item mapping');ids.add(c.id);marketIds.add(c.itemId);return {...c,parts:listingParts(c.parts)};});
+ const ids=new Set<string>(),marketVariantKeys=new Set<string>();
+ const parsed=candidates.map(c=>{
+  const variantKey=JSON.stringify([c.itemId,c.rank??null,c.subtype??null]);
+  if(!c.id||ids.has(c.id)||!c.itemId||marketVariantKeys.has(variantKey))throw Error('重复物品映射 / Duplicate item mapping');
+  ids.add(c.id);marketVariantKeys.add(variantKey);
+  return {...c,parts:listingParts(c.parts)};
+ });
  const keep:Record<string,number|null>={...reserved},near=new Set<string>();
  for(const c of parsed){
   if(options.keepFavorites&&c.favorite)for(const p of c.parts)keep[p.id]=stock[p.id]??null;
@@ -68,7 +104,7 @@ export function allocateListings(candidates:readonly ListingCandidate[],stock:Re
  }
  const left:Record<string,number|null>={};
  for(const c of parsed)for(const p of c.parts){const owned=stock[p.id],r=keep[p.id],l=listed[p.id]??0;left[p.id]=validQuantity(owned)&&validQuantity(r)&&validQuantity(l)?Math.max(0,owned-r-l):null;}
- const quoteByCandidateId=new Map(parsed.map(c=>[c.id,listingPrice(quotes[c.itemId],options,now)]));
+ const quoteByCandidateId=new Map(parsed.map(c=>[c.id,listingPrice(quotes[candidateQuoteKey(c)],options,now)]));
  let accepted=0;
  const rows:ListingRow[]=[];
  for(const c of [...parsed].sort((a,b)=>{
@@ -90,7 +126,7 @@ export function allocateListings(candidates:readonly ListingCandidate[],stock:Re
   if(accepted>=options.maxOrders&&!reason)reason='已达本次数量限制 / Order limit reached';
   if(reason||price===null)quantity=0;
   if(quantity){accepted++;for(const p of c.parts)left[p.id]!-=p.quantity*quantity;}
-  rows.push({candidate:c,available,quantity,price,reference:q.reference,quoteAt:quotes[c.itemId]?.at??0,warnings:[...new Set(warnings)],reason,parts:c.parts});
+  rows.push({candidate:c,available,quantity,price,reference:q.reference,quoteAt:quotes[candidateQuoteKey(c)]?.at??0,warnings:[...new Set(warnings)],reason,parts:c.parts});
  }
  return {rows,keep,left,total:rows.reduce((n,r)=>n+r.quantity*(r.price??0),0)};
 }
@@ -100,20 +136,39 @@ export function listingOrdersFingerprint(orders:readonly ListingOrder[]){
  return JSON.stringify([...orders].sort((a,b)=>a.id.localeCompare(b.id)).map(o=>[o.id,o.itemId,o.type,o.quantity,o.platinum,o.visible!==false,o.rank??null,o.subtype??null,o.perTrade??1,o.charges??null,o.amberStars??null,o.cyanStars??null]));
 }
 export function buildListingInventoryGuard(
- snapshot:{accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null},
+ snapshot:{accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null},
  rows:readonly ListingRow[],
  parentByCandidateId:Readonly<Record<string,string>>,
  keepFavorites:boolean,
 ):ListingInventoryGuard{
  const partIds=new Set<string>();
  const watchIds=new Set<string>();
+ const upgradeRanks:Record<string,Record<string,number>>={};
+ let hasUpgradeRanks=false;
  for(const row of rows){
   watchIds.add(row.candidate.id);
+  if(row.candidate.imageItemId)watchIds.add(row.candidate.imageItemId);
   const parentId=parentByCandidateId[row.candidate.id];
   if(parentId)watchIds.add(parentId);
+  if(row.candidate.guardCountIds?.length){
+   for(const gid of row.candidate.guardCountIds){
+    partIds.add(gid);
+    watchIds.add(gid);
+   }
+  }
   for(const part of row.parts){
-   partIds.add(part.id);
-   watchIds.add(part.id);
+   const rankIdx=part.id.indexOf('#rank=');
+   if(rankIdx>0){
+    const lotusId=part.id.slice(0,rankIdx);
+    const rankStr=part.id.slice(rankIdx+6);
+    watchIds.add(lotusId);
+    const rankMap=upgradeRanks[lotusId]??(upgradeRanks[lotusId]={});
+    rankMap[rankStr]=snapshot.upgradeCountsByRank?.[lotusId]?.[rankStr]??0;
+    hasUpgradeRanks=true;
+   }else if(!part.id.startsWith('relic:')){
+    partIds.add(part.id);
+    watchIds.add(part.id);
+   }
   }
  }
  const counts:Record<string,number>={};
@@ -124,10 +179,19 @@ export function buildListingInventoryGuard(
  }
  const watchedIds=[...watchIds].sort();
  const favorites=[...new Set((snapshot.favorites??[]).filter(id=>watchIds.has(id)))].sort();
- return {kind:'listing_parts_v1',accountScope:snapshot.accountScope??'',counts,pendingRecipes,favorites,watchIds:watchedIds,keepFavorites};
+ return {
+  kind:'listing_parts_v1',
+  accountScope:snapshot.accountScope??'',
+  counts,
+  pendingRecipes,
+  favorites,
+  watchIds:watchedIds,
+  keepFavorites,
+  ...(hasUpgradeRanks?{upgradeRanks}:{}),
+ };
 }
 export function matchesListingInventoryGuard(
- current:{complete?:boolean;accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null}|null,
+ current:{complete?:boolean;accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null;upgradeCountsByRank?:Record<string,Record<string,number>|null>|null}|null,
  guard:ListingInventoryGuard,
 ):boolean{
  if(!current?.complete||!guard.accountScope||current.accountScope!==guard.accountScope||!current.pendingRecipes||!Array.isArray(current.favorites))return false;
@@ -138,6 +202,17 @@ export function matchesListingInventoryGuard(
  for(const [id,expectedPending] of Object.entries(guard.pendingRecipes)){
   const livePending=current.pendingRecipes[id]??0;
   if(!validQuantity(livePending)||livePending>expectedPending)return false;
+ }
+ if(guard.upgradeRanks){
+  if(!current.upgradeCountsByRank)return false;
+  for(const [lotusId,rankMap] of Object.entries(guard.upgradeRanks)){
+   const liveMap=current.upgradeCountsByRank[lotusId];
+   if(!liveMap)return false;
+   for(const [rankStr,expectedQty] of Object.entries(rankMap)){
+    const liveQty=liveMap[rankStr]??0;
+    if(!validQuantity(liveQty)||liveQty<expectedQty)return false;
+   }
+  }
  }
  if(guard.keepFavorites){
   const expectedFavs=new Set(guard.favorites);

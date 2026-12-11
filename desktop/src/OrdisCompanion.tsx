@@ -859,6 +859,32 @@ export default function OrdisCompanion({
     }
   }, [effectiveAssistantPhase, voiceSpeaking, director.behaviorRef, director.wakeIfDozing]);
 
+  const [bubbleTalking, setBubbleTalking] = useState(false);
+  const activeBubbleId = director.bubble?.id ?? null;
+  const activeBubbleTextLen =
+    (director.bubble?.quip.text.length ?? 0) +
+    (director.bubble?.quip.glitchText?.length ?? 0) +
+    (director.bubble?.quip.afterGlitchText?.length ?? 0);
+  const activeBubbleDurationMs = director.bubble?.durationMs ?? 0;
+
+  useEffect(() => {
+    if (reduced || hidden || activeBubbleId === null) {
+      setBubbleTalking(false);
+      return;
+    }
+    setBubbleTalking(true);
+    const speakWindowMs = Math.max(
+      2200,
+      Math.min(5600, activeBubbleDurationMs || 4200, 1100 + activeBubbleTextLen * 75),
+    );
+    const timer = window.setTimeout(() => {
+      setBubbleTalking(false);
+    }, speakWindowMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [reduced, hidden, activeBubbleId, activeBubbleTextLen, activeBubbleDurationMs]);
+
   if (hidden || typeof document === 'undefined') {
     return null;
   }
@@ -902,7 +928,7 @@ export default function OrdisCompanion({
         }
       : pointerPhysics.look;
 
-  const isTalking = avatarPresentation.talking;
+  const isTalking = avatarPresentation.talking || (!reduced && bubbleTalking);
   const { renderedDesktopFrame, activePos, hoverChipVisible, todoPeekVisible } = floatSync;
 
   const isOnRightHalf = renderedDesktopFrame

@@ -1070,6 +1070,7 @@ fn main() {
             trade_receipts::trade_completion_status,
             trade_receipts::trade_completion_intent,
             trade_receipts::trade_completion_result,
+            trade_receipts::trade_completion_reset,
             riven_services::riven_history,
             riven_services::riven_market_list,
             market_analytics::market_analytics,

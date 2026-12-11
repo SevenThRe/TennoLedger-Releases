@@ -20,18 +20,20 @@ export function saleGoalCompleted(id:string,items:ReadonlyMap<string,SaleItem>,s
 export function saleSnapshot<T extends CraftStock>(rows:readonly T[],recipes:readonly SaleRecipe[]|null,items:ReadonlyMap<string,SaleItem>,snapshot:DemandSnapshot|null,onlyFavorites=false){
  const queue=snapshot?.pendingRecipes;
  const queueKnown=queue!=null&&Object.entries(queue).every(([id,n])=>!!id&&Number.isSafeInteger(n)&&n>0);
- const pending=queueKnown?new Set(Object.keys(queue!)):null;
- // The reference removes one blueprint per pending ID before computing availability.
- // Allocate that removal once across duplicate rows, without changing the snapshot.
- const removed=new Set<string>();
+ const pendingCounts=queueKnown?new Map<string,number>(Object.entries(queue!)):null;
+ const pending=pendingCounts?new Set(pendingCounts.keys()):null;
+ // Deduct all queued copies per pending blueprint ID across rows without mutating the snapshot.
+ const remaining=new Map<string,number>(pendingCounts??[]);
  const available=rows.map(row=>{
-  const take=!!pending?.has(row.id)&&!removed.has(row.id)&&row.owned>0;
-  if(take)removed.add(row.id);
-  return {...row,owned:row.owned-(take?1:0)};
+  const rem=remaining.get(row.id)??0;
+  if(rem<=0||row.owned<=0)return {...row};
+  const take=Math.min(row.owned,rem);
+  remaining.set(row.id,rem-take);
+  return {...row,owned:row.owned-take};
  });
  const count=(id:string)=>{
   const n=snapshot?.counts[id];
   return n===undefined?(snapshot?.complete?0:null):Number.isSafeInteger(n)&&n>=0?n:null;
  };
- return reserveCraftingStock(available,snapshot?.complete?recipes:null,r=>saleGoalCompleted(r.id,items,snapshot,onlyFavorites),count,pending);
+ return reserveCraftingStock(available,snapshot?.complete?recipes:null,r=>saleGoalCompleted(r.id,items,snapshot,onlyFavorites),count,pending,pendingCounts);
 }

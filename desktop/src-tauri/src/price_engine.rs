@@ -2520,6 +2520,7 @@ impl PriceEngine {
             .http_client()
             .get(url)
             .header("Platform", platform)
+            .header("Crossplay", "true")
             .header("Language", "en")
             .send()
             .map_err(err)?;

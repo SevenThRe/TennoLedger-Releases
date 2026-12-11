@@ -30,6 +30,7 @@ impl WriteGuard {
 struct Gateway {
     client: reqwest::blocking::Client,
     cache: HashMap<String, (Instant, Value)>,
+    verified_orders: Option<(u64, String, Instant, Value)>,
     session: Option<Session>,
     writes: HashMap<String, WriteGuard>,
     credential_path: Option<PathBuf>,
@@ -485,6 +486,7 @@ fn new_gateway()->Gateway {
                 .build()
                 .expect("HTTP client"),
             cache: HashMap::new(),
+            verified_orders: None,
             session: None,
             writes: HashMap::new(),
             credential_path: None,
@@ -573,10 +575,17 @@ fn wait_riven_cooldown() -> Result<(), String> {
     Ok(())
 }
 fn pace(riven: bool) -> Result<(), String> {
+    pace_with_priority(riven, false)
+}
+fn pace_with_priority(riven: bool, bulk: bool) -> Result<(), String> {
     if riven {
         wait_riven_cooldown()?;
     }
-    crate::wm_rate::wait_interactive()
+    if bulk {
+        crate::wm_rate::wait_bulk()
+    } else {
+        crate::wm_rate::wait_interactive()
+    }
 }
 fn cache_ttl(key: &str) -> Duration {
     Duration::from_secs(if key.ends_with("/v2/items") { 3600 } else { 60 })
@@ -634,9 +643,18 @@ fn should_release_write_fingerprint(status: u16, result: &Result<Value, String>)
             .err()
             .is_some_and(|e| e.starts_with("ERR::MARKET_BUSINESS_REJECTED"))
 }
+fn is_platform_order_book_cache_key(key: &str, platform: &str) -> bool {
+    let Some(rest) = key.strip_prefix(platform) else {
+        return false;
+    };
+    rest.starts_with("/v2/orders/item/")
+        || rest
+            .strip_prefix(":cp=1:")
+            .or_else(|| rest.strip_prefix(":cp=0:"))
+            .is_some_and(|p| p.starts_with("/v2/orders/item/"))
+}
 fn evict_platform_order_book_cache(cache: &mut HashMap<String, (Instant, Value)>, platform: &str) {
-    let prefix = format!("{platform}/v2/orders/item/");
-    cache.retain(|k, _| !k.starts_with(&prefix));
+    cache.retain(|k, _| !is_platform_order_book_cache_key(k, platform));
 }
 fn definite_rejection(status:u16)->bool {matches!(status,400|401|403|404|405|409|410|413|415|422|429)}
 fn error_codes(body:&Value)->Vec<String>{
@@ -928,6 +946,7 @@ fn expire_session_memory_on(
     invalidate_presence_on(epoch_counter, notify_presence);
     g.session = None;
     g.cache.clear();
+    g.verified_orders = None;
     g.writes.clear();
     g.remembered = false;
     g.remembered_platform = None;
@@ -996,7 +1015,6 @@ fn fetch_profile_with_client(
         .header("Accept", "application/json")
         .header("Language", "en")
         .header("Platform", platform)
-        .header("auth_type", "header")
         .send()
         .map_err(|e| {
             trace.network(&e);
@@ -1305,6 +1323,7 @@ fn restore_session_with_gate(
                     profile,
                 });
                 g.cache.clear();
+                g.verified_orders = None;
                 g.remembered = true;
                 g.remembered_platform = Some(saved_platform);
                 g.session_error = None;
@@ -1398,6 +1417,7 @@ fn logout_inner(g: &mut Gateway, path: Option<PathBuf>) -> Result<Value, String>
     invalidate_presence();
     g.session = None;
     g.cache.clear();
+    g.verified_orders = None;
     g.writes.clear();
     g.remembered = false;
     g.remembered_platform = None;
@@ -1805,6 +1825,7 @@ pub async fn market_login(
                 profile,
             });
             g.cache.clear();
+            g.verified_orders = None;
             g.writes.clear();
             g.credential_path = Some(path.clone());
             g.restore_attempt = Some(Instant::now());
@@ -2142,18 +2163,94 @@ fn search_path(key: &str, b: &Value) -> Result<String, String> {
 }
 
 // Compare only order identity, tradable variant, price, quantity and visibility.
+fn single_order_state_entry(row: &Value) -> Option<(String, Value)> {
+    let id = row["id"].as_str().filter(|s| !s.is_empty())?;
+    row["itemId"].as_str().filter(|s| !s.is_empty())?;
+    if !matches!(row["type"].as_str(), Some("sell" | "buy")) {
+        return None;
+    }
+    row["quantity"].as_u64().filter(|n| *n > 0)?;
+    row["platinum"].as_u64().filter(|n| *n > 0)?;
+    let fields = json!([
+        row["itemId"],
+        row["type"],
+        row["quantity"],
+        row["platinum"],
+        row["visible"].as_bool().unwrap_or(true),
+        row["rank"],
+        row["subtype"],
+        row["perTrade"].as_u64().unwrap_or(1),
+        row["charges"],
+        row["amberStars"],
+        row["cyanStars"]
+    ]);
+    Some((id.to_owned(), fields))
+}
+
 fn listing_order_state(value:&Value)->Result<Value,String>{
     let rows:Vec<&Value>=if let Some(rows)=value.as_array(){rows.iter().collect()}else{
         let sell=value["sell"].as_array().ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;let buy=value["buy"].as_array().ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;sell.iter().chain(buy.iter()).collect()
     };
     let mut state=std::collections::BTreeMap::new();
     for row in rows{
-        let id=row["id"].as_str().filter(|s|!s.is_empty()).ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;
-        if row["itemId"].as_str().filter(|s|!s.is_empty()).is_none()||!matches!(row["type"].as_str(),Some("sell"|"buy"))||row["quantity"].as_u64().filter(|n|*n>0).is_none()||row["platinum"].as_u64().filter(|n|*n>0).is_none(){return Err(crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"));}
-        let fields=json!([row["itemId"],row["type"],row["quantity"],row["platinum"],row["visible"].as_bool().unwrap_or(true),row["rank"],row["subtype"],row["perTrade"].as_u64().unwrap_or(1),row["charges"],row["amberStars"],row["cyanStars"]]);
-        if state.insert(id.to_owned(),fields).is_some(){return Err(crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"));}
+        let (id, fields) = single_order_state_entry(row).ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;
+        if state.insert(id, fields).is_some(){return Err(crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"));}
     }
     serde_json::to_value(state).map_err(|_|crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))
+}
+
+const VERIFIED_ORDER_STATE_TTL: Duration = Duration::from_secs(20);
+
+fn apply_write_to_verified_order_state(
+    verified: &mut Option<(u64, String, Instant, Value)>,
+    epoch: u64,
+    platform: &str,
+    action: &str,
+    key: &str,
+    envelope_data: Option<&Value>,
+) {
+    let Some((cached_epoch, cached_platform, verified_at, cached_state)) = verified.as_mut() else {
+        return;
+    };
+    if *cached_epoch != epoch || cached_platform != platform {
+        *verified = None;
+        return;
+    }
+    let Some(map) = cached_state.as_object_mut() else {
+        *verified = None;
+        return;
+    };
+    match action {
+        "create" | "update" => {
+            if let Some((id, fields)) = envelope_data.and_then(single_order_state_entry) {
+                map.insert(id, fields);
+                *verified_at = Instant::now();
+            } else {
+                *verified = None;
+            }
+        }
+        "delete" => {
+            map.remove(key);
+            *verified_at = Instant::now();
+        }
+        "close" => match envelope_data {
+            Some(Value::Null) | None => {
+                map.remove(key);
+                *verified_at = Instant::now();
+            }
+            Some(row) => {
+                if let Some((id, fields)) = single_order_state_entry(row) {
+                    map.insert(id, fields);
+                    *verified_at = Instant::now();
+                } else {
+                    *verified = None;
+                }
+            }
+        },
+        _ => {
+            *verified = None;
+        }
+    }
 }
 
 fn listing_inventory_guard_matches(current: &Value, expected: &Value) -> bool {
@@ -2213,6 +2310,37 @@ fn listing_inventory_guard_matches(current: &Value, expected: &Value) -> bool {
         };
         if live_n > expected_n {
             return false;
+        }
+    }
+    if let Some(expected_ranks) = expected.get("upgradeRanks").and_then(|v| v.as_object()) {
+        let Some(current_ranks) = current
+            .get("upgradeCountsByRank")
+            .and_then(|v| v.as_object())
+        else {
+            return false;
+        };
+        for (lotus_id, rank_map_val) in expected_ranks {
+            let Some(rank_map) = rank_map_val.as_object() else {
+                return false;
+            };
+            let Some(live_rank_map) = current_ranks.get(lotus_id).and_then(|v| v.as_object()) else {
+                return false;
+            };
+            for (rank_str, exp_qty_val) in rank_map {
+                let Some(exp_qty) = exp_qty_val.as_u64() else {
+                    return false;
+                };
+                let live_qty = match live_rank_map.get(rank_str) {
+                    Some(v) => match v.as_u64() {
+                        Some(n) => n,
+                        None => return false,
+                    },
+                    None => 0,
+                };
+                if live_qty < exp_qty {
+                    return false;
+                }
+            }
         }
     }
     if expected
@@ -2286,7 +2414,7 @@ fn extract_market_envelope(action: &str, path: &str, write: bool, result: &Value
 }
 #[cfg(test)]
 fn request(action: String, key: String, platform: String, token: String, body: Value) -> Result<Value, String> {
-    request_scoped(action, key, platform, token, body, None, None, false)
+    request_scoped(action, key, platform, token, body, None, None, false, false, true)
 }
 fn request_scoped(
     action: String,
@@ -2297,6 +2425,8 @@ fn request_scoped(
     expected: Option<(String, String, Option<u64>)>,
     guards: Option<(tauri::AppHandle, Value, Value)>,
     force_refresh: bool,
+    bulk_priority: bool,
+    crossplay: bool,
 ) -> Result<Value, String> {
     let (method, mut path, auth) = route(&action, &key)?;
     platform_check(&platform)?;
@@ -2342,7 +2472,11 @@ fn request_scoped(
                 path = auctions_mine_path(&s.profile)?;
             }
         }
-        let ck = format!("{platform}{path}");
+        let ck = if path.ends_with("/v2/items") || !path.starts_with("/v2/") {
+            format!("{platform}{path}")
+        } else {
+            format!("{platform}:cp={}:{path}", if crossplay { "1" } else { "0" })
+        };
         if !auth && !force_refresh {
             if let Some((at, v)) = g.cache.get(&ck) {
                 if at.elapsed() < cache_ttl(&ck) {
@@ -2379,73 +2513,101 @@ fn request_scoped(
     if let Some((app, expected_inventory, expected_orders)) = guards.as_ref() {
         let guard_result: Result<(), String> = (|| {
             let wanted = listing_order_state(expected_orders)?;
-            crate::wm_rate::wait_interactive()?;
-            if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch {
-                return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
-            }
-            let guard_token = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
-            let pre_res = client
-                .get("https://api.warframe.market/v2/orders/my")
-                .header("Platform", &platform)
-                .header("Accept", "application/json")
-                .header("Language", "en")
-                .header("auth_type", "header")
-                .bearer_auth(guard_token)
-                .send()
-                .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_FAILED"))?;
-            let pre_status = pre_res.status().as_u16();
-            let pre_html = is_html_response(&pre_res);
-            let pre_retry = (pre_status == 429).then(|| retry_after_seconds(pre_res.headers()));
-            let rotated_guard = if (200..300).contains(&pre_status) {
-                extract_rotated_token(pre_res.headers())
-            } else {
-                None
-            };
-            let pre_parsed = response(pre_res);
-            if let Some(seconds) = pre_retry {
-                crate::wm_rate::backoff(seconds);
-            }
-            let value = match pre_parsed {
-                Ok(v) => v,
-                Err(_) => {
-                    if pre_status == 401 && !pre_html {
-                        let (clear_path, expired) = {
-                            let Ok(mut g) = gate().lock() else {
-                                return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
-                            };
-                            if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
-                                && g.session.is_some()
-                            {
-                                (expire_session_memory(&mut g), true)
-                            } else {
-                                (None, false)
-                            }
-                        };
-                        if let Some(p) = clear_path {
-                            clear_expired_credentials_outside_gate(p);
-                        }
-                        if expired {
-                            emit_session_changed();
-                        }
-                    }
-                    return Err(crate::i18n_error::code("MARKET_PRECHECK_REJECTED"));
-                }
-            };
-            if let Some(new_token) = rotated_guard {
-                let should_persist = {
-                    let Ok(mut g) = gate().lock() else {
-                        return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
-                    };
-                    SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
-                        && stage_rotated_token(&mut g, new_token.clone()).is_some()
+            let cached_match = {
+                let Ok(g) = gate().lock() else {
+                    return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
                 };
-                if should_persist {
-                    persist_rotated_token_outside_gate(session_epoch);
+                g.verified_orders.as_ref().is_some_and(|(ep, plat, at, st)| {
+                    *ep == session_epoch
+                        && plat == &platform
+                        && at.elapsed() < VERIFIED_ORDER_STATE_TTL
+                        && st == &wanted
+                })
+            };
+            if !cached_match {
+                pace_with_priority(false, bulk_priority)?;
+                if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch {
+                    return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
                 }
-                token = Some(new_token);
-            }
-            if listing_order_state(value.get("data").ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?)? != wanted {
-                return Err(crate::i18n_error::code("MARKET_ORDERS_CHANGED_PREVIEW"));
+                let guard_token = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
+                let pre_res = client
+                    .get("https://api.warframe.market/v2/orders/my")
+                    .header("Platform", &platform)
+                    .header("Crossplay", if crossplay { "true" } else { "false" })
+                    .header("Accept", "application/json")
+                    .header("Language", "en")
+                    .bearer_auth(guard_token)
+                    .send()
+                    .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_FAILED"))?;
+                let pre_status = pre_res.status().as_u16();
+                let pre_html = is_html_response(&pre_res);
+                let pre_retry = (pre_status == 429).then(|| retry_after_seconds(pre_res.headers()));
+                let rotated_guard = if (200..300).contains(&pre_status) {
+                    extract_rotated_token(pre_res.headers())
+                } else {
+                    None
+                };
+                let pre_parsed = response(pre_res);
+                if let Some(seconds) = pre_retry {
+                    crate::wm_rate::backoff(seconds);
+                }
+                let value = match pre_parsed {
+                    Ok(v) => v,
+                    Err(_) => {
+                        if pre_status == 401 && !pre_html {
+                            let (clear_path, expired) = {
+                                let Ok(mut g) = gate().lock() else {
+                                    return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
+                                };
+                                if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
+                                    && g.session.is_some()
+                                {
+                                    (expire_session_memory(&mut g), true)
+                                } else {
+                                    (None, false)
+                                }
+                            };
+                            if let Some(p) = clear_path {
+                                clear_expired_credentials_outside_gate(p);
+                            }
+                            if expired {
+                                emit_session_changed();
+                            }
+                        }
+                        return Err(crate::i18n_error::code("MARKET_PRECHECK_REJECTED"));
+                    }
+                };
+                if let Some(new_token) = rotated_guard {
+                    let should_persist = {
+                        let Ok(mut g) = gate().lock() else {
+                            return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
+                        };
+                        SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
+                            && stage_rotated_token(&mut g, new_token.clone()).is_some()
+                    };
+                    if should_persist {
+                        persist_rotated_token_outside_gate(session_epoch);
+                    }
+                    token = Some(new_token);
+                }
+                let live_state = listing_order_state(
+                    value
+                        .get("data")
+                        .ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?,
+                )?;
+                if let Ok(mut g) = gate().lock() {
+                    if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch {
+                        g.verified_orders = Some((
+                            session_epoch,
+                            platform.clone(),
+                            Instant::now(),
+                            live_state.clone(),
+                        ));
+                    }
+                }
+                if live_state != wanted {
+                    return Err(crate::i18n_error::code("MARKET_ORDERS_CHANGED_PREVIEW"));
+                }
             }
             let current = app
                 .state::<crate::AppState>()
@@ -2466,7 +2628,7 @@ fn request_scoped(
         }
     }
 
-    if let Err(error) = pace(action == "rivens") {
+    if let Err(error) = pace_with_priority(action == "rivens", bulk_priority && !write) {
         release_write_fingerprint(write, &fingerprint, write_id);
         return Err(error);
     }
@@ -2493,8 +2655,12 @@ fn request_scoped(
         // The public catalog returns the requested locale plus English. Keep
         // English protocol names while making Chinese labels available offline
         // from this same cached response. Account/write routes stay unchanged.
-        .header("Language", if action == "items" { "zh-hans" } else { "en" })
-        .header("auth_type", "header");
+        .header("Language", if action == "items" { "zh-hans" } else { "en" });
+    if path.starts_with("/v2/") {
+        req = req.header("Crossplay", if crossplay { "true" } else { "false" });
+    } else {
+        req = req.header("auth_type", "header");
+    }
     if auth {
         let Some(t) = token.as_deref() else {
             release_write_fingerprint(write, &fingerprint, write_id);
@@ -2517,6 +2683,11 @@ fn request_scoped(
     }
     let r = req.send().map_err(|e| {
         finish_write_in_flight(write, &fingerprint, write_id);
+        if write {
+            if let Ok(mut g) = gate().lock() {
+                g.verified_orders = None;
+            }
+        }
         trace.network(&e);
         let err_code = if write {
             "MARKET_WRITE_CONNECT_FAILED"
@@ -2584,6 +2755,30 @@ fn request_scoped(
                     pending_save = true;
                 }
             }
+            if epoch_matches && action == "mine" {
+                if let Some(state) = prepared_envelope
+                    .as_ref()
+                    .and_then(|env| env.get("data"))
+                    .and_then(|d| listing_order_state(d).ok())
+                {
+                    g.verified_orders =
+                        Some((session_epoch, platform.clone(), Instant::now(), state));
+                }
+            } else if epoch_matches
+                && matches!(
+                    action.as_str(),
+                    "create" | "update" | "delete" | "close" | "update_group"
+                )
+            {
+                apply_write_to_verified_order_state(
+                    &mut g.verified_orders,
+                    session_epoch,
+                    &platform,
+                    &action,
+                    &key,
+                    prepared_envelope.as_ref().and_then(|env| env.get("data")),
+                );
+            }
             if action == "update_group" {
                 clear_opposite_group_write(&mut g.writes, &key, &platform, &body);
             }
@@ -2593,7 +2788,11 @@ fn request_scoped(
             ) {
                 evict_platform_order_book_cache(&mut g.cache, &platform);
             }
-        } else if status == 401 && auth && !html && epoch_matches {
+        } else {
+            if write && epoch_matches {
+                g.verified_orders = None;
+            }
+            if status == 401 && auth && !html && epoch_matches {
             if is_v2 {
                 if g.session.is_some() {
                     session_expired = true;
@@ -2622,6 +2821,7 @@ fn request_scoped(
                     }
                     Err(ProfileFetchError::Transient(_)) => {}
                 }
+            }
             }
         }
 
@@ -2679,7 +2879,11 @@ pub async fn market_request(
     token: String,
     body: Value,
     force_refresh: Option<bool>,
+    priority: Option<String>,
+    crossplay: Option<bool>,
 ) -> Result<Value, String> {
+    let bulk_priority = priority.as_deref() == Some("bulk");
+    let cp = crossplay.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         request_scoped(
             action,
@@ -2690,6 +2894,8 @@ pub async fn market_request(
             None,
             None,
             force_refresh.unwrap_or(false),
+            bulk_priority,
+            cp,
         )
     })
     .await
@@ -2699,10 +2905,13 @@ pub async fn market_request(
 pub async fn market_request_scoped(
     action: String, key: String, platform: String, body: Value,
     expected_account: String, expected_platform: String, expected_generation: Option<u64>,
-    expected_inventory:Option<Value>, expected_orders:Option<Value>, force_refresh:Option<bool>, app:tauri::AppHandle,
+    expected_inventory:Option<Value>, expected_orders:Option<Value>, force_refresh:Option<bool>,
+    priority: Option<String>, crossplay: Option<bool>, app:tauri::AppHandle,
 ) -> Result<Value, String> {
     let guards=match(expected_inventory,expected_orders){(Some(inventory),Some(orders))=>Some((app,inventory,orders)),(None,None)=>None,_=>return Err(crate::i18n_error::code("MARKET_BULK_GUARD_INVALID"))};
-    tauri::async_runtime::spawn_blocking(move || request_scoped(action, key, platform, String::new(), body, Some((expected_account, expected_platform, expected_generation)),guards,force_refresh.unwrap_or(false)))
+    let bulk_priority = priority.as_deref() == Some("bulk");
+    let cp = crossplay.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || request_scoped(action, key, platform, String::new(), body, Some((expected_account, expected_platform, expected_generation)),guards,force_refresh.unwrap_or(false), bulk_priority, cp))
         .await.map_err(|_| crate::i18n_error::code("MARKET_TASK_FAILED"))?
 }
 #[cfg(test)]
@@ -2836,6 +3045,34 @@ mod bulk_context_tests {
         assert!(!writes.contains_key(&hide_fp));
         assert!(writes.contains_key(&show_fp));
         assert!(writes.contains_key(&other_fp));
+    }
+
+    #[test]
+    fn verified_order_state_cache_advances_deterministically_on_confirmed_writes_and_invalidates_on_ambiguity() {
+        let row1 = json!({"id":"o1","itemId":"item_a","type":"sell","quantity":2,"platinum":15,"visible":true});
+        let initial = listing_order_state(&json!([row1.clone()])).unwrap();
+        let mut verified = Some((7u64, "pc".to_string(), Instant::now(), initial));
+
+        // Confirmed create adds o2 cleanly and matches full listing_order_state([row1, row2]).
+        let row2 = json!({"id":"o2","itemId":"item_b","type":"sell","quantity":1,"platinum":40,"visible":true});
+        apply_write_to_verified_order_state(&mut verified, 7, "pc", "create", "", Some(&row2));
+        let expected_after_create = listing_order_state(&json!([row1.clone(), row2.clone()])).unwrap();
+        assert_eq!(verified.as_ref().unwrap().3, expected_after_create);
+
+        // Confirmed update on o1 updates price/quantity cleanly.
+        let row1_updated = json!({"id":"o1","itemId":"item_a","type":"sell","quantity":3,"platinum":18,"visible":true});
+        apply_write_to_verified_order_state(&mut verified, 7, "pc", "update", "o1", Some(&row1_updated));
+        let expected_after_update = listing_order_state(&json!([row1_updated.clone(), row2.clone()])).unwrap();
+        assert_eq!(verified.as_ref().unwrap().3, expected_after_update);
+
+        // Confirmed delete removes o2 cleanly.
+        apply_write_to_verified_order_state(&mut verified, 7, "pc", "delete", "o2", None);
+        let expected_after_delete = listing_order_state(&json!([row1_updated])).unwrap();
+        assert_eq!(verified.as_ref().unwrap().3, expected_after_delete);
+
+        // Group updates or malformed payloads fail closed by invalidating the cache.
+        apply_write_to_verified_order_state(&mut verified, 7, "pc", "update_group", "all", None);
+        assert!(verified.is_none());
     }
 }
 #[cfg(test)]
@@ -3394,6 +3631,43 @@ mod async_session_tests {
         let p = search_path("dark_split_sword_(dual_swords)", &json!({})).unwrap();
         assert!(p.contains("weapon_url_name=dark_split_sword"));
     }
+    #[test] fn listing_inventory_guard_verifies_optional_upgrade_ranks() {
+        let expected = json!({
+            "kind": "listing_parts_v1",
+            "accountScope": "acct-1",
+            "counts": {},
+            "pendingRecipes": {},
+            "favorites": [],
+            "watchIds": ["/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod"],
+            "keepFavorites": true,
+            "upgradeRanks": {
+                "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod": { "0": 5, "10": 2 }
+            }
+        });
+        let ok_current = json!({
+            "complete": true,
+            "accountScope": "acct-1",
+            "counts": {},
+            "pendingRecipes": {},
+            "favorites": [],
+            "upgradeCountsByRank": {
+                "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod": { "0": 5, "10": 3 }
+            }
+        });
+        assert!(listing_inventory_guard_matches(&ok_current, &expected));
+
+        let dropped_r10 = json!({
+            "complete": true,
+            "accountScope": "acct-1",
+            "counts": {},
+            "pendingRecipes": {},
+            "favorites": [],
+            "upgradeCountsByRank": {
+                "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod": { "0": 5, "10": 1 }
+            }
+        });
+        assert!(!listing_inventory_guard_matches(&dropped_r10, &expected));
+    }
     #[test] fn write_guard_blocks_while_in_flight_past_ttl_and_preserves_newer_id() {
         let mut g = new_gateway();
         let fp = "create::pc:{\"itemId\":\"a\"}".to_string();
@@ -3417,15 +3691,19 @@ mod async_session_tests {
         let now = Instant::now();
         cache.insert("pc/v2/items".into(), (now, json!({"data": []})));
         cache.insert("pc/v2/orders/item/nikana_prime_set".into(), (now, json!({"data": []})));
-        cache.insert("pc/v2/orders/item/glaive_prime_set".into(), (now, json!({"data": []})));
+        cache.insert("pc:cp=1:/v2/orders/item/glaive_prime_set".into(), (now, json!({"data": []})));
+        cache.insert("pc:cp=0:/v2/orders/item/ash_prime_set/top?rank=0".into(), (now, json!({"data": []})));
         cache.insert("ps4/v2/orders/item/nikana_prime_set".into(), (now, json!({"data": []})));
+        cache.insert("ps4:cp=1:/v2/orders/item/nikana_prime_set".into(), (now, json!({"data": []})));
 
         evict_platform_order_book_cache(&mut cache, "pc");
 
         assert!(cache.contains_key("pc/v2/items"));
         assert!(!cache.contains_key("pc/v2/orders/item/nikana_prime_set"));
-        assert!(!cache.contains_key("pc/v2/orders/item/glaive_prime_set"));
+        assert!(!cache.contains_key("pc:cp=1:/v2/orders/item/glaive_prime_set"));
+        assert!(!cache.contains_key("pc:cp=0:/v2/orders/item/ash_prime_set/top?rank=0"));
         assert!(cache.contains_key("ps4/v2/orders/item/nikana_prime_set"));
+        assert!(cache.contains_key("ps4:cp=1:/v2/orders/item/nikana_prime_set"));
     }
     #[test] fn html_401_and_v1_401_do_not_wipe_saved_session(){
         let seq = temp_seq_401();

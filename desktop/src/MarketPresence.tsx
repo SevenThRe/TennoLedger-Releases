@@ -1,6 +1,6 @@
 import {useMarketPreferences} from './MarketPreferences';
 import ThemeSelect from './ThemeSelect';
-import {marketAutoKey,restoreMarketAuto} from './marketPreferencesModel';
+import {marketAutoKey,restoreMarketAuto,formatAutoPresenceCommand} from './marketPreferencesModel';
 import {useMarketSession} from './MarketAccount';
 import {useEffect,useRef,useState} from 'react';
 import {useTranslation} from 'react-i18next';
@@ -47,15 +47,23 @@ export default function MarketPresence({session}:{session:MarketSession}){
  async function toggleAuto(enabled:boolean,remember=true){
   if(!native||pending.current||!view?.ready||!view.authenticated||session.verified!==true)return;
   pending.current=true;setError('');const run=generation.current;
-  try{await invoke('market_presence',{action:'auto',status:String(enabled),expectedAccount:account,expectedPlatform:platform});if(run!==generation.current)return;
+  try{await invoke('market_presence',{action:'auto',status:formatAutoPresenceCommand(enabled,marketPrefs.autoOfflineStatus),expectedAccount:account,expectedPlatform:platform});if(run!==generation.current)return;
    if(remember)try{localStorage.setItem(marketAutoKey(account,platform),String(enabled));}catch{setError(L('Auto 已设置，记忆保存失败','Auto mode updated, but the preference could not be saved'));}
    if(enabled&&remember&&!marketPrefs.skipWarningAutoKeep){setSkipWarning(false);setAutoWarning(true);}
   }catch(e){if(run===generation.current)setError(String(e));}finally{pending.current=false;}
  }
 
+ useEffect(()=>{
+  if(!native||pending.current||!view?.ready||!view.authenticated||session.verified!==true||!view.autoMode)return;
+  void invoke('market_presence',{action:'auto',status:formatAutoPresenceCommand(true,marketPrefs.autoOfflineStatus),expectedAccount:account,expectedPlatform:platform}).catch(()=>{});
+ },[marketPrefs.autoOfflineStatus]);
+
  if(!session.connected)return null;
  const status=view?.ready?view.status:null;
- return <div className="marketPresence"><label>{L('市场状态','Market status')}<ThemeSelect label={L('市场在线状态','Market online status')} value={status??''} disabled={!native||!view?.ready||!view.authenticated||!!intent||view.pending||view.autoMode===true||session.verified!==true} onChange={value=>{if(validPresenceStatus(value))void change(value);}} options={!status?[['',L('待同步','Waiting for status')]]:[...(status==='offline'?[['offline',L('离线','Offline')]]:[]),...Object.entries(labels).filter(([s])=>s!=='offline')]}/></label><label title={L('检测到游戏进程时为游戏中，否则隐身','In game while Warframe is running; invisible otherwise')}><input type="checkbox" aria-label={L('市场 Auto 模式','Market Auto mode')} checked={view?.autoMode===true} disabled={!native||!view?.ready||session.verified!==true||!!intent||view.pending} onChange={e=>void toggleAuto(e.target.checked)}/>Auto</label>{autoWarning&&<section className="marketAutoWarning" role="dialog" aria-label={L('记住 Auto 模式','Remember Auto mode')}><p>{L('是否在重启后恢复此市场账号的 Auto 模式？游戏运行时显示游戏中，关闭后隐身。','Remember Auto mode for this market account after restarting? Your status is In game while Warframe is running and Invisible otherwise.')}</p><label><input type="checkbox" checked={skipWarning} onChange={e=>setSkipWarning(e.target.checked)}/>{L('不再询问','Do not ask again')}</label><button onClick={()=>{updateMarketPrefs({autoKeepEnabled:true,...(skipWarning?{skipWarningAutoKeep:true}:{})});setAutoWarning(false);}}>{L('记住 Auto','Remember Auto')}</button><button onClick={()=>{updateMarketPrefs({autoKeepEnabled:false,...(skipWarning?{skipWarningAutoKeep:true}:{})});setAutoWarning(false);}}>{L('仅本次','This session only')}</button></section>}{intent&&<small role="status">{L('等待市场回执…','Waiting for market acknowledgement…')}</small>}{(!view?.connected||!!view.error||!!error)&&<button disabled={connecting||!native} onClick={()=>void connect(true)}>{connecting?L('连接中…','Connecting…'):L('重连状态','Reconnect status')}</button>}{(error||view?.error)&&<small className="marketPresenceError" role="status">{presenceErrorText(error||view?.error||'',en)}</small>}</div>;
+ const autoTitle=marketPrefs.autoOfflineStatus==='online'
+  ?L('检测到游戏进程时为游戏中，否则在线','In game while Warframe is running; online otherwise')
+  :L('检测到游戏进程时为游戏中，否则隐身','In game while Warframe is running; invisible otherwise');
+ return <div className="marketPresence"><label>{L('市场状态','Market status')}<ThemeSelect label={L('市场在线状态','Market online status')} value={status??''} disabled={!native||!view?.ready||!view.authenticated||!!intent||view.pending||view.autoMode===true||session.verified!==true} onChange={value=>{if(validPresenceStatus(value))void change(value);}} options={!status?[['',L('待同步','Waiting for status')]]:[...(status==='offline'?[['offline',L('离线','Offline')]]:[]),...Object.entries(labels).filter(([s])=>s!=='offline')]}/></label><label title={autoTitle}><input type="checkbox" aria-label={L('市场 Auto 模式','Market Auto mode')} checked={view?.autoMode===true} disabled={!native||!view?.ready||session.verified!==true||!!intent||view.pending} onChange={e=>void toggleAuto(e.target.checked)}/>Auto</label>{autoWarning&&<section className="marketAutoWarning" role="dialog" aria-label={L('记住 Auto 模式','Remember Auto mode')}><p>{marketPrefs.autoOfflineStatus==='online'?L('是否在重启后恢复此市场账号的 Auto 模式？游戏运行时显示游戏中，关闭后保持在线。','Remember Auto mode for this market account after restarting? Your status is In game while Warframe is running and Online otherwise.'):L('是否在重启后恢复此市场账号的 Auto 模式？游戏运行时显示游戏中，关闭后隐身。','Remember Auto mode for this market account after restarting? Your status is In game while Warframe is running and Invisible otherwise.')}</p><label><input type="checkbox" checked={skipWarning} onChange={e=>setSkipWarning(e.target.checked)}/>{L('不再询问','Do not ask again')}</label><button onClick={()=>{updateMarketPrefs({autoKeepEnabled:true,...(skipWarning?{skipWarningAutoKeep:true}:{})});setAutoWarning(false);}}>{L('记住 Auto','Remember Auto')}</button><button onClick={()=>{updateMarketPrefs({autoKeepEnabled:false,...(skipWarning?{skipWarningAutoKeep:true}:{})});setAutoWarning(false);}}>{L('仅本次','This session only')}</button></section>}{intent&&<small role="status">{L('等待市场回执…','Waiting for market acknowledgement…')}</small>}{(!view?.connected||!!view.error||!!error)&&<button disabled={connecting||!native} onClick={()=>void connect(true)}>{connecting?L('连接中…','Connecting…'):L('重连状态','Reconnect status')}</button>}{(error||view?.error)&&<small className="marketPresenceError" role="status">{presenceErrorText(error||view?.error||'',en)}</small>}</div>;
 }
 
 /** Mount once globally so explicitly remembered Auto does not wait for opening the Market page. */
@@ -87,12 +95,12 @@ export function MarketAutoRuntime(){
       finish();
       return;
      }
-     await request('auto','true');
+     await request('auto',formatAutoPresenceCommand(true,preferences.autoOfflineStatus));
      if(live)finish();
     }
    }catch{}finally{reading=false;}
   };
   void poll();timer=setInterval(()=>void poll(),1000);return()=>{live=false;if(timer!==null)clearInterval(timer);};
- },[session.connected,session.accountId,session.platform,session.sessionGeneration,session.verified,preferences.autoKeepEnabled,preferencesReady]);
+ },[session.connected,session.accountId,session.platform,session.sessionGeneration,session.verified,preferences.autoKeepEnabled,preferences.autoOfflineStatus,preferencesReady]);
  return null;
 }

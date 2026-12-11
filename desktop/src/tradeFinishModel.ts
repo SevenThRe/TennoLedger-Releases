@@ -53,3 +53,112 @@ export function buildTradeFinishPlan(candidate:FinishCandidate,match:FinishMatch
  const items:BulkItem[]=match.matches.map(m=>({order:structuredClone(m.order),label:m.market.slug,action:'close',body:{quantity:m.quantity},reason:'',source:en?'User-confirmed in-game trade':'用户已确认的游戏成交'}));
  return {id,context:{...context},candidateId:candidate.id,accountScope:candidate.accountScope,completeEvent:true,items};
 }
+
+export type SiblingOrderTrim={
+ order:BulkOrder;
+ label:string;
+ action:'update'|'delete';
+ newQuantity:number;
+};
+
+/**
+ * After a confirmed Prime component/set sale settles, compute any remaining active sell orders
+ * that share at least one sold component and now exceed post-trade inventory stock.
+ * Uses `update` (PATCH quantity) or `delete` (DELETE when 0 left) rather than `close`
+ * so WFM public trade statistics are never polluted by unsold sibling adjustments.
+ */
+export function planSharedPartSiblingTrims(params:{
+ candidate:FinishCandidate;
+ match:FinishMatch;
+ remainingOrders:readonly BulkOrder[];
+ market:readonly FinishMarketItem[];
+ sets:readonly InventorySet[];
+ snapshot:{complete?:boolean;accountScope?:string|null;capturedAt:string;counts:Readonly<Record<string,number>>}|null;
+ activeScope:string;
+}):SiblingOrderTrim[]{
+ const {candidate,match,remainingOrders,market,sets,snapshot,activeScope}=params;
+ if(
+  candidate.side!=='sale'
+  ||match.status!=='matched'
+  ||!snapshot?.complete
+  ||snapshot.accountScope!==activeScope
+ )return [];
+ const snapMs=Date.parse(snapshot.capturedAt);
+ const tradeMs=Date.parse(candidate.occurredAt);
+ if(!Number.isFinite(snapMs)||!Number.isFinite(tradeMs))return [];
+
+ const marketById=new Map(market.map(m=>[m.id,m]));
+ const partsForOrder=(order:BulkOrder):{itemId:string;quantity:number}[]|null=>{
+  if(order.type!=='sell')return null;
+  const m=marketById.get(order.itemId);
+  if(!m?.gameRef)return null;
+  if(m.tags?.includes('set')||m.slug.endsWith('_set')){
+   const contract=sets.find(s=>s.parentId===m.gameRef&&s.slug===m.slug&&s.parts?.length);
+   if(!contract?.parts?.length)return null;
+   return contract.parts.map(p=>({itemId:p.itemId,quantity:Math.max(1,p.quantity)}));
+  }
+  if(m.maxRank!=null)return null;
+  return [{itemId:m.gameRef,quantity:1}];
+ };
+
+ const soldByPart=new Map<string,number>();
+ for(const m of match.matches){
+  const parts=partsForOrder(m.order);
+  if(!parts)continue;
+  for(const p of parts){
+   soldByPart.set(p.itemId,(soldByPart.get(p.itemId)??0)+p.quantity*m.quantity);
+  }
+ }
+ if(soldByPart.size===0)return [];
+
+ // If snapshot was captured at or before the trade finished, subtract sold quantities;
+ // if captured strictly after the trade, snapshot.counts already reflects post-trade stock.
+ const snapshotPredatesTrade=snapMs<=tradeMs;
+ const postTradeStock=(partId:string):number=>{
+  const raw=snapshot.counts[partId]??0;
+  const base=Number.isSafeInteger(raw)&&raw>=0?raw:0;
+  if(!snapshotPredatesTrade)return base;
+  return Math.max(0,base-(soldByPart.get(partId)??0));
+ };
+
+ const matchedOrderIds=new Set(match.matches.map(m=>m.order.id));
+ // Sort sibling orders so sets keep priority first or lower-quantity orders trim deterministically,
+ // and deduct shared stock across surviving siblings so combined set + part orders never oversell.
+ const runningStock=new Map<string,number>();
+ const readStock=(partId:string)=>{
+  if(!runningStock.has(partId))runningStock.set(partId,postTradeStock(partId));
+  return runningStock.get(partId)!;
+ };
+ // First deduct any surviving quantity remaining on the settled order itself (if partially closed).
+ for(const m of match.matches){
+  const survivor=remainingOrders.find(o=>o.id===m.order.id&&o.type==='sell');
+  if(!survivor||survivor.quantity<=0)continue;
+  const parts=partsForOrder(survivor);
+  if(!parts)continue;
+  for(const p of parts){
+   runningStock.set(p.itemId,Math.max(0,readStock(p.itemId)-p.quantity*survivor.quantity));
+  }
+ }
+
+ const trims:SiblingOrderTrim[]=[];
+ for(const order of remainingOrders){
+  if(order.type!=='sell'||matchedOrderIds.has(order.id)||order.quantity<=0)continue;
+  const parts=partsForOrder(order);
+  if(!parts||!parts.some(p=>soldByPart.has(p.itemId)))continue;
+  const maxSupported=Math.min(...parts.map(p=>Math.floor(readStock(p.itemId)/p.quantity)));
+  const clamped=Math.max(0,Math.min(order.quantity,maxSupported));
+  for(const p of parts){
+   runningStock.set(p.itemId,Math.max(0,readStock(p.itemId)-p.quantity*clamped));
+  }
+  if(clamped<order.quantity){
+   const label=marketById.get(order.itemId)?.slug??order.itemId;
+   trims.push({
+    order:structuredClone(order),
+    label,
+    action:clamped<=0?'delete':'update',
+    newQuantity:clamped,
+   });
+  }
+ }
+ return trims;
+}

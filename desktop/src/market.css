@@ -344,4 +344,19 @@ html[data-theme-scheme=light] .marketWorkspace .marketContractPrice{background:r
 html[data-theme-scheme=light] .marketQuickTrade,html[data-theme-scheme=light] .marketQuotes{background:var(--color-card);border-color:var(--ui-line);color:var(--color-text)}
 html[data-theme-scheme=light] .marketSearchResult,html[data-theme-scheme=light] .marketPostBar,html[data-theme-scheme=light] .marketSearch .searchInput,html[data-theme-scheme=light] .marketSearch input,html[data-theme-scheme=light] .marketPostBar input,html[data-theme-scheme=light] .marketPostBar select,html[data-theme-scheme=light] .marketSpecial input{background:var(--color-bg-2);color:var(--color-text);border-color:var(--ui-line)}
 html[data-theme-scheme=light] .marketQuotes h3,html[data-theme-scheme=light] .marketQuoteList>div>span,html[data-theme-scheme=light] .marketQuoteList b{color:var(--color-text)}
+.marketWorkspace .marketPriceLockBadge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border:1px solid #d4af3766;border-radius:4px;background:#d4af371a;color:#efd588;font-size:var(--ui-font-caption,10px);line-height:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.marketWorkspace .marketPriceLockBadge svg.marketIcon{width:11px;height:11px}
+.marketWorkspace .marketLockBtn{width:32px;height:32px;color:var(--color-navigation-hover)}
+.marketWorkspace .marketLockBtn svg.marketIcon{width:15px;height:15px}
+.marketWorkspace .marketLockBtn.is-locked{color:#f0d47e;border-color:#d4af3788;background:#d4af3722}
+.marketWorkspace .marketOrder.is-price-locked{border-color:#d4af3744}
+.marketWorkspace .marketEditLockSwitch{flex-direction:row!important;align-items:center;align-self:center;gap:7px!important;padding:0 6px;height:34px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);cursor:pointer}
+.marketWorkspace .marketEditLockSwitch input[role=switch]{width:34px;height:18px;padding:0;appearance:none;border-radius:999px;border:1px solid var(--ui-line-strong);background:var(--color-bg-2);position:relative;cursor:pointer;transition:background .16s ease,border-color .16s ease}
+.marketWorkspace .marketEditLockSwitch input[role=switch]::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--color-navigation-hover);transition:transform .16s ease,background .16s ease}
+.marketWorkspace .marketEditLockSwitch input[role=switch]:checked{background:#d4af3738;border-color:#d4af37aa}
+.marketWorkspace .marketEditLockSwitch input[role=switch]:checked::after{transform:translateX(16px);background:#f3d98b}
+html[data-theme-scheme=light] .marketWorkspace .marketPriceLockBadge,html[data-theme-scheme=light] .marketWorkspace .marketLockBtn.is-locked{color:#734b00;background:rgba(180,124,0,.14);border-color:rgba(155,104,0,.44)}
+html[data-theme-scheme=light] .marketWorkspace .marketOrder.is-price-locked{border-color:rgba(155,104,0,.35)}
+html[data-theme-scheme=light] .marketWorkspace .marketEditLockSwitch input[role=switch]:checked{background:rgba(180,124,0,.22);border-color:rgba(145,96,0,.6)}
+html[data-theme-scheme=light] .marketWorkspace .marketEditLockSwitch input[role=switch]:checked::after{background:#734b00}
 html[data-theme-scheme=light] .marketQuoteList>div.goodPrice>b{color:#0f6448}

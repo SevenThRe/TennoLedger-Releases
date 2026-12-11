@@ -93,14 +93,14 @@ export function orderComparisonPrice(rows:Row[],target:Row,excludeAccountId?:str
  const effective=offers.length>=3&&isBait(offers[0].price,offers[1].price)?offers.slice(1):offers;
  return effective[0].price;
 }
-// AlecaFrame GetBuySellWindowData restricts trade-panel offers to this pool.
-// Keep this separate from the independent order valuation/price-service path.
-export function marketTradeQuotes(rows:Row[],target:Row,inGameOnly=true):Row[]{
- return marketOrderQuotes(rows.filter(r=>(!inGameOnly||r?.user?.status==='ingame')&&r?.user?.locale==='en'),target,!inGameOnly);
+// AlecaFrame GetBuySellWindowData restricts trade-panel offers to English when englishOnly=true.
+// Callers may pass englishOnly=false to surface all cross-locale sellers without dropping real liquidity.
+export function marketTradeQuotes(rows:Row[],target:Row,inGameOnly=true,englishOnly=true):Row[]{
+ return marketOrderQuotes(rows.filter(r=>(!inGameOnly||r?.user?.status==='ingame')&&(!englishOnly||r?.user?.locale==='en')),target,!inGameOnly);
 }
-export function marketRankTradeQuotes(rows:Row[],rank:number,inGameOnly=true):Row[]{
+export function marketRankTradeQuotes(rows:Row[],rank:number,inGameOnly=true,englishOnly=true):Row[]{
  if(!Number.isInteger(rank)||rank<0||rank>100)return [];
- return marketTradeQuotes(rows.filter(row=>Number.isInteger(row?.rank)&&row.rank===rank),{rank},inGameOnly);
+ return marketTradeQuotes(rows.filter(row=>Number.isInteger(row?.rank)&&row.rank===rank),{rank},inGameOnly,englishOnly);
 }
 export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|undefined,fetchBook:(slug:string)=>Promise<Row[]>,publish:(values:Record<string,number|null|'error'>)=>void,current:()=>boolean,concurrency=3,excludeAccountId?:string|null){
  const groups=new Map<string,Map<string,Row>>(),missing:Record<string,'error'>={};
@@ -146,8 +146,8 @@ export function ordersValue(rows:Row[],type:string):number|null{
  return total;
 }
 
-export function marketSuggestedPrice(rows:Row[],target:Row,inGameOnly=true,side:'sell'|'buy'='sell'):number|''{
- const first=marketTradeQuotes(rows,target,inGameOnly).find(r=>r.type===side);
+export function marketSuggestedPrice(rows:Row[],target:Row,inGameOnly=true,side:'sell'|'buy'='sell',englishOnly=true):number|''{
+ const first=marketTradeQuotes(rows,target,inGameOnly,englishOnly).find(r=>r.type===side);
  // The reference panel prefills the displayed order price (platinum), not its sort key.
  return first?Math.max(1,first.platinum):'';
 }

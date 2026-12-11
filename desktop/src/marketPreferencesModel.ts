@@ -5,11 +5,15 @@ import {
 } from './marketPricingStrategyModel.ts';
 
 export type CraftingReserveMode='unowned'|'favorites';
+export type AutoOfflineStatus='invisible'|'online';
 
 export type MarketPreferences={
  bulkOrderPriceSource:'snapshot-hybrid'|'live'|'local-cache'|'aleca-public';
  marketInGameOnly:boolean;
+ marketAllLocales:boolean;
+ crossplay:boolean;
  autoKeepEnabled:boolean;
+ autoOfflineStatus:AutoOfflineStatus;
  skipWarningAutoKeep:boolean;
  autoCompleteTrades:boolean;
  autoPositiveReviewOnPurchase:boolean;
@@ -32,7 +36,10 @@ export const marketPreferenceKey='myframe.market.preferences.v1',marketPreferenc
 export const marketPreferenceDefaults:MarketPreferences={
  bulkOrderPriceSource:'aleca-public',
  marketInGameOnly:true,
+ marketAllLocales:true,
+ crossplay:true,
  autoKeepEnabled:false,
+ autoOfflineStatus:'invisible',
  skipWarningAutoKeep:false,
  autoCompleteTrades:true,
  autoPositiveReviewOnPurchase:true,
@@ -48,7 +55,10 @@ export function parseMarketPreferences(raw:string|null):MarketPreferences{
   return {
    bulkOrderPriceSource:v?.bulkOrderPriceSource==='snapshot-hybrid'?'snapshot-hybrid':v?.bulkOrderPriceSource==='live'?'live':v?.bulkOrderPriceSource==='local-cache'?'local-cache':'aleca-public',
    marketInGameOnly:typeof v?.marketInGameOnly==='boolean'?v.marketInGameOnly:true,
+   marketAllLocales:typeof v?.marketAllLocales==='boolean'?v.marketAllLocales:true,
+   crossplay:typeof v?.crossplay==='boolean'?v.crossplay:true,
    autoKeepEnabled:v?.autoKeepEnabled===true,
+   autoOfflineStatus:v?.autoOfflineStatus==='online'?'online':'invisible',
    skipWarningAutoKeep:v?.skipWarningAutoKeep===true,
    autoCompleteTrades:v?.autoCompleteTrades!==false,
    autoPositiveReviewOnPurchase:v?.autoPositiveReviewOnPurchase!==false,
@@ -64,6 +74,7 @@ export function parseMarketPreferences(raw:string|null):MarketPreferences{
 
 export const marketAutoKey=(accountId:string,platform:string)=>'myframe.marketAuto.v1:'+JSON.stringify([accountId,platform]);
 export const restoreMarketAuto=(prefs:MarketPreferences,raw:string|null)=>prefs.autoKeepEnabled&&raw==='true';
+export const formatAutoPresenceCommand=(enabled:boolean,offlineStatus:AutoOfflineStatus='invisible'):string=>!enabled?'false':offlineStatus==='online'?'true:online':'true';
 type Store={getItem:(key:string)=>string|null;setItem:(key:string,value:string)=>void};
 const bookKey=(slug:string,platform:string)=>'myframe.marketBook.v1:'+JSON.stringify([platform,slug]);
 /** Public complete books only; 15 minute TTL, exact platform and slug namespace. */

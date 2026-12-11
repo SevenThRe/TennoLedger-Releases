@@ -197,6 +197,48 @@ pub async fn trade_completion_result(
     .await
     .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
 }
+fn reset_uncertain(
+    db: &rusqlite::Connection,
+    scope: &str,
+    event: &str,
+    order: &str,
+    account: &str,
+    platform: &str,
+) -> Result<bool, String> {
+    key(event, order, account, platform)?;
+    let deleted = db
+        .execute(
+            "DELETE FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5 AND status IN ('inflight','uncertain')",
+            rusqlite::params![scope, event, order, account, platform],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(deleted > 0)
+}
+#[tauri::command]
+pub async fn trade_completion_reset(
+    event_id: String,
+    order_id: String,
+    market_account: String,
+    platform: String,
+    expected_scope: String,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        reset_uncertain(
+            &db.db,
+            &expected_scope,
+            &event_id,
+            &order_id,
+            &market_account,
+            &platform,
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,7 +358,7 @@ mod tests {
         assert!(!after_accept.acquired);
         assert_eq!(after_accept.status, "accepted");
 
-        // Uncertain receipt also stays locked.
+        // Uncertain receipt also stays locked until explicitly reset after manual review.
         assert!(
             reserve(&db, "a", "game-1", "order-2", "account", "pc")
                 .unwrap()
@@ -336,5 +378,14 @@ mod tests {
         let after_uncertain = reserve(&db, "a", "game-1", "order-2", "account", "pc").unwrap();
         assert!(!after_uncertain.acquired);
         assert_eq!(after_uncertain.status, "uncertain");
+
+        // Explicit reset unlocks uncertain/inflight receipts without ever unlocking accepted receipts.
+        assert!(!reset_uncertain(&db, "a", "game-1", "order-1", "account", "pc").unwrap());
+        assert!(reset_uncertain(&db, "a", "game-1", "order-2", "account", "pc").unwrap());
+        assert!(
+            reserve(&db, "a", "game-1", "order-2", "account", "pc")
+                .unwrap()
+                .acquired
+        );
     }
 }

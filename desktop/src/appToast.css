@@ -3,19 +3,41 @@
   top: calc(var(--window-titlebar-height, 48px) + 10px);
   right: 16px;
   z-index: calc(var(--z-toast, 1700) + 1);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  box-sizing: content-box;
   width: min(400px, calc(100vw - 24px));
+  max-height: calc(100vh - var(--window-titlebar-height, 48px) - 20px);
   pointer-events: none;
   isolation: isolate;
+}
+
+.appToastHost.is-expanded {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 24px 24px;
+  margin: -6px -24px -24px;
+  scrollbar-width: thin;
+}
+
+.appToastStack {
+  position: relative;
+  width: 100%;
+  pointer-events: none;
+}
+
+.appToastStack.is-active {
+  pointer-events: auto;
 }
 
 .appToast {
   --toast-accent: var(--color-tab-lighter, #c7b4f5);
   --toast-tint: color-mix(in srgb, var(--toast-accent) 18%, var(--color-bg-2, #1a2031));
   --toast-border: color-mix(in srgb, var(--toast-accent) 44%, var(--ui-line-strong, #ffffff24));
-  position: relative;
+  --toast-surface: color-mix(in srgb, var(--color-bg-2, #1a2031) 96%, var(--color-bg-1, #101623));
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  transform-origin: top center;
   overflow: hidden;
   pointer-events: auto;
   display: grid;
@@ -28,13 +50,44 @@
   padding: 11px 12px;
   border: 1px solid var(--toast-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--color-bg-2, #1a2031) 96%, var(--color-bg-1, #101623));
+  background: var(--toast-surface);
   color: var(--color-text, #f0f2fa);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.24);
   font-size: 13px;
   line-height: 19px;
   text-align: left;
   backdrop-filter: blur(var(--motion-blur-md, 8px));
+  will-change: transform, opacity;
+  transition:
+    border-color var(--motion-t1-base, 150ms) ease,
+    background-color var(--motion-t1-base, 150ms) ease,
+    box-shadow var(--motion-t1-base, 150ms) ease;
+}
+
+.appToast.is-stacked-behind {
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--toast-accent) 22%, var(--ui-line-strong, #ffffff26));
+  background: color-mix(
+    in srgb,
+    var(--toast-surface) calc(94% - var(--stack-depth, 1) * 4%),
+    #060911
+  );
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+}
+
+.appToast > .appToastIcon,
+.appToast > .appToastBody,
+.appToast > .appToastControls,
+.appToast > .appToastProgress {
+  transition: opacity var(--motion-t1-base, 140ms) ease;
+}
+
+.appToast.is-stacked-behind > .appToastIcon,
+.appToast.is-stacked-behind > .appToastBody,
+.appToast.is-stacked-behind > .appToastControls,
+.appToast.is-stacked-behind > .appToastProgress {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .appToast:focus-visible {

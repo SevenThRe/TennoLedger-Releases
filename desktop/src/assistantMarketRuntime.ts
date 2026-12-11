@@ -39,7 +39,7 @@ export type ExecuteMarketOrderPlanResult = {
 };
 
 const WFM_ITEMS_CACHE_TTL_MS = 10 * 60 * 1000;
-const WRITE_PACING_MS = 350;
+const WRITE_PACING_MS = 40;
 
 const wfmItemsCache = new Map<string, { fetchedAt: number; items: WfmItemRecord[] }>();
 const planExecutionGate = new MarketActionGate();

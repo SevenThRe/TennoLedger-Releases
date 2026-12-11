@@ -7,7 +7,7 @@ import type {UpgradeQuoteReport} from './UpgradePrices';
 
 export const inventoryUpgradeQuoteKey=(id:string,rank:number)=>JSON.stringify([id,rank]);
 type Item={id:string;category:string;mod?:{fusionLimit?:number};arcane?:{maximumRank:number}};
-export type UpgradeLiquidityHint={volume?:number|null;buyPrice?:number|null};
+export type UpgradeLiquidityHint={volume?:number|null;buyPrice?:number|null;minR0?:number|null;minRMax?:number|null};
 
 type StoredUpgradeQuote={
  id:string;
@@ -28,6 +28,8 @@ export function useInventoryUpgradePrices(
  platform:string,
  loadAll:boolean,
  liquidityBySlug?:ReadonlyMap<string,UpgradeLiquidityHint>,
+ fallbackR0Prices?:Readonly<Record<string,number>>,
+ resolveOwnedValuation=false,
 ){
  const [rawQuotes,setRawQuotes]=useState<Record<string,StoredUpgradeQuote>>({}),[progress,setProgress]=useState('');
  const liquidityRef=useRef(liquidityBySlug);
@@ -76,11 +78,33 @@ export function useInventoryUpgradePrices(
 
  useEffect(()=>{setRawQuotes({});},[platform]);
 
- const candidates=useMemo(()=>items.filter(item=>slugs[item.id]).map(item=>({item,slug:slugs[item.id],ranks:upgradeInstances(item,snapshot?.upgradeCountsByRank,snapshot?.counts[item.id]??(snapshot?.complete?0:null)).map(row=>row.rank).filter((rank):rank is number=>rank!==null)})).filter(row=>row.ranks.length>0),[items,snapshot,slugs]);
+ const candidates=useMemo(()=>{
+  if(!loadAll&&!resolveOwnedValuation)return [];
+  return items
+   .filter(item=>slugs[item.id])
+   .map(item=>{
+    const slug=slugs[item.id];
+    const maxRank=item.category==='mod'?item.mod?.fusionLimit:item.arcane?.maximumRank;
+    const instances=upgradeInstances(item,snapshot?.upgradeCountsByRank,snapshot?.counts[item.id]??(snapshot?.complete?0:null));
+    const ranks=instances
+     .filter(row=>{
+      if(row.rank===null)return false;
+      if(loadAll)return true;
+      if(row.count===null||row.count<=0)return false;
+      const liq=liquidityBySlug?.get(slug);
+      if(row.rank===0&&(liq?.minR0!=null||fallbackR0Prices?.[item.id]!=null))return false;
+      if(typeof maxRank==='number'&&maxRank>0&&row.rank===maxRank&&liq?.minRMax!=null)return false;
+      return true;
+     })
+     .map(row=>row.rank as number);
+    return {item,slug,ranks};
+   })
+   .filter(row=>row.ranks.length>0);
+ },[items,snapshot,slugs,loadAll,resolveOwnedValuation,liquidityBySlug,fallbackR0Prices]);
  const key=JSON.stringify(candidates.map(row=>[row.item.id,row.slug,row.ranks]));
 
  useEffect(()=>{
-  if(!native||!loadAll||!candidates.length){setProgress('');return;}
+  if(!native||(!loadAll&&!resolveOwnedValuation)||!candidates.length){setProgress('');return;}
   let live=true,index=0,done=0;setProgress('0/'+candidates.length);
   const worker=async()=>{
    while(live&&index<candidates.length){
@@ -118,12 +142,44 @@ export function useInventoryUpgradePrices(
   };
   void Promise.all(Array.from({length:Math.min(4,candidates.length)},worker));
   return()=>{live=false;};
- },[key,platform,loadAll,receive]);
+ },[key,platform,loadAll,resolveOwnedValuation,receive]);
 
  const {prices,illiquid}=useMemo(()=>{
   const nextPrices:Record<string,number|null>={};
   const nextIlliquid:Record<string,boolean>={};
-  const categoryById=new Map(items.map(item=>[item.id,item.category]));
+  const itemById=new Map(items.map(item=>[item.id,item]));
+  // Instant prefill from batched Aleca R0/RMax + local R0 snapshot before live order books arrive.
+  for(const item of items){
+   const slug=slugs[item.id];
+   if(!slug)continue;
+   const liq=liquidityBySlug?.get(slug);
+   const r0Sell=liq?.minR0??fallbackR0Prices?.[item.id]??null;
+   if(r0Sell!==null&&Number.isFinite(r0Sell)&&r0Sell>0){
+    const r0Key=inventoryUpgradeQuoteKey(item.id,0);
+    const assessment=evaluateItemLiquidity({
+     sellPrice:r0Sell,
+     buyPrice:liq?.buyPrice??null,
+     volume:liq?.volume??null,
+     rank:0,
+     category:item.category,
+    });
+    nextPrices[r0Key]=assessment.valuationPrice;
+    nextIlliquid[r0Key]=isIlliquidAssessment(assessment);
+   }
+   const maxRank=item.category==='mod'?item.mod?.fusionLimit:item.arcane?.maximumRank;
+   if(typeof maxRank==='number'&&maxRank>0&&liq?.minRMax!=null&&Number.isFinite(liq.minRMax)&&liq.minRMax>0){
+    const rMaxKey=inventoryUpgradeQuoteKey(item.id,maxRank);
+    const assessment=evaluateItemLiquidity({
+     sellPrice:liq.minRMax,
+     buyPrice:null,
+     volume:liq.volume??null,
+     rank:maxRank,
+     category:item.category,
+    });
+    nextPrices[rMaxKey]=assessment.valuationPrice;
+    nextIlliquid[rMaxKey]=isIlliquidAssessment(assessment);
+   }
+  }
   for(const [qKey,stored] of Object.entries(rawQuotes)){
    if(!stored.hasReport&&stored.referenceSellPrice===null){
     nextPrices[qKey]=null;
@@ -141,7 +197,7 @@ export function useInventoryUpgradePrices(
      buyOrderCount:stored.buyOrderCount,
      volume:effectiveVolume,
      rank:stored.rank,
-     category:categoryById.get(stored.id),
+     category:itemById.get(stored.id)?.category,
     });
     nextPrices[qKey]=assessment.valuationPrice;
     nextIlliquid[qKey]=isIlliquidAssessment(assessment);
@@ -151,7 +207,7 @@ export function useInventoryUpgradePrices(
    }
   }
   return {prices:nextPrices,illiquid:nextIlliquid};
- },[rawQuotes,liquidityBySlug,items,slugs]);
+ },[rawQuotes,liquidityBySlug,fallbackR0Prices,items,slugs]);
 
  return {prices,illiquid,receive,progress};
 }

@@ -4,6 +4,8 @@ import {modalBackdropProps,modalPanelProps,popoverMotionProps,useMotion} from '.
 import {useEscapeHandler} from './escapeStack';
 import {alecaBulkPrice,alecaCacheableSlug,type AlecaPublicPrice} from './marketAlecaModel';
 import {useMarketPreferences} from './MarketPreferences';
+import {readStoredOrderPriceRules,useMarketOrderLocks} from './useMarketOrderLocks';
+import {formatOrderPriceRuleBadge,resolveOrderPriceRule} from './marketOrderLockModel';
 import {readMarketBook,saveMarketBook,type CraftingReserveMode} from './marketPreferencesModel';
 import {
  buildCraftingReserveMap,
@@ -211,6 +213,7 @@ export default function MarketBulk({
  };
 
  const context:BulkContext={accountId:session.connected?session.accountId??'':'',platform};
+ const orderLocks=useMarketOrderLocks(context.accountId,platform);
  const contextRef=useRef(context);
  contextRef.current=context;
  const runner=useRef<MarketBulkRunner|null>(null),generation=useRef(0),alive=useRef(true),lock=useRef(false);
@@ -268,7 +271,7 @@ export default function MarketBulk({
  };
 
  const wait=async()=>{};
- const request=(ctx:BulkContext,action:string,key='',body:Row={},forceRefresh=false)=>
+ const request=(ctx:BulkContext,action:string,key='',body:Row={},forceRefresh=false,priority?:'interactive'|'bulk')=>
   invoke<{data:unknown;fetchedAt:string}>('market_request_scoped',{
    action,
    key,
@@ -277,6 +280,8 @@ export default function MarketBulk({
    expectedAccount:ctx.accountId,
    expectedPlatform:ctx.platform,
    forceRefresh,
+   crossplay:preferences.crossplay,
+   ...(priority?{priority}:{}),
   }).catch(error=>{
    if(isMarketSessionResetError(error))window.dispatchEvent(new Event('market-session-changed'));
    throw error;
@@ -357,8 +362,11 @@ export default function MarketBulk({
    const priceErrors=new Set<string>();
    const ownIds=new Set(latest.map(o=>o.id));
    const alecaPrices=new Map<string,AlecaPublicPrice>();
+   const liveRules=readStoredOrderPriceRules(ctx.accountId,ctx.platform);
+   const ruleFor=(order:BulkOrder)=>resolveOrderPriceRule(liveRules,order);
 
    const eligibleForQuote=(order:BulkOrder)=>{
+    if(ruleFor(order)?.locked)return false;
     if(activeStrategy.sideScope==='sell'&&order.type!=='sell')return false;
     if(activeStrategy.sideScope==='buy'&&order.type!=='buy')return false;
     if(activeStrategy.skipHiddenOrders&&order.visible===false)return false;
@@ -402,6 +410,7 @@ export default function MarketBulk({
      ownIds,
      accountId:ctx.accountId,
      strategy:activeStrategy,
+     ruleForOrder:ruleFor,
     });
     for(const [orderId,entry] of hybridPlan.preEvaluated)hybridPreEvaluated.set(orderId,entry);
     hybridOrderFetchKey=hybridPlan.orderFetchKey;
@@ -415,7 +424,7 @@ export default function MarketBulk({
       if(idx>=specs.length)return;
       const spec=specs[idx];
       try{
-       const reply=await request(ctx,spec.action,spec.slug,spec.query as Row,true);
+       const reply=await request(ctx,spec.action,spec.slug,spec.query as Row,true,'bulk');
        const rows=decodeOrders(reply.data,en,slugToItemId.get(spec.slug)) as BulkQuote[];
        if(!current())return;
        books.set(spec.cacheKey,rows);
@@ -439,18 +448,20 @@ export default function MarketBulk({
    for(const order of selected){
     if(!current())return;
     if(action==='prices'&&activeSource==='aleca-public'){
+     const rule=ruleFor(order);
      const item=marketFor(order),price=alecaPrices.get(item?.slug??''),maxRank=item?.maxRank==null?null:Number(item.maxRank);
      const scalar=alecaBulkPrice(order,price,maxRank);
-     const ev=evaluateScalarReprice(order,scalar,activeStrategy);
+     const ev=evaluateScalarReprice(order,scalar,activeStrategy,rule);
      prices.set(order.id,ev.targetPrice);
      if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
      if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
      if(ev.guardrail&&ev.rawTargetPrice!=null)protectedPrices.set(order.id,ev.rawTargetPrice);
      if(price)bookTimes.set(item!.slug,price.fetchedAt);
     }else if(action==='prices'){
+     const rule=ruleFor(order);
      const slug=marketFor(order)?.slug;
      if(!eligibleForQuote(order)){
-      const ev=evaluateBulkReprice(order,[],ownIds,ctx.accountId,activeStrategy);
+      const ev=evaluateBulkReprice(order,[],ownIds,ctx.accountId,activeStrategy,rule);
       prices.set(order.id,null);
       priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
      }else{
@@ -459,7 +470,7 @@ export default function MarketBulk({
        prices.set(order.id,pre.evaluation.targetPrice);
        if(pre.evaluation.reasonZh||pre.evaluation.reasonEn)priceReasons.set(order.id,en?pre.evaluation.reasonEn:pre.evaluation.reasonZh);
        if(pre.evaluation.detailZh||pre.evaluation.detailEn)priceDetails.set(order.id,en?pre.evaluation.detailEn:pre.evaluation.detailZh);
-       if(slug)bookTimes.set(slug,pre.fetchedAt);
+       if(slug&&pre.fetchedAt)bookTimes.set(slug,pre.fetchedAt);
       }else{
        const lookupKey=hybridOrderFetchKey.get(order.id)??slug??'';
        if(slug&&!books.has(lookupKey)&&activeSource==='local-cache'){
@@ -477,7 +488,7 @@ export default function MarketBulk({
         priceErrors.add(order.id);
         prices.set(order.id,null);
        }else{
-        const ev=evaluateBulkReprice(order,lookupKey?(books.get(lookupKey)??[]):[],ownIds,ctx.accountId,activeStrategy);
+        const ev=evaluateBulkReprice(order,lookupKey?(books.get(lookupKey)??[]):[],ownIds,ctx.accountId,activeStrategy,rule);
         prices.set(order.id,ev.targetPrice);
         if(ev.reasonZh||ev.reasonEn)priceReasons.set(order.id,en?ev.reasonEn:ev.reasonZh);
         if(ev.detailZh||ev.detailEn)priceDetails.set(order.id,en?ev.detailEn:ev.detailZh);
@@ -568,8 +579,13 @@ export default function MarketBulk({
   if(!plan)return [];
   if(plan.action!=='prices'||historyView||results.length>0)return plan.items;
   const allOrders=planAllOrders.length?planAllOrders:(rows as BulkOrder[]);
-  return resolveEffectiveBulkPriceItems(plan.items,allOrders,priceOverrides,checkedIds,en);
- },[plan,planAllOrders,rows,historyView,results.length,priceOverrides,checkedIds,en]);
+  const resolved=resolveEffectiveBulkPriceItems(plan.items,allOrders,priceOverrides,checkedIds,en);
+  return resolved.map(item=>
+   orderLocks.isLocked(item.order)
+    ?{...item,action:null,body:{},reason:L('已启用价格锁，保持当前价格','Price locked; keeping current price')}
+    :item,
+  );
+ },[plan,planAllOrders,rows,historyView,results.length,priceOverrides,checkedIds,en,orderLocks.isLocked]);
 
  async function execute(){
   if(!plan||session.verified!==true||historyView||lock.current||!sameBulkContext(plan.context,contextRef.current))return;
@@ -718,12 +734,13 @@ export default function MarketBulk({
   if(!plan||plan.action!=='prices')return [] as string[];
   return plan.items
    .filter(item=>{
+    if(orderLocks.isLocked(item.order))return false;
     const override=priceOverrides[item.order.id];
     const value=override!==undefined?override:(typeof item.body.platinum==='number'?item.body.platinum:null);
     return value!==null&&Number.isSafeInteger(value)&&value>=1&&value<=800000&&value!==item.order.platinum;
    })
    .map(item=>item.order.id);
- },[plan,priceOverrides]);
+ },[plan,priceOverrides,orderLocks.isLocked]);
  const allSelectableChecked=selectableIds.length>0&&selectableIds.every(id=>checkedIds.has(id));
  const finished=historyView||(results.length>0&&!running);
 
@@ -1212,8 +1229,11 @@ export default function MarketBulk({
             const art:ImageItem|undefined=rawArt&&typeof rawArt.id==='string'?(rawArt as ImageItem):undefined;
             const statusKey=result?.status??(item.action?'pending':'skipped');
             const overrideVal=priceOverrides[item.order.id];
-            const effectivePlatinum=overrideVal!==undefined?overrideVal:(typeof originalItem?.body.platinum==='number'?originalItem.body.platinum:null);
-            const canToggleRow=editableRepricePreview&&effectivePlatinum!==null&&effectivePlatinum!==item.order.platinum;
+            const rowRule=orderLocks.getRule(item.order);
+            const rowPriceLocked=rowRule?.locked===true;
+            const rowRuleBadge=formatOrderPriceRuleBadge(rowRule,en);
+            const effectivePlatinum=rowPriceLocked?null:(overrideVal!==undefined?overrideVal:(typeof originalItem?.body.platinum==='number'?originalItem.body.platinum:null));
+            const canToggleRow=editableRepricePreview&&!rowPriceLocked&&effectivePlatinum!==null&&effectivePlatinum!==item.order.platinum;
             const delta=typeof item.body.platinum==='number'?item.body.platinum-item.order.platinum:null;
             return (
              <tr key={item.order.id} className={editableRepricePreview&&!item.action?'is-dim-row':undefined}>
@@ -1243,9 +1263,26 @@ export default function MarketBulk({
                   </span>
                   {item.order.rank!=null&&<span className="marketBulkSpecTag">R{item.order.rank}</span>}
                   {item.order.subtype&&<span className="marketBulkSpecTag">{en?item.order.subtype:marketSubtypeLabel(item.order.subtype)}</span>}
+                  {rowRuleBadge&&<span className="marketBulkLockTag">{rowRuleBadge}</span>}
                   {item.detail?<span className="marketBulkDetailNote">{item.detail}</span>:<span>{item.order.id}</span>}
                  </small>
                 </div>
+                {editableRepricePreview&&(
+                 <button
+                  type="button"
+                  className={'marketBulkRowLockBtn'+(rowPriceLocked?' is-locked':'')}
+                  aria-pressed={rowPriceLocked}
+                  title={rowPriceLocked?L('解除价格锁','Unlock price'):L('永久锁定此订单价格','Lock price permanently')}
+                  onClick={()=>{
+                   const nextLocked=orderLocks.toggleLock(item.order);
+                   if(nextLocked){
+                    setCheckedIds(prev=>{const next=new Set(prev);next.delete(item.order.id);return next;});
+                   }
+                  }}
+                 >
+                  <MarketIcon name={rowPriceLocked?'lock':'unlock'}/>
+                 </button>
+                )}
                </div>
               </td>
               <td className="marketBulkNumCell">

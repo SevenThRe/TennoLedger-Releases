@@ -1,7 +1,7 @@
 import type {SaleOrder} from './saleListings.ts';
 
 export type SaleMarketItem={id:string;gameRef?:string;slug?:string;tags?:string[]};
-export type SaleMarketOrder=SaleOrder&{itemId?:string;item?:SaleMarketItem};
+export type SaleMarketOrder=SaleOrder&{itemId?:string;item?:SaleMarketItem;rank?:number|null;subtype?:string|null};
 export type SalePartIdentity={id:string;slug?:string};
 export type SaleSet={id:string;slug:string;parts:readonly {itemId:string;quantity:number;slug?:string}[]|null};
 const comparable=(slug:string)=>slug.replace(/_blueprint/g,'');

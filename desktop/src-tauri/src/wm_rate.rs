@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 const SLOT_SPACING: Duration = Duration::from_millis(370);
 const INTERACTIVE_GRACE: Duration = Duration::from_millis(750);
 const INTERACTIVE_BACKOFF_FAIL_FAST: Duration = Duration::from_secs(10);
+const BULK_BACKOFF_FAIL_FAST: Duration = Duration::from_secs(30);
 const BACKGROUND_SLEEP_STEP: Duration = Duration::from_millis(250);
 
 struct RateState {
     next_slot: Instant,
     backoff_until: Option<Instant>,
     interactive_grace_until: Option<Instant>,
+    bulk_grace_until: Option<Instant>,
 }
 
 struct Limiter {
@@ -21,6 +23,7 @@ struct Limiter {
     slot_spacing: Duration,
     interactive_grace: Duration,
     interactive_fail_fast: Duration,
+    bulk_fail_fast: Duration,
     background_sleep_step: Duration,
 }
 
@@ -30,7 +33,7 @@ impl Limiter {
             SLOT_SPACING,
             INTERACTIVE_GRACE,
             INTERACTIVE_BACKOFF_FAIL_FAST,
-            BACKGROUND_SLEEP_STEP,
+             BACKGROUND_SLEEP_STEP,
         )
     }
 
@@ -45,11 +48,13 @@ impl Limiter {
                 next_slot: Instant::now(),
                 backoff_until: None,
                 interactive_grace_until: None,
+                bulk_grace_until: None,
             }),
             notify: Condvar::new(),
             slot_spacing,
             interactive_grace,
             interactive_fail_fast,
+            bulk_fail_fast: BULK_BACKOFF_FAIL_FAST.max(interactive_fail_fast),
             background_sleep_step,
         }
     }
@@ -129,6 +134,58 @@ impl Limiter {
         }
     }
 
+    fn wait_bulk(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            if let Some(until) = state.backoff_until {
+                if until > now {
+                    let wait = until.saturating_duration_since(now);
+                    if wait > self.bulk_fail_fast {
+                        let secs = wait.as_secs().max(1);
+                        return Err(crate::i18n_error::with_params(
+                            "WM_RATE_LIMIT_COOLDOWN",
+                            serde_json::json!({"seconds": secs}),
+                        ));
+                    }
+                } else {
+                    state.backoff_until = None;
+                }
+            }
+            let target = state
+                .backoff_until
+                .filter(|until| *until > now)
+                .or_else(|| {
+                    if let Some(grace) = state.interactive_grace_until {
+                        if grace > now {
+                            Some(grace)
+                        } else {
+                            state.interactive_grace_until = None;
+                            (state.next_slot > now).then_some(state.next_slot)
+                        }
+                    } else {
+                        (state.next_slot > now).then_some(state.next_slot)
+                    }
+                });
+            match target {
+                None => {
+                    state.next_slot = now + self.slot_spacing;
+                    state.bulk_grace_until = Some(now + self.interactive_grace);
+                    self.notify.notify_all();
+                    return Ok(());
+                }
+                Some(deadline) => {
+                    let delay = (deadline - now).min(self.background_sleep_step);
+                    let (guard, _) = self
+                        .notify
+                        .wait_timeout(state, delay)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                }
+            }
+        }
+    }
+
     fn wait_background_cancellable(&self, stop: &AtomicBool) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -149,14 +206,17 @@ impl Limiter {
             .or_else(|| {
                 if let Some(grace) = state.interactive_grace_until {
                     if grace > now {
-                        Some(grace)
-                    } else {
-                        state.interactive_grace_until = None;
-                        (state.next_slot > now).then_some(state.next_slot)
+                        return Some(grace);
                     }
-                } else {
-                    (state.next_slot > now).then_some(state.next_slot)
+                    state.interactive_grace_until = None;
                 }
+                if let Some(bulk_grace) = state.bulk_grace_until {
+                    if bulk_grace > now {
+                        return Some(bulk_grace);
+                    }
+                    state.bulk_grace_until = None;
+                }
+                (state.next_slot > now).then_some(state.next_slot)
             });
             match target {
                 None => {
@@ -194,10 +254,17 @@ fn global() -> &'static Limiter {
     GLOBAL.get_or_init(Limiter::new)
 }
 
-/// Interactive user requests (market.rs): prioritized ahead of background warming,
+/// Interactive user requests (market.rs): prioritized ahead of bulk & background warming,
 /// never sleeps while holding the global mutex, and fails fast if 429 backoff > 10s.
 pub fn wait_interactive() -> Result<(), String> {
     global().wait_interactive()
+}
+
+/// Bulk automated UI scans (passive row comparisons, background auto-reprice):
+/// never pre-allocates deep slot queues ahead of user clicks, yields during interactive grace,
+/// and preempts background price_engine crawling.
+pub fn wait_bulk() -> Result<(), String> {
+    global().wait_bulk()
 }
 
 /// Background price/catalog warming (price_engine.rs): yields to interactive traffic
@@ -345,5 +412,39 @@ mod tests {
             spread >= Duration::from_millis(180),
             "queued waiters collapsed into a burst: spread={spread:?}"
         );
+    }
+
+    #[test]
+    fn bulk_waiters_do_not_head_of_line_block_interactive_clicks_and_preempt_background() {
+        let limiter = Arc::new(Limiter::with_config(
+            Duration::from_millis(60),
+            Duration::from_millis(120),
+            Duration::from_secs(10),
+            Duration::from_millis(15),
+        ));
+        let mut bulk_handles = Vec::new();
+        for _ in 0..8 {
+            let l = Arc::clone(&limiter);
+            bulk_handles.push(std::thread::spawn(move || {
+                l.wait_bulk().unwrap();
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        // Even with 8 bulk scans waiting, an interactive user click completes within ~1 slot, not 8 * 60ms = 480ms.
+        let click_started = Instant::now();
+        limiter.wait_interactive().unwrap();
+        assert!(
+            click_started.elapsed() < Duration::from_millis(140),
+            "interactive click blocked behind bulk queue: {:?}",
+            click_started.elapsed()
+        );
+        for h in bulk_handles {
+            h.join().unwrap();
+        }
+        // Background yields during bulk grace window right after bulk traffic finishes.
+        let bg_started = Instant::now();
+        let stop = AtomicBool::new(false);
+        assert!(limiter.wait_background_cancellable(&stop));
+        assert!(bg_started.elapsed() >= Duration::from_millis(80));
     }
 }

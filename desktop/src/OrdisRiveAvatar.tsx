@@ -649,7 +649,8 @@ function OrdisRiveAvatarInner({
       const wrap = canvasWrapRef.current;
       if (wrap) {
         if (clamped > 0.005) {
-          const scale = (1 + clamped * 0.045).toFixed(4);
+          const bodyScaleGain = petSpec.id === 'daklo' ? 0.012 : 0.045;
+          const scale = (1 + clamped * bodyScaleGain).toFixed(4);
           wrap.style.transform = `scale(${scale})`;
         } else {
           wrap.style.transform = '';
@@ -685,7 +686,11 @@ function OrdisRiveAvatarInner({
     const initial = getLocalVoiceTelemetry();
     let localSpeaking = initial.speaking;
     let remoteSpeaking = false;
-    const silentCadence = [0.32, 0.62, 0.44, 0.74, 0.36, 0.66, 0.5, 0.4];
+    const silentCadence =
+      petSpec.id === 'daklo'
+        ? [0.2, 0.32, 0.5, 0.7, 0.86, 0.96, 0.9, 0.74, 0.52, 0.34, 0.22, 0.3, 0.48, 0.68, 0.56, 0.34]
+        : [0.32, 0.62, 0.44, 0.74, 0.36, 0.66, 0.5, 0.4];
+    const cadenceIntervalMs = petSpec.id === 'daklo' ? 80 : 95;
     let cadenceIdx = 0;
 
     if (localSpeaking) {
@@ -698,7 +703,7 @@ function OrdisRiveAvatarInner({
       if (localSpeaking || remoteSpeaking) return;
       cadenceIdx = (cadenceIdx + 1) % silentCadence.length;
       applyReactiveVoice(silentCadence[cadenceIdx], targets.glitchVoice);
-    }, 95);
+    }, cadenceIntervalMs);
 
     const unsubLocal = subscribeLocalVoiceLevel(telemetry => {
       localSpeaking = telemetry.speaking;

@@ -26,6 +26,7 @@ export type UpgradePricesProps={
  platform?:string;
  volume?:number|null;
  buyPriceHint?:number|null;
+ prefillSellHint?:number|null;
  category?:string;
  onQuote?:(rank:number,price:number|null,report?:UpgradeQuoteReport)=>void;
 };
@@ -44,7 +45,7 @@ const ILLIQUID_BADGE_STYLE={
  whiteSpace:'nowrap' as const,
 };
 
-export default function UpgradePrices({itemId,marketSlug,name,englishName,rank,maxRank,en,platform,volume,buyPriceHint,category,onQuote}:UpgradePricesProps){
+export default function UpgradePrices({itemId,marketSlug,name,englishName,rank,maxRank,en,platform,volume,buyPriceHint,prefillSellHint,category,onQuote}:UpgradePricesProps){
  const session=useMarketSession(),effectivePlatform=platform??session.platform??'pc';
  const root=useRef<HTMLDivElement>(null),[visible,setVisible]=useState(false),[result,setResult]=useState<UpgradeBook|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
  const valid=!!marketSlug&&validUpgradeRank(rank,maxRank),key=JSON.stringify([marketSlug,effectivePlatform,rank]);
@@ -52,7 +53,10 @@ export default function UpgradePrices({itemId,marketSlug,name,englishName,rank,m
  useEffect(()=>{setResult(null);setError('');setLoading(false);if(!visible||!valid||!marketSlug||!native)return;let live=true;setLoading(true);void loadUpgradeBook(marketSlug,effectivePlatform).then(book=>{if(live)setResult(book);}).catch(error=>{if(live)setError(String(error));}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[key,visible,valid]);
  const current=result&&result.slug===marketSlug&&result.platform===effectivePlatform?result:null,prices=rankQuotes(current?.orders??[],rank);
  const effectiveBuyPrice=prices.buy??(rank===0?(buyPriceHint??null):null);
- const assessment=current?evaluateItemLiquidity({sellPrice:prices.sell,buyPrice:effectiveBuyPrice,buyOrderCount:prices.buyCount,volume:volume??null,rank,category}):null;
+ const prefillAssessment=!current&&valid&&prefillSellHint!=null&&Number.isFinite(prefillSellHint)&&prefillSellHint>0
+  ?evaluateItemLiquidity({sellPrice:prefillSellHint,buyPrice:rank===0?(buyPriceHint??null):null,volume:volume??null,rank,category})
+  :null;
+ const assessment=current?evaluateItemLiquidity({sellPrice:prices.sell,buyPrice:effectiveBuyPrice,buyOrderCount:prices.buyCount,volume:volume??null,rank,category}):prefillAssessment;
  const illiquid=assessment?isIlliquidAssessment(assessment):false;
  const illiquidTooltip=assessment&&illiquid?formatIlliquidTooltip(assessment,en):'';
  const displayPrice=assessment?assessment.valuationPrice:null;
@@ -71,5 +75,5 @@ export default function UpgradePrices({itemId,marketSlug,name,englishName,rank,m
  },[current,valid,rank,assessment?.valuationPrice,assessment?.referenceSellPrice,assessment?.tradable,assessment?.reason,assessment?.volume,prices.buy,prices.buyCount,onQuote]);
  const status=!valid?(en?'Exact rank or market identity unavailable':'等级或市场标识待核实'):!native?(en?'Open desktop app for quotes':'请在桌面程序读取报价'):error||(loading?(en?'Loading quotes…':'读取报价…'):current?(en?'Fetched ':'获取于 ')+new Date(current.fetchedAt).toLocaleString(en?'en':'zh-CN'):(en?'Quotes load when visible':'可见时读取报价'));
  const footerTitle=[`${effectivePlatform.toUpperCase()} · ${en?'Rank':'等级'} ${rank??'—'}/${maxRank??'—'}`,illiquidTooltip,status].filter(Boolean).join(' · ');
- return <div ref={root} className="upgradePrices inventoryCardFooter" data-item-id={itemId} data-rank={rank??undefined} title={footerTitle}><div className="inventoryCardValues"><div className="inventoryUnitQuote" title={illiquidTooltip||undefined}><span>{en?'Price each':'单件价格'}</span><strong>{loading?'…':displayPrice==null?'—':Math.round(displayPrice)}<img src="/reference/ui/platinum.png" alt={en?'Platinum':'白金'}/>{!loading&&illiquid&&<span className="inventoryIlliquidBadge" title={illiquidTooltip} style={ILLIQUID_BADGE_STYLE}>{en?'Low vol.':'低流通'}</span>}</strong></div>{error&&<span role="status" className="inventoryQuoteError">{en?'Price unavailable':'报价不可用'}</span>}</div>{valid&&<button type="button" className="inventoryTradeButton" title={en?'View sell orders (WTS), price per item':'查看卖单，单件价格'} onClick={()=>openInventoryTrade({id:itemId,slug:marketSlug!,name,englishName,rank:rank!,platform:effectivePlatform})}>{en?'Trade':'交易'}<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>}</div>;
+ return <div ref={root} className="upgradePrices inventoryCardFooter" data-item-id={itemId} data-rank={rank??undefined} title={footerTitle}><div className="inventoryCardValues"><div className="inventoryUnitQuote" title={illiquidTooltip||undefined}><span>{en?'Price each':'单件价格'}</span><strong>{loading&&displayPrice==null?'…':displayPrice==null?'—':Math.round(displayPrice)}<img src="/reference/ui/platinum.png" alt={en?'Platinum':'白金'}/>{(!loading||displayPrice!=null)&&illiquid&&<span className="inventoryIlliquidBadge" title={illiquidTooltip} style={ILLIQUID_BADGE_STYLE}>{en?'Low vol.':'低流通'}</span>}</strong></div>{error&&<span role="status" className="inventoryQuoteError">{en?'Price unavailable':'报价不可用'}</span>}</div>{valid&&<button type="button" className="inventoryTradeButton" title={en?'View sell orders (WTS), price per item':'查看卖单，单件价格'} onClick={()=>openInventoryTrade({id:itemId,slug:marketSlug!,name,englishName,rank:rank!,platform:effectivePlatform})}>{en?'Trade':'交易'}<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>}</div>;
 }

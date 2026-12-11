@@ -65,5 +65,55 @@ export function saleAvailability<T extends CraftStock>(rows:readonly T[],catalog
  const identities=rows.map(r=>({id:r.id,slug:sources?.marketSlugs[r.id]??(items.has(r.id)?slug(items.get(r.id)!.name):undefined)}));
  const sets=buildSaleSets(items,recipes,sources,inventorySets);
  const reserved=saleSnapshot(rows,recipes,items,snapshot,onlyFavorites);
- return applyListingReservations(reserved,orders,saleOrderParts(identities,market,sets));
+ const baseResolver=saleOrderParts(identities,market,sets);
+ if(!orders||!market||!sets?.length){
+  return applyListingReservations(reserved,orders,baseResolver);
+ }
+ const byMarketId=new Map<string,SaleMarketItem[]>();
+ for(const m of market){
+  const list=byMarketId.get(m.id)??[];
+  list.push(m);
+  byMarketId.set(m.id,list);
+ }
+ const taintedIds=new Set<string>();
+ let abortAll=false;
+ const isolatedResolver=(order:SaleMarketOrder):ReadonlyMap<string,number>|null=>{
+  const resolved=baseResolver(order);
+  if(resolved!==null)return resolved;
+  const cands=order.itemId?byMarketId.get(order.itemId):undefined;
+  if(cands&&cands.length>1){abortAll=true;return null;}
+  const mItem=cands?.[0]??order.item;
+  if(!mItem||(!mItem.slug&&!mItem.gameRef)||(order.itemId&&mItem.id!==order.itemId)){
+   abortAll=true;
+   return null;
+  }
+  const rawSlug=mItem.slug?.trim().toLowerCase()??'';
+  const baseSlug=rawSlug.endsWith('_set')?rawSlug.slice(0,-4):rawSlug.replace(/_blueprint$/,'');
+  let matchedAny=false;
+  if(mItem.gameRef){
+   for(const ident of identities){
+    if(ident.id===mItem.gameRef){taintedIds.add(ident.id);matchedAny=true;}
+   }
+   const ownerParts=sources?.items[mItem.gameRef]?.parts;
+   if(ownerParts?.length){
+    for(const p of ownerParts){taintedIds.add(p.itemId);matchedAny=true;}
+   }
+  }
+  if(baseSlug){
+   for(const ident of identities){
+    if(ident.slug&&(ident.slug===baseSlug||ident.slug===rawSlug||ident.slug.startsWith(`${baseSlug}_`))){
+     taintedIds.add(ident.id);
+     matchedAny=true;
+    }
+   }
+  }
+  if(!matchedAny&&(mItem.tags?.includes('set')||rawSlug.endsWith('_set'))&&(mItem.tags?.includes('prime')||baseSlug.includes('_prime'))){
+   // Unknown Prime set whose components have no matching slugs in catalog: isolate without poisoning unrelated parts.
+   return new Map();
+  }
+  return new Map();
+ };
+ const applied=applyListingReservations(reserved,orders,isolatedResolver);
+ if(abortAll||taintedIds.size===0)return applied;
+ return applied.map(row=>taintedIds.has(row.id)?{...row,listedForSale:null,safeToList:null,ordersPlaced:null}:row);
 }

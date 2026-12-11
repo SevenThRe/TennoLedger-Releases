@@ -8,7 +8,7 @@ import {useAccounts} from './AccountProvider';
 import {useMarketSession,type MarketSession} from './MarketAccount';
 import {useEscapeHandler} from './escapeStack';
 import {useFocusTrap} from './useFocusTrap';
-import {allocateListings,buildListingInventoryGuard,defaultListingOptions,InventoryListingRunner,listingOrdersFingerprint,listingPrice,matchesListingInventoryGuard,validateListingOptions,type ListingCandidate,type ListingOptions,type ListingQuote,type ListingResult,type ListingRow,type ListingOrder} from './inventoryListingModel';
+import {allocateListings,buildListingInventoryGuard,candidateQuoteKey,defaultListingOptions,InventoryListingRunner,listingOrdersFingerprint,listingPrice,matchesListingInventoryGuard,validateListingOptions,type ListingCandidate,type ListingOptions,type ListingQuote,type ListingResult,type ListingRow,type ListingOrder} from './inventoryListingModel';
 import {assertListingSession,assertListingSnapshot,decodeListingOrders,listingContext,listingRequest,loadListingInputs,loadListingQuote,type ListingCatalogItem,type ListingInputs} from './inventoryListingService';
 import {InventoryPriceContext} from './InventorySale';
 import type {LiveCollection} from './useCollectionSnapshot';
@@ -42,11 +42,13 @@ function isDefaultConfig(o:ListingOptions,protect:boolean){
 }
 
 function estimateCandidateValue(candidate:ListingCandidate,cachedPrices:Readonly<Record<string,number>>):number{
- const direct=cachedPrices[candidate.id];
- if(typeof direct==='number'&&Number.isFinite(direct)&&direct>0)return direct;
+ const lookupId=candidate.imageItemId??candidate.id;
+ const direct=cachedPrices[candidate.id]??cachedPrices[lookupId];
+ if(typeof direct==='number'&&Number.isFinite(direct)&&direct>0)return direct*(candidate.rank!=null&&candidate.rank>0?3:1);
  let sum=0;
  for(const p of candidate.parts){
-  const unit=cachedPrices[p.id];
+  const rawId=p.id.includes('#rank=')?p.id.slice(0,p.id.indexOf('#rank=')):p.id;
+  const unit=cachedPrices[rawId];
   if(typeof unit==='number'&&Number.isFinite(unit)&&unit>0)sum+=unit*p.quantity;
  }
  return sum;
@@ -81,18 +83,40 @@ function validateOptionsMessage(o:ListingOptions,en:boolean):string{
  }
 }
 
-export default function InventoryListing({items,filteredIds,en}:{items:ListingCatalogItem[];filteredIds?:string[];en:boolean}){
+function defaultScopeForTab(tab?:string):string{
+ if(tab==='mod')return 'mod';
+ if(tab==='arcane')return 'arcane';
+ if(tab==='relics')return 'relic';
+ return 'all';
+}
+
+function matchesScopeMode(c:ListingCandidate,mode:string,filteredIdSet:ReadonlySet<string>|null):boolean{
+ const cat=c.listingCategory??'prime';
+ if(mode==='filtered')return cat==='prime'&&c.parts.every(p=>filteredIdSet?.has(p.id));
+ if(mode==='all')return cat==='prime';
+ if(mode==='nonprime')return cat==='nonprime';
+ if(mode==='mod')return cat==='mod';
+ if(mode==='arcane')return cat==='arcane';
+ if(mode==='relic')return cat==='relic';
+ if(mode==='everything')return true;
+ return cat==='prime';
+}
+
+export default function InventoryListing({items,filteredIds,defaultCategory,en}:{items:ListingCatalogItem[];filteredIds?:string[];defaultCategory?:string;en:boolean}){
  const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts(); const motion = useMotion(), { reduced } = motion,cachedPrices=useContext(InventoryPriceContext);
- const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState('all'),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[previewAt,setPreviewAt]=useState(0),[actionableIds,setActionableIds]=useState<Set<string>>(()=>new Set()),[activeOrder,setActiveOrder]=useState<string[]>([]),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[drafts,setDrafts]=useState<Record<string,RowDraft>>({}),[postedByCandidate,setPostedByCandidate]=useState<Record<string,{quantity:number;price:number;parts:{id:string;quantity:number}[]}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[progressRatio,setProgressRatio]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({}),[presetSaved,setPresetSaved]=useState(false),[rulesCollapsed,setRulesCollapsed]=useState(false),[rowFilter,setRowFilter]=useState<PreviewFilter>('active'),[nowTick,setNowTick]=useState(()=>Date.now());
+ const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState(()=>defaultScopeForTab(defaultCategory)),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[previewAt,setPreviewAt]=useState(0),[actionableIds,setActionableIds]=useState<Set<string>>(()=>new Set()),[activeOrder,setActiveOrder]=useState<string[]>([]),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[drafts,setDrafts]=useState<Record<string,RowDraft>>({}),[postedByCandidate,setPostedByCandidate]=useState<Record<string,{quantity:number;price:number;parts:{id:string;quantity:number}[]}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[progressRatio,setProgressRatio]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({}),[presetSaved,setPresetSaved]=useState(false),[rulesCollapsed,setRulesCollapsed]=useState(false),[rowFilter,setRowFilter]=useState<PreviewFilter>('active'),[nowTick,setNowTick]=useState(()=>Date.now());
  const latch=useRef(false),runner=useRef<InventoryListingRunner|null>(null),generation=useRef(0),alive=useRef(true),context=useRef({session,scope:accounts.scope}),dialogRef=useRef<HTMLElement|null>(null),tableRef=useRef<HTMLDivElement|null>(null),presetSavedTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  context.current={session,scope:accounts.scope};
  const key='tennoledger.inventory-listing.v1.'+JSON.stringify([session.accountId,session.platform,accounts.scope]);
  const journalKey='tennoledger.inventory-listing.v1.'+JSON.stringify([session.accountId,session.platform])+'.journal';
- const effectiveScopeMode=filteredIds?scopeMode:'all';
+ const effectiveScopeMode=!filteredIds&&scopeMode==='filtered'?'all':scopeMode;
  const invalidate=()=>{generation.current++;runner.current?.cancel();setInputs(null);setQuotes({});setPreviewAt(0);setActionableIds(new Set());setActiveOrder([]);setDrafts({});setOverrides({});setPostedByCandidate({});setSelection(undefined);setResults([]);setNotice('');setAck(false);setAccountAck(false);setRulesCollapsed(false);setRowFilter('active');};
  useEffect(()=>{
-  if(!filteredIds&&scopeMode!=='all')setScopeMode('all');
+  if(!filteredIds&&scopeMode==='filtered')setScopeMode('all');
  },[filteredIds,scopeMode]);
+ useEffect(()=>{
+  if(!open)setScopeMode(defaultScopeForTab(defaultCategory));
+ },[defaultCategory,open]);
  useEffect(()=>{
   invalidate();setCheckedOrders(null);setError('');
   try{
@@ -122,7 +146,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
  const filteredIdKey=filteredIds?filteredIds.join('\0'):'';
  const filteredIdSet=useMemo(()=>filteredIds?new Set(filteredIds):null,[filteredIdKey]);
 
- const candidates=useMemo(()=>inputs?.candidates.filter(c=>effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))??[],[inputs,effectiveScopeMode,filteredIdSet]);
+ const candidates=useMemo(()=>inputs?.candidates.filter(c=>matchesScopeMode(c,effectiveScopeMode,filteredIdSet))??[],[inputs,effectiveScopeMode,filteredIdSet]);
  const candidateIdSet=useMemo(()=>new Set(candidates.map(c=>c.id)),[candidates]);
  const optionError=useMemo(()=>validateOptionsMessage(options,en),[options,en]);
  const preview=useMemo(()=>{if(!inputs||optionError)return null;try{return allocateListings(inputs.candidates,inputs.stock,inputs.reserved,inputs.listed,quotes,options,previewAt||Date.now(),selection??candidateIdSet,overrides);}catch{return null;}},[inputs,optionError,candidateIdSet,quotes,options,previewAt,selection,overrides]);
@@ -156,7 +180,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
   const activeSet=new Set(activeRows.map(r=>r.candidate.id));
   const rows=preview.rows.filter(r=>{
    if(activeSet.has(r.candidate.id))return false;
-   if(effectiveScopeMode==='filtered'&&!candidateIdSet.has(r.candidate.id))return false;
+   if(!candidateIdSet.has(r.candidate.id))return false;
    const hasStock=r.parts.some(p=>(inputs.stock[p.id]??0)>0);
    const hasListed=r.parts.some(p=>(inputs.listed[p.id]??0)>0);
    return hasStock||hasListed||Boolean(r.candidate.blockedReason);
@@ -187,7 +211,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
 
  async function prepare(){if(latch.current)return;latch.current=true;setBusy(true);setError('');setNotice('');setInputs(null);setQuotes({});setPreviewAt(0);setActionableIds(new Set());setActiveOrder([]);setPostedByCandidate({});setResults([]);setAck(false);setAccountAck(false);setOverrides({});setDrafts({});setSelection(undefined);setProgress('');setProgressRatio(0);const run=++generation.current,ctx={session:{...session},scope:accounts.scope};
   try{if(!native)throw Error('Desktop app required');validateListingOptions(options);assertListingSession(ctx.session);const data=await loadListingInputs(items,en,ctx.session,ctx.scope,protect);const loaded:Record<string,ListingQuote>={};
-   const eligible=data.candidates.filter(c=>(effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))&&!c.blockedReason&&c.parts.every(p=>data.stock[p.id]!=null&&data.reserved[p.id]!=null&&data.stock[p.id]!-data.reserved[p.id]!-(data.listed[p.id]??0)>=p.quantity));
+   const eligible=data.candidates.filter(c=>matchesScopeMode(c,effectiveScopeMode,filteredIdSet)&&!c.blockedReason&&c.parts.every(p=>data.stock[p.id]!=null&&data.reserved[p.id]!=null&&data.stock[p.id]!-data.reserved[p.id]!-(data.listed[p.id]??0)>=p.quantity));
    const estimatedValue=new Map(eligible.map(c=>[c.id,estimateCandidateValue(c,cachedPrices)]));
    eligible.sort((a,b)=>{
     const kindOrder=options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set');
@@ -208,7 +232,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
      const candidate=eligible[idx];
      try{
       const quote=await loadListingQuote(candidate,ctx.session);
-      if(run===generation.current&&alive.current)loaded[candidate.itemId]=quote;
+      if(run===generation.current&&alive.current)loaded[candidateQuoteKey(candidate)]=quote;
      }catch(err){
       failedQuotes++;
       if(!firstQuoteError)firstQuoteError=err instanceof Error?err.message:String(err);
@@ -225,7 +249,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
    if(run!==generation.current||listingContext(ctx.session)!==listingContext(context.current.session)||ctx.scope!==context.current.scope)throw Error('Account changed');
    if(failedQuotes>0)notices.push(L(`有 ${failedQuotes} 项报价拉取失败（已跳过）：${firstQuoteError}`,`${failedQuotes} quote lookups failed (skipped): ${firstQuoteError}`));
    const builtAt=Date.now();
-   const scopedCandidates=data.candidates.filter(c=>effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)));
+   const scopedCandidates=data.candidates.filter(c=>matchesScopeMode(c,effectiveScopeMode,filteredIdSet));
    const initialPlan=allocateListings(data.candidates,data.stock,data.reserved,data.listed,loaded,options,builtAt,new Set(scopedCandidates.map(c=>c.id)),{});
    const initialActiveRows=initialPlan.rows.filter(r=>r.quantity>0);
    const initialActive=new Set(initialActiveRows.map(r=>r.candidate.id));
@@ -243,52 +267,80 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
   const read=async()=>decodeListingOrders((await listingRequest(ctx,'mine')).data);
   const recordPosted=(row:ListingRow)=>{if(alive.current)setPostedByCandidate(prev=>({...prev,[row.candidate.id]:{quantity:row.quantity,price:row.price??0,parts:row.parts}}));};
   let firstValidation=true,anyMutated=false;
-  const validate=async(currentRow:ListingRow)=>{
+  const validate=async(_currentRow:ListingRow)=>{
    if(listingContext(ctx)!==listingContext(context.current.session)||frozen.scope!==context.current.scope)throw Error('账号已变化 / Account changed');
    const live=await invoke<MarketSession>('market_session');
    if(listingContext(live)!==listingContext(ctx))throw Error('会话已变化 / Session changed');
    const snap=await invoke<LiveCollection|null>('load_collection');
-   assertListingSnapshot(snap,frozen.scope);
+   assertListingSnapshot(snap,frozen.scope,Date.now(),Boolean(frozen.offlineSnapshotAllowed));
    if(!matchesListingInventoryGuard(snap,inventoryGuard))throw Error('待上架物品库存或保留状态已变化，请重新预览 / Listed item inventory changed');
-   if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');
-   const now=Date.now();
-   for(const r of firstValidation?rows:[currentRow]){
-    const old=activeQuotes[r.candidate.itemId];
-    if(old&&Number.isFinite(old.at)&&old.at<=now+5000&&now-old.at<=120000)continue;
-    const q=await loadListingQuote(r.candidate,ctx);
-    const refreshed=listingPrice(q,options,Date.now());
-    if(!Number.isFinite(q.at)||Date.now()-q.at>120000||refreshed.reference===null)throw Error(L(`「${r.candidate.name}」报价已过期且当前无可用报价，请重新预览`,`Quote expired with no eligible offers for ${r.candidate.name}; rebuild preview`));
-    if(!activeOverrides[r.candidate.id]&&refreshed.price!==r.price)throw Error(L(`「${r.candidate.name}」参考定价已变化（${r.price}P → ${refreshed.price}P），请重新预览`,`Price changed for ${r.candidate.name} (${r.price}P → ${refreshed.price}P); rebuild preview`));
-    activeQuotes[r.candidate.itemId]=q;
+   if(firstValidation){
+    if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');
+    const now=Date.now();
+    for(const r of rows){
+     const qKey=candidateQuoteKey(r.candidate);
+     const old=activeQuotes[qKey];
+     if(old&&Number.isFinite(old.at)&&old.at<=now+5000&&now-old.at<=120000)continue;
+     const q=await loadListingQuote(r.candidate,ctx);
+     const refreshed=listingPrice(q,options,Date.now());
+     if(!Number.isFinite(q.at)||Date.now()-q.at>120000||refreshed.reference===null)throw Error(L(`「${r.candidate.name}」报价已过期且当前无可用报价，请重新预览`,`Quote expired with no eligible offers for ${r.candidate.name}; rebuild preview`));
+     if(!activeOverrides[r.candidate.id]&&refreshed.price!==r.price)throw Error(L(`「${r.candidate.name}」参考定价已变化（${r.price}P → ${refreshed.price}P），请重新预览`,`Price changed for ${r.candidate.name} (${r.price}P → ${refreshed.price}P); rebuild preview`));
+     activeQuotes[qKey]=q;
+    }
+    firstValidation=false;
    }
-   firstValidation=false;
   };
   try{await task.run(rows,{wait:noopWait,validate,journal:writeJournal,publish:r=>{if(alive.current)setResults(r);},reconcile:async(row)=>{
    const observed=await read();
    setCheckedOrders(observed);
-   const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId);
+   const wantRank=row.candidate.rank??null,wantSub=row.candidate.subtype??null;
+   const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId&&(o.rank??null)===wantRank&&(o.subtype??null)===wantSub);
    if(existing.length===1){
     const wantQty=existing[0].quantity+row.quantity;
-    const matched=observed.find(o=>o.id===existing[0].id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===wantQty&&o.platinum===row.price&&o.visible!==false);
+    const matched=observed.find(o=>o.id===existing[0].id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===wantQty&&o.platinum===row.price&&(o.rank??null)===wantRank&&(o.subtype??null)===wantSub&&o.visible!==false);
     if(matched){expected=observed;recordPosted(row);return {id:matched.id};}
     return null;
    }
    const expectedIds=new Set(expected.map(o=>o.id));
-   const created=observed.filter(o=>!expectedIds.has(o.id)&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===row.quantity&&o.platinum===row.price&&o.visible!==false);
+   const created=observed.filter(o=>!expectedIds.has(o.id)&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===row.quantity&&o.platinum===row.price&&(o.rank??null)===wantRank&&(o.subtype??null)===wantSub&&o.visible!==false);
    if(created.length===1){expected=observed;recordPosted(row);return {id:created[0].id};}
    return null;
   },write:async(row)=>{
-   const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId);
-   if(existing.length>1||existing.some(o=>o.rank!=null||o.subtype!=null||(o.perTrade??1)!==1||o.charges!=null||o.amberStars!=null||o.cyanStars!=null))throw Error('已有订单规格不明确 / Ambiguous existing order');
+   const wantRank=row.candidate.rank??null,wantSub=row.candidate.subtype??null;
+   const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId&&(o.rank??null)===wantRank&&(o.subtype??null)===wantSub);
+   if(existing.length>1||existing.some(o=>(o.perTrade??1)!==1||o.charges!=null||o.amberStars!=null||o.cyanStars!=null))throw Error('已有订单规格不明确 / Ambiguous existing order');
    const quantity=(existing[0]?.quantity??0)+row.quantity;if(quantity>9998)throw Error('订单总数量超过上限 / Quantity exceeds limit');
    const wasHidden=existing[0]?.visible===false;
-   const body=existing.length?{quantity,platinum:row.price,...(wasHidden?{visible:true}:{})}:{itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price,visible:true};
-   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:inventoryGuard,orders:expected});anyMutated=true;const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
+   const body=existing.length
+    ?{quantity,platinum:row.price,...(wasHidden?{visible:true}:{})}
+    :{itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price,visible:true,...(wantRank!=null?{rank:wantRank}:{}),...(wantSub!=null?{subtype:wantSub}:{})};
+   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:inventoryGuard,orders:expected});anyMutated=true;
+   const value=response.data as Partial<ListingOrder>&{id?:string}|null;
+   if(!value?.id||(existing[0]&&value.id!==existing[0].id))throw Error('订单回执无效 / Invalid receipt');
    const baseline=expected.filter(o=>o.id!==value.id);if(!existing.length&&baseline.length!==expected.length)throw Error('重复回执 / Duplicate receipt');
-   const observed=await read();
-   const confirmed=observed.find(o=>o.id===value.id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===quantity&&o.platinum===row.price&&o.visible!==false);
-   if(!confirmed)throw Error('回执后订单核对不一致 / Post-write mismatch');
-   expected=observed;
+   const directConfirmed=value.itemId===row.candidate.itemId&&value.type==='sell'&&value.quantity===quantity&&value.platinum===row.price&&(value.rank??null)===wantRank&&(value.subtype??null)===wantSub&&value.visible!==false;
+   if(directConfirmed){
+    const nextOrder:ListingOrder={
+     id:value.id,
+     itemId:row.candidate.itemId,
+     type:'sell',
+     quantity,
+     platinum:row.price!,
+     visible:true,
+     rank:value.rank??wantRank,
+     subtype:value.subtype??wantSub,
+     perTrade:value.perTrade??1,
+     charges:value.charges??null,
+     amberStars:value.amberStars??null,
+     cyanStars:value.cyanStars??null,
+    };
+    expected=existing.length?expected.map(o=>o.id===value.id?nextOrder:o):[...expected,nextOrder];
+   }else{
+    const observed=await read();
+    const confirmed=observed.find(o=>o.id===value.id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===quantity&&o.platinum===row.price&&(o.rank??null)===wantRank&&(o.subtype??null)===wantSub&&o.visible!==false);
+    if(!confirmed)throw Error('回执后订单核对不一致 / Post-write mismatch');
+    expected=observed;
+   }
    recordPosted(row);
    return {id:value.id};
   }});}catch(e){setError(String(e));}finally{if(anyMutated)void notifyMarketOrdersChanged({kind:'mutated',source:'inventory-listing'});latch.current=false;if(alive.current)setRunning(false);}
@@ -315,7 +367,15 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
  const postedTotalPlat=useMemo(()=>Object.values(postedByCandidate).reduce((sum,e)=>sum+e.quantity*e.price,0),[postedByCandidate]);
  const anyResultMutated=results.some(r=>r.state==='success'||r.state==='uncertain'||r.state==='sending');
  const runFinished=!running&&results.length>0&&anyResultMutated;
- const scopeOptions:readonly (readonly string[])[]=filteredIds?[['all',L('全部 Prime 库存','All Prime inventory')],['filtered',L('当前部件筛选','Current part filter')]]:[['all',L('全部 Prime 库存','All Prime inventory')]];
+ const scopeOptions:readonly (readonly string[])[]=[
+  ['all',L('Prime 套装与部件','Prime sets & parts')],
+  ...(filteredIds?[['filtered',L('当前部件筛选','Current part filter')] as const]:[]),
+  ['nonprime',L('非 Prime 套装与部件','Non-Prime sets & parts')],
+  ['mod',L('多余 MOD（零级散装 / 多余满级）','Excess Mods (loose R0 / extra max)')],
+  ['arcane',L('多余赋能（满级后富余）','Excess Arcanes (beyond 1 max)')],
+  ['relic',L('虚空遗物（按精炼度）','Void Relics (by refinement)')],
+  ['everything',L('全品类多余可售库存','All excess tradable inventory')],
+ ];
  const presetNames=Object.keys(presets);
  const marketReady=Boolean(session.connected&&session.verified);
  const modifiedConfig=!isDefaultConfig(options,protect);
@@ -801,7 +861,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
              </thead>
              <tbody>
               {visibleRows.map(r=>{
-               const existing=inputs!.orders.filter(o=>o.itemId===r.candidate.itemId&&o.type==='sell');
+               const existing=inputs!.orders.filter(o=>o.itemId===r.candidate.itemId&&o.type==='sell'&&(o.rank??null)===(r.candidate.rank??null)&&(o.subtype??null)===(r.candidate.subtype??null));
                const result=results.find(v=>v.id===r.candidate.id);
                const isSelected=selection?selection.has(r.candidate.id):candidateIdSet.has(r.candidate.id);
                const isActive=r.quantity>0;
@@ -814,7 +874,19 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
                const qtyValue=rowDraft?.quantity!==undefined?rowDraft.quantity:(overrides[r.candidate.id]?.quantity??r.quantity);
                const priceValue=rowDraft?.price!==undefined?rowDraft.price:(overrides[r.candidate.id]?.price??r.price??'');
                const parentId=inputs?.parentByCandidateId?.[r.candidate.id];
-               const thumbItem=(parentId?itemById.get(parentId):undefined)??itemById.get(r.candidate.id)??itemById.get(r.parts[0]?.id??'');
+               const baseThumb=(parentId?itemById.get(parentId):undefined)??(r.candidate.imageItemId?itemById.get(r.candidate.imageItemId):undefined)??itemById.get(r.candidate.id)??itemById.get(r.parts[0]?.id??'');
+               const thumbItem=r.candidate.imageOverride
+                ?(baseThumb?{...baseThumb,image:r.candidate.imageOverride}:({id:r.candidate.id,category:r.candidate.listingCategory??'component',image:r.candidate.imageOverride,imageUrl:r.candidate.imageOverride} as any))
+                :baseThumb;
+               const kindLabel=r.candidate.kind==='set'
+                ?L('套装','Set')
+                :r.candidate.listingCategory==='mod'
+                 ?'MOD'
+                 :r.candidate.listingCategory==='arcane'
+                  ?L('赋能','Arcane')
+                  :r.candidate.listingCategory==='relic'
+                   ?L('遗物','Relic')
+                   :L('部件','Part');
                const displayTitle=r.candidate.name||(r.candidate.kind==='part'?(inputs?.partLabels?.[r.candidate.id]??fallbackDescribe(r.candidate.id)):r.candidate.slug);
                return (
                 <tr key={r.candidate.id} className={(isActive?'is-active ':'is-skipped ')+(r.warnings.length?'has-warn':'')}>
@@ -841,7 +913,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
                     <div className="ibItemTitle">
                      <strong>{displayTitle}</strong>
                      <span className={'ibKindTag '+(r.candidate.kind==='set'?'is-set':'is-part')}>
-                      {r.candidate.kind==='set'?L('套装','Set'):L('部件','Part')}
+                      {kindLabel}
                      </span>
                     </div>
                     {r.parts.length>1&&(

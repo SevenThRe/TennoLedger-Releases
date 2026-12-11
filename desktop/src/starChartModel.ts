@@ -1079,7 +1079,7 @@ export function missionIconPath(kind: PlanetNodeKind, rawOrType: string): string
   if (kind === 'relic') return '/reference/ui/fissure.webp';
   if (kind === 'assassination') return '/reference/bounties/mission-assassination.png';
   const lower = rawOrType.toLowerCase();
-  if (lower.includes('assassination')) return '/reference/bounties/mission-assassination.png';
+  if (lower.includes('assassination') || lower.includes('assassinate')) return '/reference/bounties/mission-assassination.png';
   if (lower.includes('void cascade')) return '/reference/bounties/mission-void-cascade.png';
   if (lower.includes('void flood')) return '/reference/bounties/mission-void-flood.png';
   if (lower.includes('void armageddon')) return '/reference/bounties/mission-void-armageddon.png';
@@ -1123,7 +1123,7 @@ export function canonicalMissionBaseKey(nodeRaw: string): { baseLower: string; d
 function classifyMissionKind(nodeRaw: string, isRelic: boolean): PlanetNodeKind {
   if (isRelic) return 'relic';
   const raw = nodeRaw.toLowerCase();
-  if (raw.includes('assassination')) return 'assassination';
+  if (raw.includes('assassination') || raw.includes('assassinate')) return 'assassination';
   if (
     raw.includes('bounty') ||
     raw.includes('profit-taker') ||
@@ -1234,6 +1234,23 @@ export function isOriginStarChartWorldNode(
   return true;
 }
 
+const SOL_MISSION_TYPE_MAP: Readonly<Record<string, string>> = {
+  MT_ASSASSINATION: 'Assassination',
+  MT_ARENA: 'Arena',
+  MT_LANDSCAPE: 'Free Roam',
+  MT_OFFERING: 'Shrine Defense',
+  MT_ENDLESS_CAPTURE: 'Legacyte Harvest',
+  MT_ENDLESS_EXTERMINATION: 'Sanctuary Onslaught',
+  MT_PVPVE: 'Faceoff',
+  MT_DESCENT: 'Descent',
+  MT_PVP: 'Relay',
+};
+
+function normalizeSolMissionType(raw?: string): string {
+  if (!raw) return '';
+  return SOL_MISSION_TYPE_MAP[raw] ?? raw;
+}
+
 export function buildPlanetNodeMap3D(input: {
   planetKey: string;
   stops: readonly WorkflowStopNode[];
@@ -1342,7 +1359,7 @@ export function buildPlanetNodeMap3D(input: {
         p === planetKey ||
         (planetKey === 'Deimos' && (p === 'Entrati Labs' || p === 'Dark Refractory, Deimos'));
       if (!matchesPlanet) continue;
-      const mType = entry.missionType ?? '';
+      const mType = normalizeSolMissionType(entry.missionType);
       const lower = entry.name.toLowerCase();
       if (seen.has(lower)) continue;
       seen.add(lower);

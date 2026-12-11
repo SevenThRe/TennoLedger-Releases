@@ -42,6 +42,10 @@ test('shipped world-nodes.json covers official Chinese planet and open-world/Pro
  assert.equal(tr("Pluto/Fenton's Field (Skirmish)"),'冥王星/芬顿之地 (前哨战)');
  assert.equal(tr('Venus/Orb Vallis (Level 40 - 60 Orb Vallis Bounty)'),'金星/奥布山谷 (等级 40-60 奥布山谷赏金)');
  assert.equal(tr('Deimos/Cambion Drift (Level 40 - 50 Isolation Vault)'),'火卫二/魔胎之境 (等级 40-50 隔离库)');
+ assert.equal(tr('Eris/Jordas Golem Assassinate'),'阋神星/Jordas 魔像 刺杀');
+ assert.equal(tr('Jordas Golem Assassinate'),'Jordas 魔像 刺杀');
+ assert.equal(tr('Eris/Mutalist Alad V Assassinate'),'阋神星/异融 Alad V 刺杀');
+ assert.equal(tr('Venus/Orb Vallis (Exploiter Orb)'),'金星/奥布山谷 (剥削者圆蛛)');
  for(const [id,node] of Object.entries(shipped.nodes)){
   assert.equal(node.zh.includes('\uFFFD'),false,`Mojibake in world-nodes.json zh for ${id}`);
   assert.equal(node.planetZh.includes('\uFFFD'),false,`Mojibake in world-nodes.json planetZh for ${id}`);

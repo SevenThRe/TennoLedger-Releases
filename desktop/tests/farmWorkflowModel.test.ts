@@ -716,3 +716,86 @@ test('Origin System planets exclude all Railjack Proxima, PvP, defunct SC2.0, an
     }
   }
 });
+
+test('Atlas (Jordas Golem) and Mesa (Mutalist Alad V) route to Eris boss nodes on the 3D Star Chart', () => {
+  const worldNodes = JSON.parse(
+    readFileSync(new URL('../public/world-nodes.json', import.meta.url), 'utf8'),
+  );
+  const srcIdx = buildWorkflowSourceIndex({
+    resourceCatalog: null,
+    itemDetails: {
+      '/Lotus/Types/Recipes/WarframeRecipes/BrawlerHelmetComponent': {
+        drops: [{ location: 'Jordas Golem Assassinate, Rotation C', chance: 38.72 }],
+      },
+      '/Lotus/Types/Recipes/WarframeRecipes/GunslingerHelmetComponent': {
+        drops: [{ location: 'Mutalist Alad V Assassinate, Rotation C', chance: 38.72 }],
+      },
+      '/Lotus/Types/Recipes/WarframeRecipes/IronframeChassisComponent': {
+        drops: [{ location: 'Exploiter Orb', chance: 38.72 }],
+      },
+    },
+    mods: [],
+    relics: [],
+    snapshot: null,
+  });
+
+  const atlasOpt = srcIdx.optionsByItemId.get('/Lotus/Types/Recipes/WarframeRecipes/BrawlerHelmetComponent')?.[0];
+  assert.ok(atlasOpt);
+  assert.equal(atlasOpt.stationKey, 'planet:Eris');
+  assert.equal(atlasOpt.planetKey, 'Eris');
+  assert.equal(atlasOpt.nodeRaw, 'Eris/Jordas Golem Assassinate');
+  assert.equal(atlasOpt.rotation, 'C');
+
+  const mesaOpt = srcIdx.optionsByItemId.get('/Lotus/Types/Recipes/WarframeRecipes/GunslingerHelmetComponent')?.[0];
+  assert.ok(mesaOpt);
+  assert.equal(mesaOpt.stationKey, 'planet:Eris');
+  assert.equal(mesaOpt.nodeRaw, 'Eris/Mutalist Alad V Assassinate');
+
+  const hildrynOpt = srcIdx.optionsByItemId.get('/Lotus/Types/Recipes/WarframeRecipes/IronframeChassisComponent')?.[0];
+  assert.ok(hildrynOpt);
+  assert.equal(hildrynOpt.stationKey, 'planet:Venus');
+
+  const erisMap = buildPlanetNodeMap3D({
+    planetKey: 'Eris',
+    stops: [
+      {
+        id: 'stop:planet:Eris',
+        stationKey: 'planet:Eris',
+        kind: 'planet',
+        planetKey: 'Eris',
+        nameEn: 'Eris',
+        nameZh: '阋神星',
+        missions: [
+          {
+            key: 'eris-jordas',
+            nodeRaw: 'Eris/Jordas Golem Assassinate',
+            rotation: 'C',
+            isPlanetPool: false,
+            itemIds: ['/Lotus/Types/Recipes/WarframeRecipes/BrawlerHelmetBlueprint'],
+            bestChance: 38.72,
+            relicName: null,
+            relicOwnedCount: null,
+          },
+        ],
+        itemIds: ['/Lotus/Types/Recipes/WarframeRecipes/BrawlerHelmetBlueprint'],
+        goalIds: ['/Lotus/Powersuits/Brawler/Brawler'],
+        checkedCount: 0,
+        allChecked: false,
+      },
+    ],
+    worldNodes,
+    checkedSet: new Set(),
+  });
+
+  const jordasNode = erisMap.nodes.find(n => n.solId === 'SolNode701');
+  assert.ok(jordasNode, 'Eris should match SolNode701 for Jordas Golem Assassinate');
+  assert.equal(jordasNode.active, true);
+  assert.equal(jordasNode.kind, 'assassination');
+  assert.equal(jordasNode.missionType, 'Assassination');
+  assert.equal(jordasNode.minLevel, 32);
+  assert.equal(jordasNode.maxLevel, 34);
+  assert.equal(
+    missionIconPath(jordasNode.kind, jordasNode.nameRaw),
+    '/reference/bounties/mission-assassination.png',
+  );
+});

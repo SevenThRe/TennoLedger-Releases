@@ -293,7 +293,7 @@ export const PLANET_DEFS: readonly PlanetDef[] = [
   { key: 'Zariman', en: 'Zariman', zh: '扎里曼', aliases: ['zariman', '扎里曼'] },
   { key: 'Entrati Labs', en: 'Entrati Labs', zh: '英择谛实验室', aliases: ['entrati labs', '英择谛实验室', 'sanctum anatomica', '解剖圣所', 'albrecht'] },
   { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程', "kullervo's hold", 'kullervo', 'archarbor', 'orowyrm', '库勒沃', '阿克港'] },
-  { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', '霍瓦尼亚', '1999'] },
+  { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', 'höllvania', '霍瓦尼亚', '1999', 'wf1999'] },
   { key: 'Veil', en: 'Railjack · Proxima', zh: '九重天 · 比邻星', aliases: ['veil', 'veil proxima', 'proxima', '面纱比邻星', '比邻星', 'railjack', '九重天'] },
 ];
 
@@ -421,6 +421,17 @@ export function isRailjackLocation(rawLocation: string): boolean {
   return nodeBase.length > 0 && RAILJACK_NODE_NAMES.has(nodeBase);
 }
 
+const STANDALONE_STAR_CHART_NODES: Readonly<Record<string, { planetKey: string; nodeRaw: string }>> = {
+  'jordas golem assassinate': { planetKey: 'Eris', nodeRaw: 'Eris/Jordas Golem Assassinate' },
+  'jordas golem': { planetKey: 'Eris', nodeRaw: 'Eris/Jordas Golem Assassinate' },
+  'j3 jordas golem': { planetKey: 'Eris', nodeRaw: 'Eris/Jordas Golem Assassinate' },
+  'mutalist alad v assassinate': { planetKey: 'Eris', nodeRaw: 'Eris/Mutalist Alad V Assassinate' },
+  'mutalist alad v': { planetKey: 'Eris', nodeRaw: 'Eris/Mutalist Alad V Assassinate' },
+  'exploiter orb': { planetKey: 'Venus', nodeRaw: 'Venus/Orb Vallis (Exploiter Orb)' },
+  'vay hek frequency triangulator': { planetKey: 'Earth', nodeRaw: 'Earth/Oro (Assassination)' },
+  'orokin derelict assassinate': { planetKey: 'Deimos', nodeRaw: 'Deimos/Magnacidium (Assassination)' },
+};
+
 function parseDropPlanetAndNode(rawLocation: string): {
   planetKey: string | null;
   nodeRaw: string;
@@ -438,6 +449,11 @@ function parseDropPlanetAndNode(rawLocation: string): {
   // never onto Origin System planets (Earth/Venus/Saturn/Neptune/Pluto).
   if (isRailjackLocation(loc)) {
     return { planetKey: 'Veil', nodeRaw: loc, rotation };
+  }
+
+  const standaloneNode = STANDALONE_STAR_CHART_NODES[loc.toLowerCase()];
+  if (standaloneNode) {
+    return { planetKey: standaloneNode.planetKey, nodeRaw: standaloneNode.nodeRaw, rotation };
   }
 
   const slashIdx = loc.indexOf('/');

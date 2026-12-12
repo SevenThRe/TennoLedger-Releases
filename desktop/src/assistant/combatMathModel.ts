@@ -140,6 +140,9 @@ const CANONICAL_ELEMENT_NAMES: Readonly<Record<string, string>> = {
   gas: 'Gas',
   void: 'Void',
   tau: 'Tau',
+  bind: 'Bind',
+  marrow: 'Marrow',
+  rend: 'Rend',
 };
 
 function normalizeDamageTypeName(raw: string): string {

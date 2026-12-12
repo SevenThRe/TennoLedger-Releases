@@ -883,7 +883,7 @@ mod tests {
                 .unwrap();
         }
         let s = service.snapshot().unwrap();
-        assert_eq!(s["coverage"]["required"], 603);
+        assert_eq!(s["coverage"]["required"], 614);
         assert_eq!(s["coverage"]["missingCatalog"], 1);
         assert_eq!(s["coverage"]["complete"], false);
         drop(service);

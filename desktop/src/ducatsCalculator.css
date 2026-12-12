@@ -1,0 +1,1166 @@
+.ducatsWorkspace {
+  --dc-border: var(--theme-border, var(--ui-line, rgba(255, 255, 255, 0.12)));
+  --dc-border-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  --dc-accent: var(--color-tab-lighter, #b59dff);
+  --dc-accent-fill: var(--color-tab-active, #5923cb);
+  --dc-accent-hover: var(--color-tab-hover, #6948c4);
+  --dc-ducat-gold: var(--ui-warning, #e8c468);
+
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 24px;
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dcTopStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.dcSourceGroup,
+.dcTopActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dcSourceBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-navigation-hover);
+}
+
+.dcSourceBadge img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.dcSourceBadge.is-live {
+  border-color: color-mix(in srgb, var(--color-buy-active, var(--ui-success, #6ee7b7)) 48%, var(--dc-border));
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 28%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dcSourceBadge time {
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcWindowToggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  gap: 2px;
+}
+
+.dcWindowToggle button {
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.dcWindowToggle button:hover:not([aria-pressed='true']) {
+  background: var(--color-card-hover);
+  color: var(--color-text);
+}
+
+.dcWindowToggle button[aria-pressed='true'] {
+  background: var(--dc-accent-fill);
+  border-color: color-mix(in srgb, var(--dc-accent) 45%, transparent);
+  color: var(--color-text-bg, #fff);
+  font-weight: 500;
+}
+
+.dcErrorHint {
+  font-size: 11.5px;
+  color: var(--ui-warning, #f2d594);
+}
+
+.dcGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-1));
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcGhostBtn img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.dcGhostBtn:hover:not(:disabled) {
+  background: var(--color-card-hover);
+  border-color: var(--dc-accent);
+}
+
+.dcGhostBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dcPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dc-accent) 50%, var(--dc-border-strong));
+  background: color-mix(in srgb, var(--dc-accent-fill) 86%, var(--color-bg-2));
+  color: var(--color-text-bg, #fff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, transform 110ms ease;
+}
+
+.dcPrimaryBtn img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.dcPrimaryBtn:hover:not(:disabled) {
+  background: var(--dc-accent-hover);
+  border-color: var(--dc-accent);
+}
+
+.dcPrimaryBtn:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale, 0.975));
+}
+
+.dcPrimaryBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dcPrimaryBtn.is-copied,
+.dcPrimaryBtn.is-active-hud {
+  border-color: var(--dc-accent);
+  background: var(--dc-accent-fill);
+  color: var(--color-text-bg, #fff);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text-bg, #fff) 18%, transparent);
+}
+
+.dcSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dcStatCard {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-2));
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dcStatCard:hover {
+  background: var(--color-card-hover);
+}
+
+.dcStatCard.is-ducats {
+  border-color: color-mix(in srgb, var(--dc-accent) 52%, var(--dc-border));
+  background: color-mix(in srgb, var(--dc-accent-fill) 16%, var(--color-card, var(--color-bg-2)));
+}
+
+.dcStatHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--color-navigation-hover);
+}
+
+.dcStatHead img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+.dcStatValue {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  color: var(--color-text);
+}
+
+.dcStatCard.is-ducats .dcStatValue {
+  color: var(--dc-accent);
+}
+
+.dcStatValue em {
+  font-style: normal;
+  font-size: 12.5px;
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+.dcStatSub {
+  font-size: 11px;
+  color: var(--color-navigation-hover);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dcProgressTrack {
+  margin-top: 4px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-bg-1);
+  overflow: hidden;
+}
+
+.dcProgressFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--dc-accent-fill), var(--dc-accent));
+  transition: width 180ms ease;
+}
+
+.dcProgressFill.is-done {
+  background: linear-gradient(
+    90deg,
+    var(--color-buy, #1c8058),
+    var(--color-buy-active, var(--ui-success, #6ee7b7))
+  );
+}
+
+.dcBaroSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dc-accent) 38%, var(--dc-border));
+  background: color-mix(in srgb, var(--dc-accent-fill) 10%, var(--color-card, var(--color-bg-2)));
+}
+
+.dcBaroBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.dcBaroInfo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcBaroInfo img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.dcBaroInfo span {
+  color: var(--dc-accent);
+  font-weight: 600;
+}
+
+.dcBaroInfo small {
+  color: var(--color-navigation-hover);
+  font-size: 11.5px;
+}
+
+.dcBaroActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dcBaroFillBtn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dc-accent) 50%, var(--dc-border-strong));
+  background: color-mix(in srgb, var(--dc-accent-fill) 86%, var(--color-bg-2));
+  color: var(--color-text-bg, #fff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcBaroFillBtn:hover:not(:disabled) {
+  background: var(--dc-accent-hover);
+  border-color: var(--dc-accent);
+}
+
+.dcBaroFillBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dcBaroDrawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dc-border);
+}
+
+.dcBaroQuickRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dcBaroQuickRow button {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.dcBaroQuickRow button:hover {
+  background: var(--color-card-hover);
+  color: var(--color-text);
+  border-color: var(--dc-accent);
+}
+
+.dcBaroGoodsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 6px;
+}
+
+.dcBaroGoodChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcBaroGoodChip:hover {
+  background: var(--color-card-hover);
+}
+
+.dcBaroGoodChip.is-selected {
+  border-color: var(--dc-accent);
+  background: color-mix(in srgb, var(--dc-accent-fill) 22%, var(--color-card-active, var(--color-bg-1)));
+}
+
+.dcBaroGoodChip.is-owned:not(.is-selected) {
+  opacity: 0.65;
+}
+
+.dcBaroGoodArt {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--color-bg-2);
+  border: 1px solid var(--dc-border);
+  display: grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+}
+
+.dcBaroGoodArt img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+
+.dcBaroGoodCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dcBaroGoodCopy strong {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dcBaroGoodCopy small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-navigation-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcBaroGoodCopy small img {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+}
+
+.dcBaroUpcomingPill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-1));
+  color: var(--color-navigation-hover);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcBaroUpcomingPill img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.dcTargetRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.dcTargetInputWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--color-navigation-hover);
+}
+
+.dcTargetInputWrap input {
+  width: 132px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-3, var(--color-bg-1));
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcTargetInputWrap input:focus {
+  outline: none;
+  border-color: var(--dc-accent);
+}
+
+.dcPresetGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dcPresetGroup button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-1));
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.dcPresetGroup button:hover {
+  background: var(--color-card-hover);
+  color: var(--color-text);
+  border-color: var(--dc-border-strong);
+}
+
+.dcPresetGroup button.is-active {
+  background: var(--dc-accent-fill);
+  border-color: color-mix(in srgb, var(--dc-accent) 55%, transparent);
+  color: var(--color-text-bg, #fff);
+  font-weight: 500;
+}
+
+.dcResetOverrideBtn {
+  border-color: var(--dc-accent) !important;
+  color: var(--color-text) !important;
+}
+
+.dcRulesBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-1));
+}
+
+.dcSwitchGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.dcSwitchChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dcSwitchChip input[type='checkbox'][role='switch'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-border-strong);
+  background: var(--color-bg-1);
+  position: relative;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.dcSwitchChip input[type='checkbox'][role='switch']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--color-navigation-hover);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.dcSwitchChip input[type='checkbox'][role='switch']:checked {
+  background: var(--dc-accent-fill);
+  border-color: var(--dc-accent);
+}
+
+.dcSwitchChip input[type='checkbox'][role='switch']:checked::after {
+  transform: translateX(13px);
+  background: var(--color-text-bg, #fff);
+}
+
+.dcNumericRules {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dcNumField {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--color-navigation-hover);
+}
+
+.dcNumField input {
+  width: 58px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-3, var(--color-bg-1));
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcNumField input:focus {
+  outline: none;
+  border-color: var(--dc-accent);
+}
+
+.dcNumField em {
+  font-style: normal;
+  font-size: 11.5px;
+}
+
+.dcTableToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.dcTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+}
+
+.dcTabBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dcTabBtn:hover:not(.is-selected) {
+  background: var(--color-card-hover);
+  color: var(--color-text);
+}
+
+.dcTabBtn.is-selected {
+  color: var(--color-text-bg, var(--color-text));
+  font-weight: 500;
+}
+
+.dcTabBtn b {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcTableActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dcSortBox {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  overflow: visible;
+}
+
+.dcSortBox > button {
+  border: 0;
+  background: transparent;
+  padding: 0 8px;
+  color: var(--color-navigation-hover);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.dcSortBox > button:hover {
+  color: var(--color-text);
+}
+
+.dcSortBox > .themeSelectTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px 0 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  background: transparent;
+}
+
+.dcTableWrap {
+  border-radius: 10px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  overflow: hidden;
+}
+
+.dcTableHead,
+.dcRow {
+  display: grid;
+  grid-template-columns: 36px minmax(200px, 1.8fr) 76px 96px 124px 104px 168px;
+  align-items: center;
+  gap: 10px;
+}
+
+.dcTableHead {
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--color-card, var(--color-bg-2)) 65%, var(--color-bg-1));
+  border-bottom: 1px solid var(--dc-border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-navigation-hover);
+}
+
+.dcTableHead .is-num {
+  text-align: right;
+}
+
+.dcTableBody {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+}
+
+.dcRow {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-card, var(--color-bg-2));
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcRow:hover {
+  background: var(--color-card-hover);
+  border-color: color-mix(in srgb, var(--dc-accent) 42%, var(--dc-border-strong));
+}
+
+.dcRow.is-picked {
+  border-color: color-mix(in srgb, var(--dc-accent) 52%, var(--dc-border));
+  background: color-mix(in srgb, var(--dc-accent-fill) 13%, var(--color-card, var(--color-bg-2)));
+}
+
+.dcRow.is-reserved {
+  opacity: 0.68;
+}
+
+.dcRankCell {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-navigation-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcItemCell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dcItemArt {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background: var(--color-bg-1);
+  border: 1px solid var(--dc-border);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: none;
+}
+
+.dcItemArt img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.dcItemMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dcItemNameBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.dcItemNameBtn > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dcItemNameBtn:hover > span {
+  color: var(--dc-accent);
+}
+
+.dcCopiedTag {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 45%, var(--color-bg-1));
+  border: 1px solid color-mix(in srgb, var(--color-buy-active, var(--ui-success, #6ee7b7)) 55%, var(--dc-border));
+  color: var(--color-text);
+  flex: none;
+}
+
+.dcBadges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dcBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-navigation-hover);
+}
+
+.dcBadge img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+}
+
+.dcBadge.is-vaulted {
+  border-color: color-mix(in srgb, var(--ui-warning, #e8c468) 45%, var(--dc-border));
+  color: var(--ui-warning, #e8c468);
+}
+
+.dcBadge.is-fav {
+  border-color: color-mix(in srgb, var(--dc-accent) 48%, var(--dc-border));
+  color: var(--dc-accent);
+}
+
+.dcBadge.is-wm {
+  border-color: color-mix(in srgb, var(--dc-accent) 40%, var(--dc-border));
+  background: color-mix(in srgb, var(--dc-accent-fill) 16%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dcNumCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcNumCell img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+.dcNumCell.is-ducat strong {
+  color: var(--dc-ducat-gold);
+}
+
+.dcNumCell small {
+  font-size: 11px;
+  color: var(--color-navigation-hover);
+}
+
+.dcMuted {
+  color: var(--color-navigation-hover);
+  opacity: 0.6;
+}
+
+.dcRatioCell {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dcRatioStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.dcTierPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--dc-border);
+}
+
+.dcTierPill small {
+  font-size: 10.5px;
+  opacity: 0.88;
+}
+
+.dcTierPill.is-best {
+  border-color: color-mix(in srgb, var(--color-buy-active, var(--ui-success, #6ee7b7)) 55%, var(--dc-border));
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 38%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dcTierPill.is-good {
+  border-color: color-mix(in srgb, var(--dc-accent) 52%, var(--dc-border));
+  background: color-mix(in srgb, var(--dc-accent-fill) 24%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dcTierPill.is-fair {
+  border-color: var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-text);
+}
+
+.dcTierPill.is-keep {
+  border-color: color-mix(in srgb, var(--color-sell-active, var(--ui-danger, #ffb8bb)) 55%, var(--dc-border));
+  background: color-mix(in srgb, var(--color-sell, #512939) 38%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dcSellPlatBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--dc-accent) 45%, var(--dc-border));
+  background: var(--color-card-active, var(--color-bg-1));
+  color: var(--color-text);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcSellPlatBtn:hover {
+  background: var(--dc-accent-fill);
+  border-color: var(--dc-accent);
+  color: var(--color-text-bg, #fff);
+}
+
+.dcSellPlatBtn img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+}
+
+.dcStockCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.dcStockCell strong {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.dcStockCell em {
+  font-style: normal;
+  color: var(--ui-success, #6ee7b7);
+  font-weight: 600;
+}
+
+.dcStockCell small {
+  font-size: 10.5px;
+  color: var(--color-navigation-hover);
+}
+
+.dcQtyCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.dcStepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dcStepper button {
+  height: 26px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-1);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dcStepper button:hover:not(:disabled) {
+  background: var(--color-card-hover);
+  border-color: var(--dc-accent);
+}
+
+.dcStepper button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dcStepper input {
+  width: 42px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--dc-border);
+  background: var(--color-bg-3, var(--color-bg-1));
+  color: var(--color-text);
+  text-align: center;
+  font: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcStepper .dcMaxBtn {
+  font-size: 11px;
+  padding: 0 7px;
+  color: var(--dc-accent);
+  border-color: color-mix(in srgb, var(--dc-accent) 42%, var(--dc-border));
+}
+
+.dcRowSubtotal {
+  font-size: 11px;
+  color: var(--dc-accent);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 42px 16px;
+  color: var(--color-navigation-hover);
+}
+
+.dcEmpty img {
+  width: 32px;
+  height: 32px;
+  opacity: 0.55;
+}
+
+.dcEmpty p {
+  margin: 0;
+  font-size: 13px;
+}
+
+@container collection-main (max-width: 860px) {
+  .dcSummaryGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dcTableHead,
+  .dcRow {
+    grid-template-columns: 28px minmax(150px, 1.5fr) 62px 76px 104px 80px 144px;
+    gap: 6px;
+  }
+}

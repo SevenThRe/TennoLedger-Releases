@@ -132,7 +132,7 @@ pub fn scan(pid: u32, cancelled: impl Fn() -> bool) -> Result<Vec<Candidate>, St
         if handle.0.is_null() {
             return Err("access-denied".into());
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut found = Vec::new();
         let mut buffer = Candidate(vec![0u8; 1024 * 1024 + 256]);
         'phases: for phase in 0..2 {
@@ -207,6 +207,9 @@ pub fn scan(pid: u32, cancelled: impl Fn() -> bool) -> Result<Vec<Candidate>, St
                     }
                 }
             }
+            if phase == 0 && !found.is_empty() {
+                break;
+            }
         }
         found.sort_by(|a, b| b.1.cmp(&a.1));
         Ok(found
@@ -262,6 +265,20 @@ mod tests {
         assert_eq!(
             scan_with_consent(0, false, || true).err().unwrap(),
             "helper-cancelled"
+        );
+    }
+
+    #[test]
+    fn parses_update45_query_with_ct_and_session_id_even_with_single_occurrence() {
+        let payload = b"GET /api/inventory.php?accountId=0123456789abcdef01234567&nonce=1234567890&ct=abc&sessionId=0123456789abcdef01234567 HTTP/1.1\r\n";
+        let mut found = Vec::new();
+        let mut last = None;
+        collect(payload, 0, &mut last, &mut found);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, 1);
+        assert_eq!(
+            found[0].0.bytes(),
+            b"?accountId=0123456789abcdef01234567&nonce=1234567890"
         );
     }
 }

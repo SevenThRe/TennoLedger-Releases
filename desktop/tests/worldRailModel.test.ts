@@ -58,3 +58,12 @@ test('WorldRail stays expanded by default on foundry, mastery, inventory, and ro
  assert.equal(readWorldRailCollapsed(storage,'rivens'),false);
  assert.equal(store.has(WORLD_RAIL_COLLAPSED_KEY),false);
 });
+test('CollectionWorldLayout eagerly imports world.css before foundryLayout.css so grid layout loads at startup',()=>{
+ const layoutSrc=readFileSync(new URL('../src/CollectionWorldLayout.tsx',import.meta.url),'utf8');
+ const worldCssPos=layoutSrc.indexOf("import './world.css';");
+ const foundryCssPos=layoutSrc.indexOf("import './foundryLayout.css';");
+ assert.ok(worldCssPos>=0,'CollectionWorldLayout must eagerly import ./world.css');
+ assert.ok(foundryCssPos>worldCssPos,'./world.css must load before ./foundryLayout.css');
+ const worldCss=readFileSync(new URL('../src/world.css',import.meta.url),'utf8');
+ assert.match(worldCss,/\.collectionWorldLayout\{display:grid;grid-template-columns:minmax\(0,1fr\) 332px/);
+});

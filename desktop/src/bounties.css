@@ -261,6 +261,27 @@
 .bountyStageTick{height:6px;border-radius:3px;overflow:hidden;background:rgba(255,255,255,.07)}
 .bountyStageTick>span{display:block;height:100%;background:var(--bounty-accent);border-radius:inherit}
 
+.bountyStageOddsPanel{display:flex;flex-direction:column;gap:7px;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.02)}
+.bountyStageOddsHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bountyStageOddsLabel{font-size:11px;font-weight:600;color:var(--bounty-muted);letter-spacing:.02em}
+.bountyStageRiskPill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bountyStageRiskPill.safe{background:rgba(76,204,138,.14);border:1px solid rgba(76,204,138,.34);color:#8ce8b8}
+.bountyStageRiskPill.slow{background:rgba(240,164,74,.14);border:1px solid rgba(240,164,74,.36);color:#f5c37e}
+.bountyStageOddsList{display:flex;flex-wrap:wrap;gap:5px}
+.bountyStageOddChip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;font-size:11px;line-height:1.35;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.035);color:var(--color-text)}
+.bountyStageOddChip.compact{padding:1px 6px;font-size:10.5px;gap:4px}
+.bountyStageOddChip.pace-slow{border-color:rgba(240,164,74,.34);background:rgba(240,164,74,.1);color:#f7cf97}
+.bountyStageOddChip.pace-medium{border-color:rgba(152,184,255,.22);background:rgba(152,184,255,.07);color:#d7e3ff}
+.bountyStageOddChip.pace-fast{border-color:rgba(76,204,138,.26);background:rgba(76,204,138,.08);color:#b7f0d2}
+.bountyStagePaceDot{width:6px;height:6px;border-radius:50%;flex:none}
+.bountyStagePaceDot.slow{background:#f0a44a}
+.bountyStagePaceDot.medium{background:#8eaef7}
+.bountyStagePaceDot.fast{background:#4ccc8a}
+.bountyStageOddName{white-space:nowrap}
+.bountyStageOddPct{font-variant-numeric:tabular-nums;font-weight:600;opacity:.92}
+.bountyStageFinalTag{font-style:normal;font-size:9.5px;font-weight:600;padding:0 4px;border-radius:3px;background:rgba(255,255,255,.12);color:inherit}
+.bountyRecStageOdds{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+
 .bountyRarityGroups{display:flex;flex-direction:column;gap:4px}
 .bountyRaritySection{padding:8px 0 4px;border-top:1px solid rgba(255,255,255,.06)}
 .bountyRaritySection:first-child{border-top:0;padding-top:2px}

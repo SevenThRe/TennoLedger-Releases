@@ -22,6 +22,43 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.27',
+  subtitle:{
+   zh:'库存杜卡德计算器与置顶「兑换助手」小窗、WM 实时推荐与虚空商人缺口联动、U45 图鉴/星图/赏金阶段概率更新及三层行情同步与订单价格锁',
+   en:'Inventory Ducats Calculator & always-on-top Kiosk HUD, WM Ducanator & Baro deficit sync, U45 catalog/Tau nodes/bounty stage odds, 3-tier Market Edge sync, and order price locks',
+  },
+  sections:[
+   {
+    id:'ducats-calculator-and-kiosk-hud',
+    title:{zh:'库存杜卡德计算器与置顶「兑换助手」小窗',en:'Inventory Ducats Calculator & Kiosk HUD'},
+    items:[
+     {
+      zh:'库存页新增「杜卡德」分类，直连 Warframe Market 实时杜卡德推荐（近 1 小时 / 近 24 小时），结合制造预留、已挂单、完整套装、收藏与入库保护规则智能排序并按目标配单；低性价比部件支持一键联动右侧交易栏转售白金。',
+      en:'Added an inline "Ducats" tab in Inventory powered by live Warframe Market Ducanator data (1h / 24h), smart reserve rules (crafting, listed orders, full sets, favorites, vaulted), optimal target allocation, and one-click WM trade sidebar linkage for high-plat parts.',
+     },
+     {
+      zh:'新增联动虚空商人（Baro Ki’Teer）当期货单自动计算未拥有商品杜卡德缺口，以及全主题自适应的置顶「兑换助手」玻璃小窗（自动逐条复制游戏内中/英文搜索词、大号数量提示与实时库存差值自动核销）。',
+      en:'Added live Baro Ki’Teer manifest deficit calculation and a 22-slot theme-adaptive always-on-top Kiosk HUD that auto-copies each item’s Chinese/English in-game search keyword step-by-step and auto-reconciles sold parts from live inventory snapshots.',
+     },
+    ],
+   },
+   {
+    id:'u45-world-bounties-and-market',
+    title:{zh:'U45 图鉴与星图同步、赏金长阶段概率及市场增强',en:'U45 Catalog & Tau Sync, Bounty Stage Odds & Market Upgrades'},
+    items:[
+     {
+      zh:'同步 U45 新增 Prime 与装备/资源图鉴、Tau 星域全能裂缝节点与动态集团每日声望上限，并在赏金面板新增各任务阶段出现概率与长阶段风险评估。',
+      en:'Synced Update 45 Prime/equipment/resource catalogs, Tau Omnia fissure nodes, and dynamic syndicate daily standing keys, plus added per-stage encounter probabilities and slow-stage risk indicators in Bounties.',
+     },
+     {
+      zh:'市场模块新增自建 Market Edge 三层行情同步、订单单价锁与偏离保护、非阻塞堆叠式通知以及 Ordis Sentinel / Daklo Rive 伴侣视觉升级。',
+      en:'Added 3-tier Market Edge price sync, per-order price locks and drop guards, non-blocking stacked toasts, and upgraded Ordis Sentinel & Cephalon Daklo Rive companion visuals.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.26',
   subtitle:{
    zh:'自动更新代理/直连自动分流与多链路容灾、自定义 AI 接口路径自动规范化与模型列表解析增强',

@@ -79,6 +79,10 @@ const SCAN_CODE_TABLE:Record<string,{status:LocalizedPair;hint:LocalizedPair}>={
   status:['安全模式（仅画面识别）','Safe mode (OCR only)'],
   hint:['当前已启用库存安全模式，已暂停自动读取游戏内存库存；仅保留画面识别功能。','Inventory safe mode is active; live memory inventory reads are paused and only OCR screen recognition is enabled.'],
  },
+ 'memory-scan-consent-required':{
+  status:['需要允许只读内存扫描回退','Read-only memory scan fallback required'],
+  hint:['外部采集助手未匹配到新版本游戏会话；请在设置中开启「允许会话失效时回退只读内存扫描」后重试。','External helper could not match the updated game session; enable "Allow read-only memory-scan fallback" in Settings and retry.'],
+ },
  'waiting-data':{
   status:['等待游戏数据','Waiting for game data'],
   hint:['等待读取 Warframe 账户数据，请启动游戏或点击立即同步。','Waiting to read Warframe account data; start the game or click Sync now.'],

@@ -66,6 +66,7 @@ mod semantic_embed;
 mod assistant_sessions;
 mod ordis_tool_store;
 mod todo_hud;
+mod ducats_hud;
 mod audio_session;
 mod ordis_voice_sidecar;
 mod window_capture;
@@ -825,6 +826,22 @@ fn main() {
                     }
                     _ => {}
                 }
+            } else if window.label() == ducats_hud::DUCATS_HUD_WINDOW_LABEL {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = window
+                            .app_handle()
+                            .emit("ducats-hud-state", serde_json::json!({ "open": false }));
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        let _ = window
+                            .app_handle()
+                            .emit("ducats-hud-state", serde_json::json!({ "open": false }));
+                    }
+                    _ => {}
+                }
             } else if window.label() == ordis_float::ORDIS_WINDOW_LABEL {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -1166,6 +1183,9 @@ fn main() {
             todo_hud::todo_hud_is_open,
             todo_hud::todo_hud_hotkey_status,
             todo_hud::todo_hud_set_hotkey,
+            ducats_hud::ducats_hud_open,
+            ducats_hud::ducats_hud_hide,
+            ducats_hud::ducats_hud_is_open,
             ordis_float::ordis_float_show,
             ordis_float::ordis_float_hide,
             ordis_float::ordis_float_geometry,

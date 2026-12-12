@@ -294,6 +294,7 @@ export const PLANET_DEFS: readonly PlanetDef[] = [
   { key: 'Entrati Labs', en: 'Entrati Labs', zh: '英择谛实验室', aliases: ['entrati labs', '英择谛实验室', 'sanctum anatomica', '解剖圣所', 'albrecht'] },
   { key: 'Duviri', en: 'Duviri', zh: '双衍王境', aliases: ['duviri', '双衍王境', '双衍历程', "kullervo's hold", 'kullervo', 'archarbor', 'orowyrm', '库勒沃', '阿克港'] },
   { key: 'Hollvania', en: 'Hollvania', zh: '霍瓦尼亚', aliases: ['hollvania', 'höllvania', '霍瓦尼亚', '1999', 'wf1999'] },
+  { key: 'Tau', en: 'Tau', zh: 'Tau 星系', aliases: ['tau', 'fornax', 'perita', '熔城', '佩里塔'] },
   { key: 'Veil', en: 'Railjack · Proxima', zh: '九重天 · 比邻星', aliases: ['veil', 'veil proxima', 'proxima', '面纱比邻星', '比邻星', 'railjack', '九重天'] },
 ];
 

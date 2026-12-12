@@ -903,8 +903,28 @@ pub fn from_value(
             let Some(tag) = a["Tag"].as_str().filter(|s|!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')) else {continue;};
             standing.affiliations.push(crate::collection::SyndicateStanding { tag:tag.into(), rank:a["Title"].as_i64().and_then(|r|i32::try_from(r).ok()).filter(|r|(-2..=10000).contains(r)), standing:a["Standing"].as_i64().filter(|n|(-1_000_000..=1_000_000_000).contains(n)) });
         }
-        for key in ["DailyAffiliation","DailyAffiliationPvp","DailyAffiliationLibrary","DailyAffiliationCetus","DailyAffiliationQuills","DailyAffiliationSolaris","DailyAffiliationVentkids","DailyAffiliationVox","DailyAffiliationEntrati","DailyAffiliationNecraloid","DailyAffiliationZariman","DailyAffiliationKahl","DailyAffiliationCavia","DailyAffiliationHex"] {
-            if let Some(n)=value[key].as_u64().filter(|n|*n<=1_000_000) {standing.daily_remaining.insert(key.into(),n);}
+        if let Some(obj) = value.as_object() {
+            let mut daily_entries: Vec<(&String, u64)> = obj
+                .iter()
+                .filter_map(|(key, val)| {
+                    if key.starts_with("DailyAffiliation")
+                        && key.len() <= 64
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        val.as_u64()
+                            .filter(|n| *n <= 1_000_000)
+                            .map(|n| (key, n))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            daily_entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (key, n) in daily_entries.into_iter().take(32) {
+                standing.daily_remaining.insert(key.clone(), n);
+            }
         }
         out.standing=Some(standing);
     }
@@ -2131,5 +2151,38 @@ mod progenitor_bonus_tests {
         assert_eq!(snap.ranks.get(sirocco).copied(), Some(30));
         assert_eq!(snap.ranks.get(mote_prism).copied(), Some(30));
         assert_eq!(snap.ranks.get(raplak).copied(), Some(30));
+    }
+
+    #[test]
+    fn dynamic_daily_affiliation_keys_include_tau_and_respect_bounds() {
+        let cat = crate::collection::catalog().unwrap();
+        let mut v = json!({
+            "LastInventorySync": {"$oid": "650000000000000000000000"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "PlayerLevel": 12,
+            "RegularCredits": 8000
+        });
+        v["Affiliations"] = json!([
+            {"Tag": "TauFornaxSyndicate", "Title": 2, "Standing": 25000},
+            {"Tag": "HighMoonSyndicate", "Title": 1, "Standing": 5000}
+        ]);
+        v["DailyAffiliationTauFornax"] = json!(18000);
+        v["DailyAffiliationHighMoon"] = json!(22500);
+        v["DailyAffiliationInvalidNeg"] = json!(-1);
+        v["DailyAffiliationOverCap"] = json!(1_000_001);
+        v["DailyAffiliationBad$Char"] = json!(500);
+        let out = from_value(&v, &cat, None, "warframe-api-helper", "2026-12-11T10:00:00Z").unwrap();
+        let standing = out.standing.as_ref().expect("standing snapshot");
+        assert_eq!(standing.daily_remaining.get("DailyAffiliationTauFornax"), Some(&18000));
+        assert_eq!(standing.daily_remaining.get("DailyAffiliationHighMoon"), Some(&22500));
+        assert!(!standing.daily_remaining.contains_key("DailyAffiliationInvalidNeg"));
+        assert!(!standing.daily_remaining.contains_key("DailyAffiliationOverCap"));
+        assert!(!standing.daily_remaining.contains_key("DailyAffiliationBad$Char"));
+        crate::collection::validate(&out, &cat).unwrap();
     }
 }

@@ -409,6 +409,8 @@ export function normalizeStarChartPlanetKey(planetKey: string | null): string | 
   if (!planetKey) return null;
   // In Warframe, Sanctum Anatomica / Entrati Labs lives inside Deimos
   if (planetKey === 'Entrati Labs') return 'Deimos';
+  if (planetKey === 'Eris Mortem') return 'Eris';
+  if (planetKey === 'FORNAX' || planetKey === 'Fornax' || planetKey === 'Perita') return 'Tau';
   return planetKey;
 }
 
@@ -522,7 +524,9 @@ export function planetLevelRange(
     const matches =
       p === planetKey ||
       (planetKey === 'Zariman' && p === 'Zariman Ten Zero') ||
-      (planetKey === 'Deimos' && p === 'Entrati Labs');
+      (planetKey === 'Deimos' && p === 'Entrati Labs') ||
+      (planetKey === 'Eris' && p === 'Eris Mortem') ||
+      (planetKey === 'Tau' && (p === 'FORNAX' || p === 'Fornax' || p === 'Perita'));
     if (!matches) continue;
     const mType = entry.missionType ?? '';
     if (

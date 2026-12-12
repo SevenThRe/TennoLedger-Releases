@@ -45,6 +45,9 @@ test('shipped world-nodes.json covers official Chinese planet and open-world/Pro
  assert.equal(tr('Eris/Jordas Golem Assassinate'),'阋神星/Jordas 魔像 刺杀');
  assert.equal(tr('Jordas Golem Assassinate'),'Jordas 魔像 刺杀');
  assert.equal(tr('Eris/Mutalist Alad V Assassinate'),'阋神星/异融 Alad V 刺杀');
+ assert.equal(tr('Eris Mortem/Brugia (Rescue)'),'阋神星/Brugia (救援)');
+ assert.equal(tr('FORNAX/Racket (Racket)'),'熔城/黑产 (黑产)');
+ assert.equal(tr('Perita/Coral (Defense)'),'佩里塔/珊瑚石 (防御)');
  assert.equal(tr('Venus/Orb Vallis (Exploiter Orb)'),'金星/奥布山谷 (剥削者圆蛛)');
  for(const [id,node] of Object.entries(shipped.nodes)){
   assert.equal(node.zh.includes('\uFFFD'),false,`Mojibake in world-nodes.json zh for ${id}`);

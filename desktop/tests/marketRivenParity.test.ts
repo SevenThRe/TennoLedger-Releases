@@ -165,7 +165,9 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
   const mod = loadTsx('../src/MarketPreferences.tsx', {
     'react-i18next': {useTranslation: () => ({i18n: {language: 'zh-CN'}})},
     '@tauri-apps/api/core': {invoke: async () => {}},
+    '@tauri-apps/api/event': {listen: async () => () => {}},
     './api': {native: true},
+    './backendErrorModel': {localizeBackendError: (e: unknown) => String(e)},
     './ThemeSelect': mockThemeSelect,
     './useAppPreferences': {useAppPreferences: () => [{takeRankIntoAccount: true}, async () => {}, '', true]},
     './MarketAccount': {useMarketSession: () => ({connected: false}), sessionChanged: () => {}},
@@ -186,6 +188,7 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
         bulkFixRespectReserve: true,
         reprice: {
           autoRepriceOnStartup: false,
+          autoRepriceIntervalMinutes: 15,
           sideScope: 'sell',
           reference: 'top5-average',
           offsetPlatinum: -1,
@@ -198,9 +201,11 @@ test('MarketPreferences renders ThemeSelect for bulk price source with exact lab
       }),
     },
     './marketPricingStrategyModel': {
+      REPRICE_INTERVAL_OPTIONS: [0, 5, 10, 15, 30, 60],
       REPRICE_MAX_DROP_OPTIONS: [15, 25, 35, 50, 0],
       REPRICE_OFFSET_QUICK_VALUES: [-2, -1, 0, 1, 2],
       REPRICE_PRESETS: [{id: 'avg-minus-1', labelZh: '前5均价 -1P', labelEn: 'Top-5 avg -1p', reference: 'top5-average', offsetPlatinum: -1}],
+      clampRepriceIntervalMinutes: (v: unknown) => Number(v) || 0,
       clampRepriceMaxDropPercent: (v: unknown) => Number(v) || 25,
       clampRepriceMinFloor: (v: unknown) => Number(v) || 1,
       clampRepriceOffset: (v: unknown) => Number(v) || 0,

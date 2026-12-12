@@ -257,6 +257,8 @@ fn login_invalidated(
 fn next_refresh_delay(accepted: bool, scan_code: &str) -> std::time::Duration {
     std::time::Duration::from_secs(if accepted {
         120
+    } else if scan_code == "memory-scan-consent-required" {
+        60
     } else if scan_code == "helper-session-unavailable" {
         10
     } else {

@@ -235,7 +235,7 @@ export type AyaExchangeRelicOption = {
   offerId: string;
   relicBase: string;
   era: string;
-  section: 'Manifest' | 'EvergreenManifest';
+  section: 'Manifest' | 'EvergreenManifest' | 'PrimeLegendsManifest';
   ayaCost: number;
   relicSlug: string | null;
   ownedIntact: number | null;
@@ -584,7 +584,7 @@ export type QueryDataResult =
         id: string;
         name: string;
         zh?: string;
-        section: 'Manifest' | 'EvergreenManifest';
+        section: 'Manifest' | 'EvergreenManifest' | 'PrimeLegendsManifest';
         ayaCost: number | null;
         regalAyaCost: number | null;
         owned: number | null;

@@ -1764,6 +1764,10 @@ type WeaponModStatDelta = {
   statusChancePct?: number;
   fireRatePct?: number;
   elemental?: { kind: 'heat' | 'cold' | 'electricity' | 'toxin'; pct: number };
+  compoundElemental?: {
+    kind: 'Corrosive' | 'Radiation' | 'Magnetic' | 'Viral' | 'Blast' | 'Gas' | 'Tau' | 'Bind' | 'Marrow' | 'Rend';
+    pct: number;
+  };
 };
 
 const KNOWN_WARFRAME_MOD_STATS: Readonly<Record<string, WarframeModStatDelta>> = {
@@ -1964,6 +1968,22 @@ const KNOWN_WEAPON_MOD_STATS: Readonly<Record<string, WeaponModStatDelta>> = {
   'arcane acceleration': { fireRatePct: 90 },
   'melee animosity': { critChancePct: 420 },
   'melee retaliation': { damagePct: 420 },
+  'sensate rounds': { compoundElemental: { kind: 'Tau', pct: 90 } },
+  'sensate shell': { compoundElemental: { kind: 'Tau', pct: 90 } },
+  'sensate shot': { compoundElemental: { kind: 'Tau', pct: 90 } },
+  'sensate strike': { compoundElemental: { kind: 'Tau', pct: 90 } },
+  'sensate claws': { compoundElemental: { kind: 'Tau', pct: 90 } },
+  'sensate barrel': { compoundElemental: { kind: 'Tau', pct: 120 } },
+  'sensate edge': { compoundElemental: { kind: 'Tau', pct: 120 } },
+  'caustic ruinate': { compoundElemental: { kind: 'Corrosive', pct: 60 }, critDamagePct: 40 },
+  'caustic induction': { compoundElemental: { kind: 'Corrosive', pct: 60 }, fireRatePct: 40 },
+  'caustic fortuity': { compoundElemental: { kind: 'Corrosive', pct: 60 }, critChancePct: 40 },
+  'caustic span': { compoundElemental: { kind: 'Corrosive', pct: 60 } },
+  'caustic bloodlust': { compoundElemental: { kind: 'Corrosive', pct: 60 }, fireRatePct: 10 },
+  'caustic barillet': { compoundElemental: { kind: 'Corrosive', pct: 60 } },
+  'caustic severity': { compoundElemental: { kind: 'Corrosive', pct: 60 }, damagePct: 40 },
+  'kinbound hornet strike': { damagePct: 220 },
+  'kinbound gunslinger': { fireRatePct: 132 },
 };
 
 const CONDITIONAL_ARCANE_NAMES = new Set([
@@ -2042,9 +2062,10 @@ function parseWarframeStatsFromText(text: string): WarframeModStatDelta {
 }
 
 function parseWeaponStatsFromText(text: string): WeaponModStatDelta {
+  const cleanText = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   const out: WeaponModStatDelta = {};
-  const matchNum = (re: RegExp): number | null => {
-    const m = text.match(re);
+  const matchNum = (re: RegExp, source = cleanText): number | null => {
+    const m = source.match(re);
     if (!m) return null;
     const val = Number(m[1]);
     return Number.isFinite(val) ? val : null;
@@ -2059,8 +2080,36 @@ function parseWeaponStatsFromText(text: string): WeaponModStatDelta {
   if (sc !== null) out.statusChancePct = sc;
   const fr = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:fire\s*rate|attack\s*speed|射速|攻击速度)/i);
   if (fr !== null) out.fireRatePct = fr;
-  const dmg = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:melee\s*)?(?:damage|伤害)(?!\s*(?:to|vs|against|over))/i);
-  if (dmg !== null && !/critical\s*damage|暴击伤害/i.test(text)) out.damagePct = dmg;
+
+  const compoundPatterns: readonly [
+    NonNullable<WeaponModStatDelta['compoundElemental']>['kind'],
+    RegExp,
+  ][] = [
+    ['Tau', /([+-]?\d+(?:\.\d+)?)%\s*(?:tau\s*(?:damage)?|tau伤害)/i],
+    ['Corrosive', /([+-]?\d+(?:\.\d+)?)%\s*(?:corrosive|腐蚀)/i],
+    ['Radiation', /([+-]?\d+(?:\.\d+)?)%\s*(?:radiation|辐射)/i],
+    ['Magnetic', /([+-]?\d+(?:\.\d+)?)%\s*(?:magnetic|磁力)/i],
+    ['Viral', /([+-]?\d+(?:\.\d+)?)%\s*(?:viral|病毒)/i],
+    ['Blast', /([+-]?\d+(?:\.\d+)?)%\s*(?:blast|爆炸)/i],
+    ['Gas', /([+-]?\d+(?:\.\d+)?)%\s*(?:gas|毒气)/i],
+    ['Bind', /([+-]?\d+(?:\.\d+)?)%\s*bind/i],
+    ['Marrow', /([+-]?\d+(?:\.\d+)?)%\s*marrow/i],
+    ['Rend', /([+-]?\d+(?:\.\d+)?)%\s*rend/i],
+  ];
+  for (const [kind, re] of compoundPatterns) {
+    const val = matchNum(re);
+    if (val !== null) {
+      out.compoundElemental = { kind, pct: val };
+      break;
+    }
+  }
+
+  const dmgSource = cleanText.replace(
+    /[+-]?\d+(?:\.\d+)?%\s*(?:tau|corrosive|radiation|magnetic|viral|blast|gas|bind|marrow|rend|heat|cold|electricity|toxin|腐蚀|辐射|磁力|病毒|爆炸|毒气|火焰|冰冻|电击|毒素)(?:\s*(?:damage|伤害))?/gi,
+    '',
+  );
+  const dmg = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:melee\s*)?(?:damage|伤害)(?!\s*(?:to|vs|against|over))/i, dmgSource);
+  if (dmg !== null && !/critical\s*damage|暴击伤害/i.test(dmgSource)) out.damagePct = dmg;
 
   const tox = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:toxin|毒素)/i);
   const cold = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:cold|冰冻)/i);
@@ -2166,6 +2215,7 @@ const KNOWN_WEAPON_UTILITY_MODS: Readonly<Record<string, WeaponUtilityDelta>> = 
   reach: { rangeFlat: 1.5 },
   'primed reach': { rangeFlat: 3.0 },
   'spring-loaded blade': { rangeFlat: 2.0 },
+  'caustic span': { rangeFlat: 1.0 },
 };
 
 function parseWeaponUtilityFromText(text: string): WeaponUtilityDelta {
@@ -2174,8 +2224,8 @@ function parseWeaponUtilityFromText(text: string): WeaponUtilityDelta {
   if (mag && Number.isFinite(Number(mag[1]))) out.magPct = Number(mag[1]);
   const rel = text.match(/([+-]?\d+(?:\.\d+)?)%\s*(?:reload\s*speed|装填速度)/i);
   if (rel && Number.isFinite(Number(rel[1]))) out.reloadPct = Number(rel[1]);
-  const rng = text.match(/([+-]?\d+(?:\.\d+)?)\s*(?:m\s*)?(?:range|攻击范围)/i);
-  if (rng && !text.includes('%') && Number.isFinite(Number(rng[1]))) out.rangeFlat = Number(rng[1]);
+  const rng = text.match(/(?:^|[\s,·])([+-]?\d+(?:\.\d+)?)(?!%)\s*(?:m\s*)?(?:range|攻击范围)/i);
+  if (rng && Number.isFinite(Number(rng[1]))) out.rangeFlat = Number(rng[1]);
   return out;
 }
 
@@ -2673,7 +2723,8 @@ export function computeLoadoutStatSummary(
         fromText.critDamagePct !== undefined ||
         fromText.statusChancePct !== undefined ||
         fromText.fireRatePct !== undefined ||
-        fromText.elemental !== undefined;
+        fromText.elemental !== undefined ||
+        fromText.compoundElemental !== undefined;
 
       const sacrificialMult =
         sacrificialCount >= 2 && (lowerName === 'sacrificial pressure' || lowerName === 'sacrificial steel')
@@ -2694,6 +2745,11 @@ export function computeLoadoutStatSummary(
         statusChancePctBonus += fromText.statusChancePct ?? 0;
         fireRatePctBonus += fromText.fireRatePct ?? 0;
         if (fromText.elemental) pushElement(fromText.elemental.kind, fromText.elemental.pct);
+        if (fromText.compoundElemental) {
+          extraCompoundPct[fromText.compoundElemental.kind] =
+            (extraCompoundPct[fromText.compoundElemental.kind] ?? 0) + fromText.compoundElemental.pct;
+          elementalPctTotal += fromText.compoundElemental.pct;
+        }
       } else if (known) {
         if (known.damagePct) damagePct += known.damagePct * sacrificialMult * scale;
         if (known.multishotPct) multishotPct += known.multishotPct * scale;
@@ -2702,6 +2758,12 @@ export function computeLoadoutStatSummary(
         if (known.statusChancePct) statusChancePctBonus += known.statusChancePct * scale;
         if (known.fireRatePct) fireRatePctBonus += known.fireRatePct * scale;
         if (known.elemental) pushElement(known.elemental.kind, known.elemental.pct * scale);
+        if (known.compoundElemental) {
+          const pct = known.compoundElemental.pct * scale;
+          extraCompoundPct[known.compoundElemental.kind] =
+            (extraCompoundPct[known.compoundElemental.kind] ?? 0) + pct;
+          elementalPctTotal += pct;
+        }
       }
 
       const utilText = slot.effectPreview ? parseWeaponUtilityFromText(slot.effectPreview) : {};

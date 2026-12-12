@@ -1196,16 +1196,34 @@ fn mission(code: &str) -> String {
         "MT_VOID_CASCADE" => "Void Cascade",
         "MT_VOID_ARMAGEDDON" => "Void Armageddon",
         "MT_VOID_FLOOD" => "Void Flood",
+        "MT_RACKET" => "Racket",
+        "MT_MAYHEM" => "Mayhem",
+        "MT_CONVOY" => "Convoy",
+        "MT_TAU_WAR" => "Tau War",
+        "MT_DESCENT" => "Descent",
+        "MT_ASCENSION" => "Ascension",
+        "MT_OFFERING" => "Shrine Defense",
+        "MT_ENDLESS_DUVIRI" => "The Circuit",
+        "MT_LANDSCAPE" => "Free Roam",
+        "MT_RAILJACK" => "Skirmish",
+        "MT_VAULTS" => "Isolation Vault",
+        "MT_PVPVE" => "Faceoff",
         _ => code,
     }
     .into()
 }
 fn faction(code: &str) -> String {
-    if code == "FC_INFESTATION" {
-        return "Infested".into();
-    }
-    if code == "FC_MITW" {
-        return "The Murmur".into();
+    match code {
+        "FC_INFESTATION" => return "Infested".into(),
+        "FC_MITW" => return "The Murmur".into(),
+        "FC_SENTIENT" => return "Sentient".into(),
+        "FC_OROKIN" => return "Orokin".into(),
+        "FC_SCALDRA" => return "Scaldra".into(),
+        "FC_TECHROT" => return "Techrot".into(),
+        "FC_DUVIRI" => return "Duviri".into(),
+        "FC_DROWNERS" => return "Fornax Drowners".into(),
+        "FC_DAZANNAH" => return "Dazannah".into(),
+        _ => {}
     }
     code.strip_prefix("FC_")
         .map(|s| {
@@ -2928,6 +2946,64 @@ mod tests {
         assert!(info.active_challenges[2].daily);
         assert!(info.active_challenges[3].daily);
         assert!(!info.active_challenges[4].daily);
+    }
+
+    #[test]
+    fn tau_omnia_fissures_resolve_nodes_and_validate_settings() {
+        let raw = json!({
+            "ActiveMissions": [
+                {
+                    "_id": {"$oid": "6b1bca92054bb31db31a529c"},
+                    "Region": 26,
+                    "Activation": {"$date": {"$numberLong": ((NOW - 60) * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 3600) * 1000).to_string()}},
+                    "Node": "TauNode104",
+                    "MissionType": "MT_VOID_CASCADE",
+                    "Modifier": "VoidT6",
+                    "Hard": true
+                },
+                {
+                    "_id": {"$oid": "6b1bcf06dfd2aca5b43ef548"},
+                    "Region": 27,
+                    "Activation": {"$date": {"$numberLong": ((NOW - 60) * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 3600) * 1000).to_string()}},
+                    "Node": "TauNode155",
+                    "MissionType": "MT_DEFENSE",
+                    "Modifier": "VoidT6"
+                }
+            ],
+            "Alerts": []
+        });
+        let (fissures, _, _) = parse_official(&raw, NOW).unwrap();
+        assert_eq!(fissures.len(), 2);
+        assert_eq!(fissures[0].node_id, "TauNode104");
+        assert_eq!(fissures[0].node, "虚空覆涌");
+        assert_eq!(fissures[0].planet, "FORNAX");
+        assert_eq!(fissures[0].tier.as_deref(), Some("Omnia"));
+        assert!(fissures[0].steel_path);
+        assert_eq!(fissures[1].node_id, "TauNode155");
+        assert_eq!(fissures[1].node, "珊瑚石");
+        assert_eq!(fissures[1].planet, "Perita");
+        assert_eq!(fissures[1].tier.as_deref(), Some("Omnia"));
+
+        let mut settings = Settings::default();
+        settings.fissure_rules = vec![
+            Rule {
+                id: "tau-fornax".into(),
+                r#type: "omnia".into(),
+                mode: "Racket".into(),
+                location: "FORNAX".into(),
+                steel_path: "all".into(),
+            },
+            Rule {
+                id: "tau-perita".into(),
+                r#type: "omnia".into(),
+                mode: "Convoy".into(),
+                location: "Perita".into(),
+                steel_path: "all".into(),
+            },
+        ];
+        assert!(validate_settings(&settings).is_ok());
     }
 
 }

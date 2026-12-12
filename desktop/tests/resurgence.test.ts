@@ -35,3 +35,18 @@ test('resurgenceItemIds returns normalized IDs for active rotation and null when
  assert.equal(resurgenceItemIds([],150),null);
  assert.equal(resurgenceItemIds(undefined,150),null);
 });
+test('resurgence includes PrimeLegendsManifest offers and item IDs',()=>{
+ const live={
+  ...rotation(100,200),
+  Manifest:[{ItemType:'/Lotus/StoreItems/Powersuits/Saryn/SarynPrime',PrimePrice:2}],
+  EvergreenManifest:[{ItemType:'/Lotus/StoreItems/Weapons/Tenno/Rifle/BratonPrime',RegularPrice:1}],
+  PrimeLegendsManifest:[{ItemType:'/Lotus/Types/StoreItems/Packages/MegaPrimeVault/MegaPrimeVaultLegends/LegendsFrostPrimeCompletePack',PrimePrice:6}],
+ };
+ const offers=resurgenceOffers(live);
+ assert.equal(offers.length,3);
+ assert.equal(offers[2].section,'PrimeLegendsManifest');
+ assert.equal(offers[2].PrimePrice,6);
+ assert.equal(offers[2].id,'/Lotus/Types/Packages/MegaPrimeVault/MegaPrimeVaultLegends/LegendsFrostPrimeCompletePack');
+ const ids=resurgenceItemIds([live],150);
+ assert.equal(ids?.has('/Lotus/Types/Packages/MegaPrimeVault/MegaPrimeVaultLegends/LegendsFrostPrimeCompletePack'),true);
+});

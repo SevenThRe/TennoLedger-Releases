@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeLoadoutStatSummary,
   computeSlotDrain,
   decodeLoadoutShareCode,
   encodeLoadoutShareCode,
@@ -804,4 +805,111 @@ test('Overframe parity: Custom Simulated Riven, Helminth subsume, Custom Shards,
     assert.equal(rivenRes.statSummary.critChancePct, 56); // 20 * (1 + 1.8)
     assert.equal(rivenRes.statSummary.multishotMult, 2.1);
   }
+});
+
+test('Update 45 Sensate (Tau), Caustic (standalone Corrosive), and Kinbound mods compute cleanly', () => {
+  const baseStats = { totalDamage: 100, criticalChance: 0.25, criticalMultiplier: 2.0, procChance: 0.2, fireRate: 5 };
+  const summary = computeLoadoutStatSummary(
+    [
+      {
+        slotIndex: 0,
+        slotKind: 'main',
+        slotPolarity: 'naramon',
+        itemId: '/Lotus/Upgrades/Mods/Rifle/WeaponTauDamageMod',
+        targetRank: 5,
+        name: 'Sensate Rounds',
+        modPolarity: 'naramon',
+        baseDrain: 6,
+        maxRank: 5,
+        effectiveDrain: 6,
+        polarityMatch: 'match',
+        effectPreview: '+90% <DT_SENTIENT_COLOR>Tau Damage',
+        status: 'owned_ready',
+        ownedCount: 1,
+        ownedHighestRank: 5,
+        endoNeeded: 0,
+        creditsNeeded: 0,
+        tradable: false,
+        marketSlug: null,
+        estimatedPrice: null,
+        favorite: false,
+      },
+      {
+        slotIndex: 1,
+        slotKind: 'main',
+        slotPolarity: 'madurai',
+        itemId: '/Lotus/Upgrades/Mods/Shotgun/DualStat/CorrosiveCritDamageShotgunMod',
+        targetRank: 3,
+        name: 'Caustic Ruinate',
+        modPolarity: 'madurai',
+        baseDrain: 4,
+        maxRank: 3,
+        effectiveDrain: 4,
+        polarityMatch: 'match',
+        effectPreview: '+60% <DT_CORROSIVE_COLOR>Corrosive · +40% Critical Damage',
+        status: 'owned_ready',
+        ownedCount: 1,
+        ownedHighestRank: 3,
+        endoNeeded: 0,
+        creditsNeeded: 0,
+        tradable: false,
+        marketSlug: null,
+        estimatedPrice: null,
+        favorite: false,
+      },
+      {
+        slotIndex: 2,
+        slotKind: 'main',
+        slotPolarity: 'naramon',
+        itemId: '/Lotus/Upgrades/Mods/Rifle/ColdDamageMod',
+        targetRank: 5,
+        name: 'Cryo Rounds',
+        modPolarity: 'naramon',
+        baseDrain: 6,
+        maxRank: 5,
+        effectiveDrain: 6,
+        polarityMatch: 'match',
+        status: 'owned_ready',
+        ownedCount: 1,
+        ownedHighestRank: 5,
+        endoNeeded: 0,
+        creditsNeeded: 0,
+        tradable: false,
+        marketSlug: null,
+        estimatedPrice: null,
+        favorite: false,
+      },
+      {
+        slotIndex: 3,
+        slotKind: 'main',
+        slotPolarity: 'umbra',
+        itemId: '/Lotus/Upgrades/Mods/Sets/Alliance/PistolAllianceModA',
+        targetRank: 10,
+        name: 'Kinbound Hornet Strike',
+        modPolarity: 'umbra',
+        baseDrain: 4,
+        maxRank: 10,
+        effectiveDrain: 4,
+        polarityMatch: 'match',
+        status: 'owned_ready',
+        ownedCount: 1,
+        ownedHighestRank: 10,
+        endoNeeded: 0,
+        creditsNeeded: 0,
+        tradable: false,
+        marketSlug: null,
+        estimatedPrice: null,
+        favorite: false,
+      },
+    ],
+    'gun',
+    undefined,
+    baseStats,
+  );
+  assert.ok(summary && summary.kind === 'weapon');
+  assert.equal(summary.damageMult, 3.2);
+  assert.equal(summary.critMultiplier, 2.8);
+  assert.equal(summary.elementalMult, 3.4);
+  assert.deepEqual(summary.activeElements, ['Cold', 'Tau', 'Corrosive']);
+  assert.equal(summary.moddedTotalDamage, 1088);
 });

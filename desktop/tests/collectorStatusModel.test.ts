@@ -22,6 +22,7 @@ const REQUIRED_CODES=[
  'history-save-failed',
  'stopped',
  'safe-mode-ocr-only',
+ 'memory-scan-consent-required',
  'waiting-data',
 ];
 
@@ -36,7 +37,7 @@ test('maps every Rust scanCode to concise bilingual status and actionable hint',
   assert.notEqual(zh.status,en.status,`status must be localized for ${code}`);
   assert.notEqual(zh.hint,en.hint,`hint must be localized for ${code}`);
  }
- assert.equal(KNOWN_SCAN_CODES.length,19);
+ assert.equal(KNOWN_SCAN_CODES.length,20);
  assert.equal(collectorScanStatus('safe-mode-ocr-only',true,true).status,'Safe mode (OCR only)');
 });
 

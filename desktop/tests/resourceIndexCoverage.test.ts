@@ -758,3 +758,43 @@ test('zero-recipe standing/endgame resources never leak into missing filter and 
   assert.ok(steelHtml.includes('无蓝图需求'));
   assert.equal(steelHtml.includes('resourceSourceScopeBar'), false);
 });
+
+test('resource-index.json covers U45 Tau resources, PNG icons, descriptions, dropSources, and U45 equipment recipes', () => {
+  const idSet = new Set(resourceIndex.ids);
+  const expectedTauResources: Array<[string, string]> = [
+    ['/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceUniversalAmniotika', '通用羊水'],
+    ['/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceChimericDistillate', '嵌合蒸馏液'],
+    ['/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceHydraulysticFluid', '液压流体'],
+    ['/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceSentientVitalizer', 'Sentient 活化剂'],
+    ['/Lotus/Types/Gameplay/TauPerita/Resources/TauPeritaResourceRare', '自由派感应器'],
+    ['/Lotus/Types/Gameplay/TauPerita/Resources/TauPeritaResourceUncommon', '提纯拉沙利'],
+    ['/Lotus/Types/Gameplay/Zariman/Resources/EntropicKuvaItem', '熵之赤毒'],
+    ['/Lotus/Types/Items/MiscItems/RivenSplicer', '裂罅熔接器'],
+  ];
+
+  for (const [id, expectedZh] of expectedTauResources) {
+    assert.equal(idSet.has(id), true, `Missing U45 resource ${id} in resource-index.json ids`);
+    const item = mergedItems.get(id);
+    assert.ok(item, `Missing U45 item metadata for ${id}`);
+    assert.equal(item.zh, expectedZh);
+    assert.ok(item.image, `Missing image for U45 resource ${id}`);
+    const diskPath = path.join(PUBLIC_DIR, item.image.replace(/^\//, ''));
+    assert.equal(existsSync(diskPath), true, `Missing disk PNG for ${id}: ${item.image}`);
+    assert.equal(hasValidImageMagic(readFileSync(diskPath)), true, `Invalid image bytes for ${id}`);
+    assert.ok((resourceIndex.descriptions?.[id] ?? '').trim().length > 0, `Missing EN desc for ${id}`);
+    assert.ok((resourceIndex.descriptionsZh?.[id] ?? '').trim().length > 0, `Missing ZH desc for ${id}`);
+    assert.ok((resourceIndex.dropSources?.[id] ?? []).length > 0, `Missing dropSources for ${id}`);
+  }
+
+  for (const eqId of [
+    '/Lotus/Powersuits/Brysko/Brysko',
+    '/Lotus/Powersuits/PaxDuviricus/KullervoPrime',
+    '/Lotus/Weapons/Tenno/LongGuns/PrimeRauta/PrimeRauta',
+    '/Lotus/Weapons/Tenno/Melee/Swords/PrimeVitrica/PrimeVitrica',
+    '/Lotus/Weapons/Sentients/SentBryskoShotgun/SentBryskoShotgunPlayer',
+    '/Lotus/Weapons/Sentients/SentEntBryskoFists/SentEntBryskoFistWeaponPlayer',
+    '/Lotus/Weapons/Sentients/SentEntTonfa/SentEntTonfaWeapon',
+  ]) {
+    assert.ok(resourceIndex.recipes[eqId], `Missing U45 recipe for ${eqId}`);
+  }
+});

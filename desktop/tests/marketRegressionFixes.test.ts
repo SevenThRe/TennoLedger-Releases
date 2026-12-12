@@ -169,7 +169,7 @@ test('Market queue, InventoryListing, MarketBulk, RelicTrade, VeiledTrade, Riven
 
  const bulkSrc=read('../src/MarketBulk.tsx');
  assert.doesNotMatch(bulkSrc,/setTimeout\(resolve,150\)/);
- assert.match(bulkSrc,/request\(ctx,'book',slug,\{\},true\)/);
+ assert.match(bulkSrc,/request\(ctx,spec\.action,spec\.slug,spec\.query as Row,true,'bulk'\)/);
 
  const sidebarSrc=read('../src/TradeSidebar.tsx');
  assert.match(sidebarSrc,/loadUpgradeBook\(target\.slug,platform,\{forceRefresh:revision>0\}\)/);

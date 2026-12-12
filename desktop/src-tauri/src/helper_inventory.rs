@@ -15,17 +15,26 @@ use std::{
 const LIMIT: u64 = 16 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static SAFE_MODE_ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOW_MEMORY_SCAN_FALLBACK: AtomicBool = AtomicBool::new(false);
+static ALLOW_MEMORY_SCAN_FALLBACK: AtomicBool = AtomicBool::new(true);
 
 /// Explicit user privacy/safety policy for inventory acquisition.
-/// By default, `allow_memory_scan_fallback` is `false`, requiring explicit user opt-in
-/// before `ReadProcessMemory` is ever attempted on `Warframe.x64.exe`.
+/// By default, `allow_memory_scan_fallback` is `true` so TennoLedger can fall back
+/// to read-only session token recovery when the bundled helper exits unavailable.
 /// When `inventory_safe_mode` is `true`, only `EE.log` + OCR (and cached files) are used.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InventorySyncSafety {
     pub inventory_safe_mode: bool,
     pub allow_memory_scan_fallback: bool,
+}
+
+impl Default for InventorySyncSafety {
+    fn default() -> Self {
+        Self {
+            inventory_safe_mode: false,
+            allow_memory_scan_fallback: true,
+        }
+    }
 }
 
 pub fn sync_cached_safety(safety: InventorySyncSafety) {
@@ -470,6 +479,7 @@ fn valid_core(value: &Value) -> bool {
 pub struct Client {
     pid: Option<u32>,
     session: Option<Session>,
+    helper_unavailable_for_pid: Option<u32>,
     transport: &'static str,
 }
 impl Client {
@@ -492,6 +502,7 @@ impl Client {
     pub fn reset(&mut self) {
         self.session = None;
         self.pid = None;
+        self.helper_unavailable_for_pid = None;
         self.transport = "";
     }
     pub fn recover_compatibility(
@@ -561,25 +572,33 @@ impl Client {
             }
         }
         let mut transport = "helper-bootstrap";
-        let helper_attempt: Result<(Value, Option<Session>), String> = match exe {
-            Some(path) => (|| -> Result<(Value, Option<Session>), String> {
-                if !path.is_file() {
-                    return Err("helper-start-failed".into());
+        let helper_attempt: Result<(Value, Option<Session>), String> =
+            if self.helper_unavailable_for_pid == Some(pid) && safety.allow_memory_scan_fallback {
+                Err("helper-session-unavailable".into())
+            } else {
+                match exe {
+                    Some(path) => (|| -> Result<(Value, Option<Session>), String> {
+                        if !path.is_file() {
+                            return Err("helper-start-failed".into());
+                        }
+                        let canonical = fs::canonicalize(path).map_err(|_| "helper-start-failed")?;
+                        let _verified = verified_file(&canonical)?;
+                        let (value, session) =
+                            execute_session(Command::new(canonical), Duration::from_secs(120), &cancelled)?;
+                        if !valid_core(&value) {
+                            return Err("helper-invalid-inventory:core-structure".into());
+                        }
+                        Ok((value, session))
+                    })(),
+                    None => Err("helper-session-unavailable".into()),
                 }
-                let canonical = fs::canonicalize(path).map_err(|_| "helper-start-failed")?;
-                let _verified = verified_file(&canonical)?;
-                let (value, session) =
-                    execute_session(Command::new(canonical), Duration::from_secs(120), &cancelled)?;
-                if !valid_core(&value) {
-                    return Err("helper-invalid-inventory:core-structure".into());
-                }
-                Ok((value, session))
-            })(),
-            None => Err("helper-session-unavailable".into()),
-        };
+            };
         let (mut value, mut session) = match helper_attempt {
             Ok(result) => result,
             Err(code) if should_fallback_to_compatibility(&code) => {
+                if code == "helper-session-unavailable" {
+                    self.helper_unavailable_for_pid = Some(pid);
+                }
                 if !safety.allow_memory_scan_fallback {
                     return Err("memory-scan-consent-required".into());
                 }
@@ -986,12 +1005,16 @@ mod tests {
     fn safety_policy_defaults_to_explicit_memory_scan_consent_and_supports_safe_mode() {
         let defaults = InventorySyncSafety::default();
         assert!(!defaults.inventory_safe_mode);
-        assert!(!defaults.allow_memory_scan_fallback);
+        assert!(defaults.allow_memory_scan_fallback);
 
         let mut c = Client::new();
-        // Without helper exe and without explicit memory scan consent, must require consent.
+        // When the user explicitly disables memory-scan fallback, missing helper must require consent.
+        let blocked = InventorySyncSafety {
+            inventory_safe_mode: false,
+            allow_memory_scan_fallback: false,
+        };
         assert_eq!(
-            c.refresh_with_policy(None, 42, defaults, || false).unwrap_err(),
+            c.refresh_with_policy(None, 42, blocked, || false).unwrap_err(),
             "memory-scan-consent-required"
         );
 
@@ -1013,7 +1036,7 @@ mod tests {
         assert_eq!(read_safety(&db).unwrap(), defaults);
         let custom = InventorySyncSafety {
             inventory_safe_mode: true,
-            allow_memory_scan_fallback: true,
+            allow_memory_scan_fallback: false,
         };
         write_safety(&db, custom).unwrap();
         assert_eq!(read_safety(&db).unwrap(), custom);

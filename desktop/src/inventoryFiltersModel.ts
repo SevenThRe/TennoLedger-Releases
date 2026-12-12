@@ -24,7 +24,7 @@ export const inventoryFilterGroups:InventoryFilterGroup[]=[
  {key:'leveledUp',zh:'等级',en:'Rank',types:['mod','arcane'],options:[['yes','已升级','Ranked up'],['no','未升级','Unranked']]},
  {key:'foundryStatus',zh:'铸造台状态',en:'Foundry status',types:['component','resource'],options:[['claimable','待领取','Ready to claim'],['crafting','锻造中','Crafting']]},
 ];
-export const availableInventoryGroups=(category:string,arcaneProgress=false)=>category==='resource'?inventoryFilterGroups.filter(group=>group.types?.includes('resource')):inventoryFilterGroups.filter(group=>(!arcaneProgress||group.key==='favorite')&&(!group.types||group.types.includes(category)));
+export const availableInventoryGroups=(category:string,arcaneProgress=false)=>category==='ducats'?[]:category==='resource'?inventoryFilterGroups.filter(group=>group.types?.includes('resource')):inventoryFilterGroups.filter(group=>(!arcaneProgress||group.key==='favorite')&&(!group.types||group.types.includes(category)));
 
 /** Keep only filters that the newly selected category can actually apply. */
 export function inventoryCategoryFilters(filters:InventoryFilters,category:string,arcaneProgress=false):InventoryFilters{

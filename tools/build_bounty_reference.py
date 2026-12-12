@@ -543,7 +543,17 @@ def main() -> None:
         name_key = job.get("name", "")
         en = dict_en.get(name_key, job_id.rsplit("/", 1)[-1])
         zh = dict_zh.get(name_key, en)
-        jobs[job_id] = {"zh": zh, "en": en}
+        entry: dict[str, object] = {"zh": zh, "en": en}
+        stages = job.get("stages")
+        if isinstance(stages, list) and stages:
+            cleaned_stages = [
+                [str(enc) for enc in st if isinstance(enc, str) and enc]
+                for st in stages
+                if isinstance(st, list)
+            ]
+            if any(cleaned_stages):
+                entry["stages"] = cleaned_stages
+        jobs[job_id] = entry
 
     challenges = {}
     for ch_id, ch in sorted(extra["challenges"].items()):

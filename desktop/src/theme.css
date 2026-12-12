@@ -13,7 +13,7 @@ html[data-custom-theme=true][data-theme-scheme=light] :is(input:not([type=checkb
 .themeContrastBadge.is-warn{background:color-mix(in srgb,var(--color-sell,#512939) 55%,transparent);color:var(--color-text);border-color:color-mix(in srgb,var(--color-sell-active,#af2d2d) 65%,var(--ui-line-strong))}
 .themeContrastWarning{margin:0 0 8px;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--color-sell-active,#af2d2d) 55%,var(--ui-line-strong));background:color-mix(in srgb,var(--color-sell,#512939) 35%,transparent);color:var(--color-text);font-size:12px;line-height:1.45}
 /* Original 22 slots use exact names so Aleca clipboard/theme files round-trip. */
-html[data-custom-theme=true]:not([data-overlay=true]):not([data-todo-hud=true]):not([data-ordis-float=true]) :is(body,.windowShell,.windowTitlebar,.windowContent .app,.windowContent .app aside.navigationV3,.foundryFilterPanel){background-color:var(--color-bg-1);color:var(--color-text)}
+html[data-custom-theme=true]:not([data-overlay=true]):not([data-todo-hud=true]):not([data-ducats-hud=true]):not([data-ordis-float=true]) :is(body,.windowShell,.windowTitlebar,.windowContent .app,.windowContent .app aside.navigationV3,.foundryFilterPanel){background-color:var(--color-bg-1);color:var(--color-text)}
 html[data-custom-theme=true][data-overlay=true] body{background-color:transparent}
 html[data-custom-theme=true] .foundryFilterPanel{border-color:var(--theme-border)}
 html[data-custom-theme=true] .foundryFilterGroupOptions button.chosen,html[data-custom-theme=true] .foundryFilterClose,html[data-custom-theme=true] .foundryFilterTrigger:is(.active,.open){background-color:var(--color-card-active);border-color:var(--color-tab-lighter);color:var(--color-text)}

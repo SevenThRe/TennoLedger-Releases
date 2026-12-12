@@ -28,6 +28,7 @@ import {
  cleanBountyTitle,
  cleanChallengeDesc,
  collectBountyWarmupSlugs,
+ computeBountyStageOdds,
  createBountySubscription,
  decodeBountyShareCode,
  defaultBountyPreferences,
@@ -1354,4 +1355,45 @@ test('real catalog recipe graph and bounty ownership/crafted resolution distingu
  );
  assert.equal(missingRes.status,'missing');
  assert.equal(missingRes.ownedCount,0);
+});
+
+test('computeBountyStageOdds calculates exact open-world stage probabilities and slow-stage risk',()=>{
+ const artifactOdds=computeBountyStageOdds(catalog,CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,5);
+ assert.ok(artifactOdds);
+ assert.equal(artifactOdds.stageCount,5);
+ const defend=artifactOdds.encounters.find(e=>e.id==='eidolon:DynamicDefend');
+ const vault=artifactOdds.encounters.find(e=>e.id==='eidolon:DynamicResourceTheft');
+ const caveCache=artifactOdds.encounters.find(e=>e.id==='eidolon:HiddenResourceCachesCave');
+ assert.ok(defend&&vault&&caveCache);
+ assert.equal(defend.chance,66.7);
+ assert.equal(vault.chance,66.7);
+ assert.equal(caveCache.chance,50);
+ assert.equal(caveCache.finalChance,50);
+ assert.ok(artifactOdds.slowStageChance>95);
+
+ const rescueOdds=computeBountyStageOdds(catalog,CETUS_SEARCH_AND_RESCUE_JOB_TYPE,5);
+ assert.ok(rescueOdds);
+ assert.equal(rescueOdds.encounters.some(e=>e.id==='eidolon:DynamicResourceTheft'),false);
+ assert.equal(rescueOdds.encounters.some(e=>e.id==='eidolon:HiddenResourceCaches'),false);
+ const finalRescue=rescueOdds.encounters.find(e=>e.id==='eidolon:DynamicRescue');
+ assert.equal(finalRescue?.chance,100);
+ assert.equal(finalRescue?.finalChance,100);
+
+ const bruteForceOdds=computeBountyStageOdds(catalog,DEIMOS_BRUTE_FORCE_JOB_TYPE,5);
+ assert.ok(bruteForceOdds);
+ assert.equal(bruteForceOdds.slowStageChance,0);
+ assert.equal(bruteForceOdds.expectedSlowCount,0);
+ const grnSquad=bruteForceOdds.encounters.find(e=>e.id==='deimos:DynamicGrineerSurvivors');
+ assert.equal(grnSquad?.finalChance,100);
+
+ // 3-stage lower tier keeps the final stage and slices intermediate pools
+ const t1Artifact=computeBountyStageOdds(catalog,CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,3);
+ assert.ok(t1Artifact);
+ assert.equal(t1Artifact.stageCount,3);
+ const t1Defend=t1Artifact.encounters.find(e=>e.id==='eidolon:DynamicDefend');
+ assert.equal(t1Defend?.chance,33.3);
+ assert.equal(t1Artifact.encounters.find(e=>e.id==='eidolon:HiddenResourceCachesCave')?.finalChance,50);
+
+ // Unknown or non-open-world job returns null
+ assert.equal(computeBountyStageOdds(catalog,'/Lotus/Types/Gameplay/Zariman/Jobs/Unknown',1),null);
 });

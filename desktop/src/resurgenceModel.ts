@@ -1,12 +1,12 @@
 import type {VoidTrader} from './worldModel';
 import {vendorId} from './vendorCatalogModel.ts';
 export type ResurgenceOffer={ItemType:string;PrimePrice?:number;RegularPrice?:number};
-export type ResurgenceTrader=Omit<VoidTrader,'Manifest'> & {Completed?:boolean;Manifest?:ResurgenceOffer[];EvergreenManifest?:ResurgenceOffer[]};
+export type ResurgenceTrader=Omit<VoidTrader,'Manifest'> & {Completed?:boolean;Manifest?:ResurgenceOffer[];EvergreenManifest?:ResurgenceOffer[];PrimeLegendsManifest?:ResurgenceOffer[]};
 export function activeResurgence(traders:ResurgenceTrader[],now:number){
  return traders.find(t=>!t.Completed&&Number(t.Activation?.$date?.$numberLong)<=now&&Number(t.Expiry?.$date?.$numberLong)>now);
 }
 export function resurgenceOffers(trader:ResurgenceTrader|undefined){
- return (['Manifest','EvergreenManifest'] as const).flatMap(section=>(trader?.[section]??[]).map((offer,index)=>({
+ return (['Manifest','EvergreenManifest','PrimeLegendsManifest'] as const).flatMap(section=>(trader?.[section]??[]).map((offer,index)=>({
   ...offer,id:vendorId(offer.ItemType),section,key:`${section}:${index}:${offer.ItemType}`,
  })));
 }

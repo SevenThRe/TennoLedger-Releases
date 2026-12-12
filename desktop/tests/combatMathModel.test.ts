@@ -239,3 +239,21 @@ test('loadoutModel wires crit tiers, procs/sec, CO, armored DPS, and Warframe EH
   assert.ok(wfTank.estimatedEhp.totalEhp > 20000);
   assert.ok(wfTank.estimatedEhp.healthDrPct > 90);
 });
+
+test('computeStatusProcDistribution canonicalizes Update 45 Bind, Marrow, and Rend damage types', () => {
+  const dist = computeStatusProcDistribution({
+    elementalBonuses: [
+      { element: 'bind', pct: 60 },
+      { element: 'marrow', pct: 60 },
+      { element: 'rend', pct: 60 },
+      { element: 'tau', pct: 20 },
+    ],
+    statusChancePct: 100,
+    multishotMult: 1,
+    fireRate: 2,
+  });
+  assert.equal(dist.procSharePct.Bind, 30);
+  assert.equal(dist.procSharePct.Marrow, 30);
+  assert.equal(dist.procSharePct.Rend, 30);
+  assert.equal(dist.procSharePct.Tau, 10);
+});

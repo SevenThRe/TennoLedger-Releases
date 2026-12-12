@@ -115,7 +115,7 @@ test('theme.css is eagerly imported in main.tsx and guards transparent Tauri ove
   const themeCss = readFileSync(join(SRC_DIR, 'theme.css'), 'utf8');
   assert.match(
     themeCss,
-    /html\[data-custom-theme=true\]:not\(\[data-overlay=true\]\):not\(\[data-todo-hud=true\]\):not\(\[data-ordis-float=true\]\)\s+:is\(body,/,
+    /html\[data-custom-theme=true\]:not\(\[data-overlay=true\]\):not\(\[data-todo-hud=true\]\):not\(\[data-ducats-hud=true\]\):not\(\[data-ordis-float=true\]\)\s+:is\(body,/,
     'theme.css body background rule must exclude transparent overlay modes',
   );
   assert.match(

@@ -133,11 +133,36 @@ export type BountyCatalogSyndicate={
  hasVaultRot:boolean;
 };
 
+export type BountyCatalogJob={
+ zh:string;
+ en:string;
+ stages?:string[][];
+};
+
+export type BountyEncounterPace='fast'|'medium'|'slow';
+
+export type BountyStageEncounterOdd={
+ id:string;
+ zh:string;
+ en:string;
+ pace:BountyEncounterPace;
+ chance:number;
+ expectedCount:number;
+ finalChance:number;
+};
+
+export type BountyStageOddsSummary={
+ stageCount:number;
+ slowStageChance:number;
+ expectedSlowCount:number;
+ encounters:BountyStageEncounterOdd[];
+};
+
 export type BountyCatalog={
  schemaVersion:number;
  syndicates:BountyCatalogSyndicate[];
  decks:Record<string,BountyCatalogDeck>;
- jobs:Record<string,{zh:string;en:string}>;
+ jobs:Record<string,BountyCatalogJob>;
  challenges:Record<string,{zh:string;en:string;descZh:string;descEn:string}>;
  allies:Record<string,{zh:string;en:string}>;
 };
@@ -2795,5 +2820,171 @@ export function mergeBountySubscriptions(
   subscriptions:[...added,...existing],
   addedCount:added.length,
   skippedCount,
+ };
+}
+
+type EncounterMeta={
+ zh:string;
+ en:string;
+ pace:BountyEncounterPace;
+};
+
+const BOUNTY_ENCOUNTER_META:Record<string,EncounterMeta>={
+ 'eidolon:DynamicDefend':{zh:'防御该区域',en:'Liberate the Camp',pace:'slow'},
+ 'eidolon:DynamicResourceTheft':{zh:'防卫重甲金库',en:'Armored Vault',pace:'slow'},
+ 'eidolon:HiddenResourceCachesCave':{zh:'洞穴储藏箱',en:'Cave Caches',pace:'slow'},
+ 'eidolon:HiddenResourceCaches':{zh:'搜寻储藏箱',en:'Cache Recovery',pace:'medium'},
+ 'eidolon:DynamicHijack':{zh:'护送无人机',en:'Drone Escort',pace:'medium'},
+ 'eidolon:DynamicSabotage':{zh:'破坏补给线',en:'Supply Sabotage',pace:'medium'},
+ 'eidolon:DynamicCaveExterminate':{zh:'洞穴歼灭',en:'Cave Exterminate',pace:'medium'},
+ 'eidolon:DynamicCapture':{zh:'捕获目标',en:'Capture',pace:'fast'},
+ 'eidolon:DynamicRescue':{zh:'营救人质',en:'Rescue',pace:'fast'},
+ 'eidolon:DynamicAssassinate':{zh:'刺杀目标',en:'Assassinate',pace:'fast'},
+ 'eidolon:DynamicExterminate':{zh:'歼灭敌人',en:'Exterminate',pace:'fast'},
+ 'deimos:DynamicAreaDefense':{zh:'区域防御',en:'Area Defense',pace:'slow'},
+ 'deimos:DynamicExcavation':{zh:'挖掘',en:'Excavation',pace:'slow'},
+ 'deimos:DynamicExcavationEndless':{zh:'无尽挖掘',en:'Endless Excavation',pace:'slow'},
+ 'deimos:DynamicCorpusSurvivors':{zh:'护送研究员',en:'Latrox Une',pace:'slow'},
+ 'deimos:DynamicPurify':{zh:'净化样本',en:'Purify Samples',pace:'medium'},
+ 'deimos:DynamicKeyPieces':{zh:'收集样本',en:'Collect Samples',pace:'fast'},
+ 'deimos:DynamicGrineerSurvivors':{zh:'协助 Grineer',en:'Grineer Squad',pace:'fast'},
+ 'deimos:DynamicAssassinate':{zh:'刺杀目标',en:'Assassinate',pace:'fast'},
+ 'deimos:DynamicExterminate':{zh:'歼灭感染者',en:'Exterminate',pace:'fast'},
+ 'venus:DynamicAmbush':{zh:'伏击线圈滚轮',en:'Ambush Coildrive',pace:'slow'},
+ 'venus:DynamicDroneDefense':{zh:'防御无人机',en:'Drone Defense',pace:'slow'},
+ 'venus:DynamicExcavation':{zh:'挖掘',en:'Excavation',pace:'slow'},
+ 'venus:DynamicResourceCapture':{zh:'占领补给箱',en:'Case Capture',pace:'slow'},
+ 'venus:DynamicCaches':{zh:'搜寻储藏箱',en:'Cache Recovery',pace:'medium'},
+ 'venus:DynamicCachesAirDrop':{zh:'拦截空投箱',en:'Credit Caches',pace:'medium'},
+ 'venus:DynamicRecovery':{zh:'搜寻尸体',en:'Search Bodies',pace:'medium'},
+ 'venus:DynamicBaseSpy':{zh:'潜入间谍',en:'Spy',pace:'fast'},
+ 'venus:DynamicAssassinate':{zh:'刺杀目标',en:'Assassinate',pace:'fast'},
+ 'venus:DynamicExterminate':{zh:'歼灭敌人',en:'Exterminate',pace:'fast'},
+ 'venus:DynamicExterminateDrones':{zh:'摧毁无人机',en:'Destroy Drones',pace:'fast'},
+ 'venus:DynamicExterminateMoas':{zh:'歼灭恐鸟',en:'Destroy Moas',pace:'fast'},
+};
+
+function normalizeEncounterKey(rawPath:string):{key:string;meta:EncounterMeta}{
+ const leaf=rawPath.split('/').pop()??rawPath;
+ const normalizedLeaf=leaf.startsWith('Narmer')?leaf.slice('Narmer'.length):leaf;
+ const lower=rawPath.toLowerCase();
+ const region=lower.includes('/eidolon/')
+  ?'eidolon'
+  :lower.includes('/infestedmicroplanet/')
+   ?'deimos'
+   :lower.includes('/venus/')
+    ?'venus'
+    :'other';
+ const key=`${region}:${normalizedLeaf}`;
+ const found=BOUNTY_ENCOUNTER_META[key];
+ if(found)return {key,meta:found};
+ const fallbackLabel=normalizedLeaf
+  .replace(/^Dynamic/,'')
+  .replace(/([a-z])([A-Z])/g,'$1 $2')
+  .trim()||leaf;
+ return {key,meta:{zh:fallbackLabel,en:fallbackLabel,pace:'medium'}};
+}
+
+const PACE_ORDER:Record<BountyEncounterPace,number>={slow:0,medium:1,fast:2};
+
+export function computeBountyStageOdds(
+ catalog:BountyCatalog|null,
+ jobType:string,
+ stageCount?:number,
+):BountyStageOddsSummary|null{
+ const rawStages=catalog?.jobs[jobType]?.stages;
+ if(!rawStages?.length)return null;
+
+ const targetCount=stageCount&&stageCount>0&&stageCount<rawStages.length
+  ?stageCount
+  :rawStages.length;
+ const activeRawStages=targetCount<rawStages.length
+  ?[...rawStages.slice(0,targetCount-1),rawStages[rawStages.length-1]]
+  :rawStages;
+
+ const keyToIdx=new Map<string,number>();
+ const metas:{key:string;meta:EncounterMeta}[]=[];
+ const stagesIdx:number[][]=activeRawStages.map(stage=>{
+  const unique:number[]=[];
+  for(const raw of stage){
+   const norm=normalizeEncounterKey(raw);
+   let idx=keyToIdx.get(norm.key);
+   if(idx===undefined){
+    idx=metas.length;
+    keyToIdx.set(norm.key,idx);
+    metas.push(norm);
+   }
+   if(!unique.includes(idx))unique.push(idx);
+  }
+  return unique;
+ }).filter(st=>st.length>0);
+
+ if(!stagesIdx.length||metas.length>24)return null;
+
+ let dist=new Map<number,number>([[0,1]]);
+ const expectedCounts=new Array<number>(metas.length).fill(0);
+ const finalStageIdx=stagesIdx.length-1;
+ const finalChances=new Array<number>(metas.length).fill(0);
+
+ for(let s=0;s<stagesIdx.length;s++){
+  const pool=stagesIdx[s];
+  const nextDist=new Map<number,number>();
+  for(const [state,prob] of dist){
+   const usedMask=state>>>5;
+   const lastIdx=(state&31)-1;
+   let candidates=pool.filter(idx=>(usedMask&(1<<idx))===0);
+   if(!candidates.length){
+    const nonRepeat=pool.filter(idx=>idx!==lastIdx);
+    candidates=nonRepeat.length?nonRepeat:pool;
+   }
+   const stepProb=prob/candidates.length;
+   for(const idx of candidates){
+    expectedCounts[idx]+=stepProb;
+    if(s===finalStageIdx)finalChances[idx]+=stepProb;
+    const nextMask=usedMask|(1<<idx);
+    const nextState=(nextMask<<5)|(idx+1);
+    nextDist.set(nextState,(nextDist.get(nextState)??0)+stepProb);
+   }
+  }
+  dist=nextDist;
+ }
+
+ const atLeastOnce=new Array<number>(metas.length).fill(0);
+ let slowMask=0;
+ for(let i=0;i<metas.length;i++){
+  if(metas[i].meta.pace==='slow')slowMask|=1<<i;
+ }
+ let slowStageChance=0;
+ for(const [state,prob] of dist){
+  const usedMask=state>>>5;
+  if((usedMask&slowMask)!==0)slowStageChance+=prob;
+  for(let i=0;i<metas.length;i++){
+   if((usedMask&(1<<i))!==0)atLeastOnce[i]+=prob;
+  }
+ }
+
+ let expectedSlowCount=0;
+ const encounters:BountyStageEncounterOdd[]=metas.map((entry,i)=>{
+  if(entry.meta.pace==='slow')expectedSlowCount+=expectedCounts[i];
+  return {
+   id:entry.key,
+   zh:entry.meta.zh,
+   en:entry.meta.en,
+   pace:entry.meta.pace,
+   chance:Math.round(atLeastOnce[i]*1000)/10,
+   expectedCount:Math.round(expectedCounts[i]*100)/100,
+   finalChance:Math.round(finalChances[i]*1000)/10,
+  };
+ }).sort((a,b)=>{
+  if(PACE_ORDER[a.pace]!==PACE_ORDER[b.pace])return PACE_ORDER[a.pace]-PACE_ORDER[b.pace];
+  if(b.chance!==a.chance)return b.chance-a.chance;
+  return b.finalChance-a.finalChance;
+ });
+
+ return {
+  stageCount:stagesIdx.length,
+  slowStageChance:Math.round(slowStageChance*1000)/10,
+  expectedSlowCount:Math.round(expectedSlowCount*100)/100,
+  encounters,
  };
 }

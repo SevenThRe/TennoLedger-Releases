@@ -186,6 +186,7 @@ fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String
         "riven_attributes" => ("GET", "/v2/riven/attributes".into(), false),
         "riven_weapons" => ("GET", "/v2/riven/weapons".into(), false),
         "rivens" => ("GET", "/v1/auctions/search".into(), false),
+        "ducats" => ("GET", "/v1/tools/ducats".into(), false),
         _ => return Err(crate::i18n_error::code("MARKET_ACTION_UNSUPPORTED")),
     })
 }
@@ -588,7 +589,13 @@ fn pace_with_priority(riven: bool, bulk: bool) -> Result<(), String> {
     }
 }
 fn cache_ttl(key: &str) -> Duration {
-    Duration::from_secs(if key.ends_with("/v2/items") { 3600 } else { 60 })
+    Duration::from_secs(if key.ends_with("/v2/items") {
+        3600
+    } else if key.ends_with("/v1/tools/ducats") {
+        600
+    } else {
+        60
+    })
 }
 fn insert_cache(cache: &mut HashMap<String, (Instant, Value)>, key: String, value: Value) {
     let now = Instant::now();
@@ -2404,6 +2411,7 @@ fn extract_market_envelope(action: &str, path: &str, write: bool, result: &Value
                 .cloned()
                 .or_else(|| result.get("payload").cloned()),
             "auctions_mine" => result.pointer("/payload/auctions").cloned(),
+            "ducats" => result.get("payload").cloned(),
             _ => None,
         }
     } else {
@@ -3884,5 +3892,23 @@ mod async_session_tests {
             Err(ProfileFetchError::Transient("should not run".into()))
         });
         assert!(!called);
+    }
+
+    #[test]
+    fn ducats_route_ttl_and_envelope_work() {
+        let (method, path, auth) = route("ducats", "").unwrap();
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/v1/tools/ducats");
+        assert!(!auth);
+        assert_eq!(cache_ttl("pc/v1/tools/ducats"), Duration::from_secs(600));
+        let raw = json!({
+            "payload": {
+                "previous_hour": [{"item": "abc", "ducats": 45, "ducats_per_platinum_wa": 11.25}],
+                "previous_day": [{"item": "abc", "ducats": 45, "ducats_per_platinum_wa": 10.5}]
+            }
+        });
+        let env = extract_market_envelope("ducats", &path, false, &raw).unwrap();
+        assert_eq!(env["data"]["previous_hour"][0]["ducats"], 45);
+        assert_eq!(env["data"]["previous_day"][0]["ducats_per_platinum_wa"], 10.5);
     }
 }

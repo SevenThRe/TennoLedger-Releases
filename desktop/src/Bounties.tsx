@@ -44,6 +44,7 @@ import {
  cleanBountyTitle,
  cleanChallengeDesc,
  collectBountyWarmupSlugs,
+ computeBountyStageOdds,
  decodeBountyShareCode,
  describeBountySubscription,
  effectiveSubscriptionChallenges,
@@ -200,6 +201,10 @@ function formatInlineChipName(reward:Pick<BountyReward,'zh'|'en'|'quantity'>,en:
 
 function formatChance(chance:number):string{
  return `${chance.toFixed(chance%1===0?0:chance*10%1===0?1:2)}%`;
+}
+
+function formatStagePct(chance:number):string{
+ return Math.abs(chance-Math.round(chance))<0.05?`${Math.round(chance)}%`:`${chance.toFixed(1)}%`;
 }
 
 function formatPriceTooltip(
@@ -1760,6 +1765,43 @@ export default function Bounties({
             </div>
            )}
 
+           {(()=>{
+            const stageOdds=computeBountyStageOdds(b.catalog,selectedJob.jobType,selectedJob.standingStages.length);
+            if(!stageOdds)return null;
+            return (
+             <div className="bountyStageOddsPanel">
+              <div className="bountyStageOddsHead">
+               <span className="bountyStageOddsLabel">{L('可能阶段概率','Possible Stage Odds')}</span>
+               <span className={'bountyStageRiskPill '+(stageOdds.slowStageChance===0?'safe':'slow')}>
+                {stageOdds.slowStageChance===0
+                 ?L('无长阶段','No slow stages')
+                 :L(`长阶段 ${formatStagePct(stageOdds.slowStageChance)} · 均 ${stageOdds.expectedSlowCount.toFixed(1)} 段`,`Slow ${formatStagePct(stageOdds.slowStageChance)} · ~${stageOdds.expectedSlowCount.toFixed(1)}/run`)}
+               </span>
+              </div>
+              <div className="bountyStageOddsList">
+               {stageOdds.encounters.map(enc=>{
+                const label=en?enc.en:enc.zh;
+                const tip=[
+                 `${label} · ${formatStagePct(enc.chance)}`,
+                 enc.expectedCount>1.01?L(`均 ${enc.expectedCount.toFixed(2)} 次/把`,`~${enc.expectedCount.toFixed(2)}/run`):null,
+                 enc.finalChance>0?L(`终段 ${formatStagePct(enc.finalChance)}`,`Final ${formatStagePct(enc.finalChance)}`):null,
+                ].filter(Boolean).join(' · ');
+                return (
+                 <span key={enc.id} className={`bountyStageOddChip pace-${enc.pace}`} title={tip}>
+                  <span className={`bountyStagePaceDot ${enc.pace}`}/>
+                  <span className="bountyStageOddName">{label}</span>
+                  <span className="bountyStageOddPct">{formatStagePct(enc.chance)}</span>
+                  {enc.finalChance>0&&(
+                   <em className="bountyStageFinalTag">{L('终','F')}</em>
+                  )}
+                 </span>
+                );
+               })}
+              </div>
+             </div>
+            );
+           })()}
+
            <div className="bountyRarityGroups">
             {(['rare','uncommon','common'] as const).map((rarity:BountyRarity)=>{
              const list=selectedJobGroups[rarity];
@@ -2072,6 +2114,29 @@ export default function Bounties({
                     </span>
                    )}
                   </div>
+
+                  {(()=>{
+                   const recOdds=computeBountyStageOdds(b.catalog,rec.jobType,5);
+                   if(!recOdds)return null;
+                   const slowEncs=recOdds.encounters.filter(e=>e.pace==='slow');
+                   const finalEncs=recOdds.encounters.filter(e=>e.finalChance>0);
+                   return (
+                    <div className="bountyRecStageOdds">
+                     <span className={'bountyStageRiskPill '+(recOdds.slowStageChance===0?'safe':'slow')}>
+                      {recOdds.slowStageChance===0
+                       ?L('无长阶段','No slow stages')
+                       :L(`长阶段 ${formatStagePct(recOdds.slowStageChance)}`,`Slow ${formatStagePct(recOdds.slowStageChance)}`)}
+                     </span>
+                     {(slowEncs.length>0?slowEncs:finalEncs).map(enc=>(
+                      <span key={enc.id} className={`bountyStageOddChip compact pace-${enc.pace}`}>
+                       <span className="bountyStageOddName">{en?enc.en:enc.zh}</span>
+                       <span className="bountyStageOddPct">{formatStagePct(enc.chance)}</span>
+                       {enc.finalChance>0&&<em className="bountyStageFinalTag">{L('终','F')}</em>}
+                      </span>
+                     ))}
+                    </div>
+                   );
+                  })()}
 
                   <div className="bountyRecFoot">
                    <span className="bountyRecScope">

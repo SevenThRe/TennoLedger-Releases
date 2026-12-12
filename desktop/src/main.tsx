@@ -62,6 +62,7 @@ const RoutinePanel=React.lazy(()=>import('./RoutinePanel'));
 const Market=React.lazy(()=>import('./Market'));
 const RivenMarket=React.lazy(()=>import('./RivenMarket'));
 const RelicPlanner=React.lazy(()=>import('./RelicPlanner'));
+const DucatsKioskHud=React.lazy(()=>import('./DucatsKioskHud'));
 import {isPerfMonitorEnabled,onPerfProfilerRender,subscribePerfMonitor} from './perfMonitor';
 import TodoRuntimeHost from './TodoRuntimeHost';
 import type {AssistantStaticData} from './assistantRuntime';
@@ -742,6 +743,8 @@ void i18nReady.then(()=>{
   ?<AppErrorBoundary scope="subwindow:game-overlay" variant="subwindow"><AccountProvider><React.Suspense fallback={null}><GameOverlay/></React.Suspense></AccountProvider></AppErrorBoundary>
   :params.get('todoHud')==='1'
    ?<AppErrorBoundary scope="subwindow:todo-hud" variant="subwindow"><ThemeRuntime overlay/><AccountProvider><WorldProvider><React.Suspense fallback={null}><TodoHud/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
+   :params.get('ducatsHud')==='1'
+    ?<AppErrorBoundary scope="subwindow:ducats-hud" variant="subwindow"><ThemeRuntime overlay/><AccountProvider><React.Suspense fallback={null}><DucatsKioskHud/></React.Suspense></AccountProvider></AppErrorBoundary>
    :params.get('ordisFloat')==='1'
     ?<AppErrorBoundary scope="subwindow:ordis-float" variant="subwindow"><ThemeRuntime overlay/><AccountProvider><WorldProvider><React.Suspense fallback={null}><OrdisFloatWindow/></React.Suspense></WorldProvider></AccountProvider></AppErrorBoundary>
     :<AccountProvider><WorldProvider><WindowShell><StartupUpdate>{params.get('arbitrationLive')==='1'?<AppErrorBoundary scope="subwindow:arbitration-live" variant="subwindow"><React.Suspense fallback={null}><ArbitrationLive/></React.Suspense></AppErrorBoundary>:<StatsShareProvider><App/></StatsShareProvider>}</StartupUpdate></WindowShell></WorldProvider></AccountProvider>;

@@ -58,8 +58,8 @@ test('complete shipped crafting catalog resolves every remaining target without 
  assert.equal(d.remaining.goals.some(g=>g.itemId==='/Lotus/Types/Friendly/Pets/CreaturePets/CreaturePetParts/Deimos/InfestedCritterAntigenA'),true);
 
  const cryo=d.remaining.requirements['/Lotus/Types/Items/MiscItems/Cryotic'];
- assert.equal(cryo?.needed,123590);
- assert.equal(Object.values(cryo?.demandByGoal??{}).reduce((sum,n)=>sum+n,0),123590);
+ assert.equal(cryo?.needed,124190);
+ assert.equal(Object.values(cryo?.demandByGoal??{}).reduce((sum,n)=>sum+n,0),124190);
 });
 
 test('selected resource crafting expands ingredients and can be switched back',()=>{

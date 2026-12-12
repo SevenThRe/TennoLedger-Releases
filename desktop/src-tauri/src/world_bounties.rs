@@ -420,6 +420,18 @@ fn normalize_mission_code<'a>(raw: &'a str) -> &'a str {
         "MT_ARENA" => "Arena",
         "MT_ASSAULT" => "Assault",
         "MT_CROSSFIRE" => "Crossfire",
+        "MT_RACKET" => "Racket",
+        "MT_MAYHEM" => "Mayhem",
+        "MT_CONVOY" => "Convoy",
+        "MT_TAU_WAR" => "Tau War",
+        "MT_DESCENT" => "Descent",
+        "MT_ASCENSION" => "Ascension",
+        "MT_OFFERING" => "Shrine Defense",
+        "MT_ENDLESS_DUVIRI" => "The Circuit",
+        "MT_LANDSCAPE" => "Free Roam",
+        "MT_RAILJACK" => "Skirmish",
+        "MT_VAULTS" => "Isolation Vault",
+        "MT_PVPVE" => "Faceoff",
         _ => raw,
     }
 }

@@ -1,10 +1,11 @@
 {
-  "version": "0.1.24",
-  "url": "https://github.com/SevenThRe/TennoLedger-Releases/releases/download/v0.1.24/TennoLedger_0.1.24_build-resources.zip",
+  "version": "0.1.27",
+  "url": "https://github.com/SevenThRe/TennoLedger-Releases/releases/download/v0.1.27/TennoLedger_0.1.27_build-resources.zip",
   "mirrors": [
-    "https://gitlab.com/api/v4/projects/SevenThRe%2FTennoLedger-Releases/packages/generic/tennoledger/0.1.24/TennoLedger_0.1.24_build-resources.zip"
+    "https://github.com/SevenThRe/TennoLedger-Releases/releases/download/data-feed-latest/TennoLedger_0.1.27_build-resources.zip",
+    "https://gitlab.com/api/v4/projects/SevenThRe%2FTennoLedger-Releases/packages/generic/tennoledger/0.1.27/TennoLedger_0.1.27_build-resources.zip"
   ],
-  "sha256": "24cd94abb085065818f295a3662d906f4ffd5c966e2e428f6b7054ba121ad38a",
-  "files": 4711,
-  "bytes": 403904321
+  "sha256": "5965a2cf317b81b26fd74304ac7aee1617f74b2b7cc444a5904b281cd510bc62",
+  "files": 5107,
+  "bytes": 411111824
 }

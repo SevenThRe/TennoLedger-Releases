@@ -70,7 +70,16 @@ export default defineConfig(({ command }) => ({
   plugins: [localizeTauriCoreInvokePlugin(), copyInlinePublicAssetsPlugin()],
   assetsInclude: ['**/*.riv'],
   optimizeDeps: { entries: ['index.html'] },
-  server: { watch: { ignored: ['**/src-tauri/**', '**/tests/mounted/**'] } },
+  server: {
+    watch: { ignored: ['**/src-tauri/**', '**/tests/mounted/**'] },
+    proxy: {
+      '/wm-dev-proxy': {
+        target: 'https://api.warframe.market',
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/wm-dev-proxy/, ''),
+      },
+    },
+  },
   build: {
     rollupOptions: {
       output: {

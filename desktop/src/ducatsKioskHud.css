@@ -1,0 +1,673 @@
+/* Pinned Always-On-Top Ducats Kiosk HUD (?ducatsHud=1) & Inline Floating HUD
+ * Fully wired to the 22-slot custom theme tokens (--color-bg-1, --color-card, --color-tab-active, --color-tab-lighter).
+ */
+
+html[data-ducats-hud='true'],
+html[data-ducats-hud='true'] body,
+html[data-ducats-hud='true'] #root,
+html[data-custom-theme='true'][data-ducats-hud='true'],
+html[data-custom-theme='true'][data-ducats-hud='true'] body,
+html[data-custom-theme='true'][data-ducats-hud='true'] #root {
+  background: transparent !important;
+  background-image: none !important;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ducatsKioskHud {
+  --dk-alpha: 0.94;
+  --dk-border: var(--theme-border, var(--ui-line, rgba(255, 255, 255, 0.14)));
+  --dk-border-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  --dk-accent: var(--color-tab-lighter, #b59dff);
+  --dk-accent-fill: var(--color-tab-active, #5923cb);
+  --dk-accent-hover: var(--color-tab-hover, #6948c4);
+  --dk-success: var(--color-buy-active, var(--ui-success, #6ee7b7));
+
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--dk-accent) 42%, var(--dk-border-strong));
+  background: color-mix(
+    in srgb,
+    var(--color-bg-1, #0f1524) calc(var(--dk-alpha) * 100%),
+    transparent
+  );
+  color: var(--color-text, #eef4fc);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--color-text, #fff) 10%, transparent),
+    0 18px 44px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(var(--motion-t2-blur, 18px)) saturate(135%);
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow: hidden;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.ducatsKioskHud * {
+  box-sizing: border-box;
+}
+
+html[data-custom-theme='true'] .ducatsKioskHud svg {
+  color: inherit;
+}
+
+.ducatsKioskHud.is-complete {
+  border-color: color-mix(in srgb, var(--dk-success) 55%, var(--dk-border-strong));
+}
+
+.ducatsKioskHud.is-subwindow {
+  width: 100%;
+  height: 100%;
+}
+
+.ducatsKioskHud.is-inline-floating {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: var(--z-floating, 660);
+  width: 356px;
+  max-height: 334px;
+}
+
+.ducatsKioskHud header.dkHeader {
+  flex: none;
+  width: 100%;
+  height: 38px;
+  margin: 0;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  gap: 6px;
+  padding: 0 7px 0 9px;
+  border-bottom: 1px solid var(--dk-border);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--color-bg-2, #171f32) 82%, transparent),
+    color-mix(in srgb, var(--color-bg-2, #171f32) 56%, transparent)
+  );
+  user-select: none;
+  cursor: move;
+}
+
+.ducatsKioskHud.is-collapsed header.dkHeader {
+  height: 100%;
+  border-bottom-color: transparent;
+}
+
+.dkDragLead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.dkGrip {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--color-navigation-hover);
+  opacity: 0.65;
+}
+
+.dkLiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dk-accent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--dk-accent) 75%, transparent);
+}
+
+.dkLiveDot.is-done {
+  background: var(--dk-success);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--dk-success) 75%, transparent);
+}
+
+.dkBrandTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--color-text);
+}
+
+.dkProgressChip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid color-mix(in srgb, var(--dk-accent) 40%, var(--dk-border));
+  background: color-mix(in srgb, var(--dk-accent-fill) 22%, transparent);
+  color: var(--color-text);
+  flex: none;
+}
+
+.dkCollapsedTicker {
+  font-size: 11px;
+  color: var(--color-navigation-hover);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dkHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.dkLangPill {
+  display: inline-flex;
+  padding: 2px;
+  margin-right: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--dk-border);
+  background: var(--color-bg-1);
+  gap: 1px;
+}
+
+.dkLangPill button {
+  border: 0;
+  background: transparent;
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.dkLangPill button[aria-pressed='true'] {
+  background: var(--dk-accent-fill);
+  color: var(--color-text-bg, #fff);
+}
+
+.dkCtrlBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-navigation-hover);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.dkCtrlBtn svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 140ms ease;
+}
+
+.dkCtrlBtn .dkRot180 {
+  transform: rotate(180deg);
+}
+
+.dkCtrlBtn:hover {
+  background: var(--color-card-hover);
+  color: var(--color-text);
+}
+
+.dkCtrlBtn.is-close:hover {
+  background: color-mix(in srgb, var(--color-sell, #7f293a) 55%, var(--color-card-hover));
+  color: var(--color-text);
+}
+
+.dkMeterBar {
+  flex: none;
+  padding: 7px 11px 6px;
+  background: color-mix(in srgb, var(--color-bg-2) 45%, transparent);
+  border-bottom: 1px solid var(--dk-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dkMeterMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.dkMeterLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dkMeterLabel img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.dkMeterLabel strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.dkMeterLabel small {
+  font-size: 11.5px;
+  color: var(--color-navigation-hover);
+}
+
+.dkMeterPct {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dk-accent);
+}
+
+.dkMeterTrack {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-bg-3, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+}
+
+.dkMeterFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--dk-accent-fill), var(--dk-accent));
+  transition: width 180ms ease;
+}
+
+.ducatsKioskHud.is-complete .dkMeterFill {
+  background: linear-gradient(90deg, var(--color-buy, #1c8058), var(--dk-success));
+}
+
+.dkBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px 10px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.dkHeroCard {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dk-accent) 44%, var(--dk-border));
+  background:
+    radial-gradient(
+      ellipse 75% 65% at 15% 0%,
+      color-mix(in srgb, var(--dk-accent-fill) 18%, transparent),
+      transparent 75%
+    ),
+    var(--color-card, var(--color-bg-2));
+}
+
+.dkHeroTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dkHeroArt {
+  width: 46px;
+  height: 46px;
+  border-radius: 9px;
+  border: 1px solid var(--dk-border);
+  background: var(--color-bg-1);
+  display: grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+}
+
+.dkHeroArt img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.dkHeroText {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dkHeroName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.28;
+  color: var(--color-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.dkClipChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dk-border);
+  background: var(--color-bg-1);
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.dkClipChip:hover {
+  border-color: var(--dk-accent);
+  color: var(--color-text);
+}
+
+.dkClipChip img {
+  width: 10.5px;
+  height: 10.5px;
+  object-fit: contain;
+}
+
+.dkClipChip.is-copied {
+  border-color: color-mix(in srgb, var(--dk-success) 55%, var(--dk-border));
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 32%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dkHeroFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--dk-border);
+}
+
+.dkCountBadge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dkCountQty {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--dk-accent);
+}
+
+.dkCountDucats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-navigation-hover);
+}
+
+.dkCountDucats img {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+}
+
+.dkStepControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dkPrevBtn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--dk-border);
+  background: var(--color-bg-1);
+  color: var(--color-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dkPrevBtn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dkPrevBtn:hover:not(:disabled) {
+  background: var(--color-card-hover);
+  border-color: var(--dk-accent);
+}
+
+.dkPrevBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dkActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dk-accent) 52%, var(--dk-border-strong));
+  background: var(--dk-accent-fill);
+  color: var(--color-text-bg, #fff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, transform 110ms ease;
+}
+
+.dkActionBtn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dkActionBtn:hover {
+  background: var(--dk-accent-hover);
+  border-color: var(--dk-accent);
+}
+
+.dkActionBtn:active {
+  transform: scale(0.975);
+}
+
+.dkSecondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--dk-border);
+  background: var(--color-bg-1);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dkSecondaryBtn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dkSecondaryBtn:hover {
+  background: var(--color-card-hover);
+  border-color: var(--dk-accent);
+}
+
+.dkDoneCard {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dk-success) 48%, var(--dk-border));
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 24%, var(--color-card, var(--color-bg-2)));
+  text-align: center;
+}
+
+.dkDoneBadge {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 55%, var(--color-bg-1));
+  border: 1px solid color-mix(in srgb, var(--dk-success) 55%, var(--dk-border));
+}
+
+.dkDoneBadge img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.dkDoneActions {
+  display: flex;
+  gap: 8px;
+}
+
+.dkQueue {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-right: 2px;
+}
+
+.dkQueueItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border-left: 2px solid transparent;
+  background: color-mix(in srgb, var(--color-card, var(--color-bg-2)) 58%, transparent);
+  cursor: pointer;
+  font-size: 11.5px;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.dkQueueItem:hover {
+  background: var(--color-card-hover);
+}
+
+.dkQueueItem.is-current {
+  border-left-color: var(--dk-accent);
+  background: color-mix(in srgb, var(--dk-accent-fill) 18%, var(--color-card, var(--color-bg-2)));
+}
+
+.dkQueueItem.is-done {
+  opacity: 0.5;
+}
+
+.dkQueueItem.is-done .dkQueueLabel {
+  text-decoration: line-through;
+}
+
+.dkStepCircle {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--dk-border-strong);
+  background: var(--color-bg-1);
+  color: var(--color-navigation-hover);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  flex: none;
+}
+
+.dkQueueItem.is-current .dkStepCircle:not(.is-checked) {
+  border-color: var(--dk-accent);
+  color: var(--dk-accent);
+}
+
+.dkStepCircle.is-checked {
+  border-color: var(--dk-success);
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 55%, var(--color-bg-1));
+  color: var(--color-text);
+}
+
+.dkQueueLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dkQueueMeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.dkQueueMeta b {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.dkQueueMeta small {
+  font-size: 10.5px;
+  color: var(--color-navigation-hover);
+}
+
+.dkEmpty {
+  padding: 20px 10px;
+  text-align: center;
+  color: var(--color-navigation-hover);
+}
+
+.dkEmpty p {
+  margin: 0;
+}

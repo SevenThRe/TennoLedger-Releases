@@ -109,7 +109,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  };
  const initParsed=parseInitialTab(initialTab);
  const [tab,setTab]=useState(initParsed.main),[ordisSubTab,setOrdisSubTab]=useState<OrdisSettingsSubTab>(initParsed.sub),[ordisSubTabSeq,setOrdisSubTabSeq]=useState(0),[searchQuery,setSearchQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
- const [syncSafety,setSyncSafety]=useState<{inventorySafeMode:boolean;allowMemoryScanFallback:boolean}>({inventorySafeMode:false,allowMemoryScanFallback:false});
+ const [syncSafety,setSyncSafety]=useState<{inventorySafeMode:boolean;allowMemoryScanFallback:boolean}>({inventorySafeMode:false,allowMemoryScanFallback:true});
  useEffect(()=>{
   if(!native)return;
   let alive=true;
@@ -252,7 +252,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
     {row(L('账户同步','Account sync'),<button className="motionOrokinSheen" disabled={!native||working||!collector.status.enabled||collector.status.scanCode==='helper-fetching'} onClick={()=>void run(async()=>{if(!await invoke<boolean>('collector_request_refresh'))throw Error(L('请先开启自动同步','Enable automatic sync first'));showSuccessToast(L('已请求同步','Sync requested'));})}>{L('立即同步','Sync now')}</button>)}
     {toggle(L('记录资产统计','Record asset statistics'),appPreferences.recordStats,()=>setAppPreferences({...appPreferences,recordStats:!appPreferences.recordStats}),!preferenceReady)}
     {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback}),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'),undefined,true)}
-    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback}),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'),undefined,true)}
+    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback}),!native||syncSafety.inventorySafeMode,L('默认开启（安全模式下禁用）。当外部采集助手未识别到游戏会话时，以只读方式扫描会话令牌。','Enabled by default outside Safe Mode. Scans session tokens read-only when the helper cannot match a session.'),undefined,true)}
    </>,'auto-sync')}
    <div data-setting-section="account-profiles" data-ordis-denylist="true"><AccountProfiles/></div>
    {group(L('数据导出','Data export'),<div className="settingsPremiumFeature"><div><strong>{L('导出所有数据','Export all my data')}</strong><p className="settingsHint">{L('保存一份已记录的数据到桌面','Save a copy of your recorded data to your desktop')}</p></div><button disabled={!onExport||exportBusy} onClick={()=>void run(async()=>{const result=await onExport?.();if(result!==false&&result!==undefined){const text=L('数据导出已完成','Data export completed');showSuccessToast(text);}})}>{L('导出到桌面','Export to desktop')}</button></div>,'data-export-import')}

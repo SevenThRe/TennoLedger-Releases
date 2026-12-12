@@ -1,4 +1,5 @@
 import {useLayoutEffect,useRef,type ReactNode} from 'react';
+import './world.css';
 import './foundryLayout.css';
 export default function CollectionWorldLayout({foundry,children}:{foundry:boolean;children:ReactNode}){
  const root=useRef<HTMLDivElement>(null);

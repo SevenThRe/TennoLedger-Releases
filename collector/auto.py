@@ -540,11 +540,115 @@ def warm_reward_ocr(engine):
     reward_ocr(engine,image,dict(mode='full',percent=100))
 
 
+def _is_self_advisor_or_ui_line(text):
+    trimmed = (text or '').strip()
+    if not trimmed:
+        return False
+    if '推荐【' in trimmed or '推荐[' in trimmed:
+        return True
+    lower = trimmed.lower()
+    if lower.startswith('pick [') or lower.startswith('pick【'):
+        return True
+    norm = normalize(trimmed)
+    return norm.startswith('ordis推荐') or norm.startswith('ordispick') or norm in ('复制奖励', 'copyrewards')
+
+
+def _reward_card_is_better(candidate, incumbent):
+    cand_matched = candidate.get('itemId') is not None
+    inc_matched = incumbent.get('itemId') is not None
+    if cand_matched != inc_matched:
+        return cand_matched
+    cand_conf = float(candidate.get('ocrConfidence') or 0.0)
+    inc_conf = float(incumbent.get('ocrConfidence') or 0.0)
+    if abs(cand_conf - inc_conf) > 1e-6:
+        return cand_conf > inc_conf
+    return len(normalize(candidate.get('text') or '')) > len(normalize(incumbent.get('text') or ''))
+
+
+def _deduplicate_reward_cards(cards, width, height, bottom, menu_scale):
+    if len(cards) <= 1 or width <= 0 or height <= 0:
+        return cards
+    left, _, vw, _ = hud_viewport(width, height)
+    scale = _effective_menu_scale(height, menu_scale) if menu_scale is not None else 1.0
+
+    max_row_dy = 0.06 * height
+    expected_bottom_y = bottom * height
+    best_anchor_cy = cards[0]['box'][1] + cards[0]['box'][3] * 0.5
+    best_weight = 0
+    best_baseline_dist = float('inf')
+    for anchor in cards:
+        anchor_cy = anchor['box'][1] + anchor['box'][3] * 0.5
+        weight = sum(
+            2 if c.get('itemId') is not None else 1
+            for c in cards
+            if abs((c['box'][1] + c['box'][3] * 0.5) - anchor_cy) <= max_row_dy
+        )
+        baseline_dist = abs((anchor['box'][1] + anchor['box'][3]) - expected_bottom_y)
+        if weight > best_weight or (weight == best_weight and baseline_dist < best_baseline_dist):
+            best_weight = weight
+            best_baseline_dist = baseline_dist
+            best_anchor_cy = anchor_cy
+    cards = [c for c in cards if abs((c['box'][1] + c['box'][3] * 0.5) - best_anchor_cy) <= max_row_dy]
+    if len(cards) <= 1:
+        return cards
+
+    min_slot_dx = 0.055 * scale * vw
+    slot_deduped = []
+    for card in cards:
+        if slot_deduped:
+            prev = slot_deduped[-1]
+            prev_left = prev['box'][0]
+            prev_right = prev_left + prev['box'][2]
+            prev_cx = prev_left + prev['box'][2] * 0.5
+            curr_left = card['box'][0]
+            curr_right = curr_left + card['box'][2]
+            curr_cx = curr_left + card['box'][2] * 0.5
+            overlap_w = max(0.0, min(prev_right, curr_right) - max(prev_left, curr_left))
+            min_w = max(1.0, min(prev['box'][2], card['box'][2]))
+            if overlap_w >= 0.25 * min_w or abs(curr_cx - prev_cx) < min_slot_dx:
+                if _reward_card_is_better(card, prev):
+                    slot_deduped[-1] = card
+                continue
+        slot_deduped.append(card)
+    cards = slot_deduped
+    if len(cards) <= 1:
+        return cards
+
+    if menu_scale is not None:
+        inner_min_x = left + _scale_hud_coord(0.14, scale) * vw
+        inner_max_x = left + _scale_hud_coord(0.86, scale) * vw
+        interior_ids = {
+            c['itemId']
+            for c in cards
+            if c.get('itemId') is not None and inner_min_x <= (c['box'][0] + c['box'][2] * 0.5) <= inner_max_x
+        }
+        if interior_ids:
+            cards = [
+                c for c in cards
+                if inner_min_x <= (c['box'][0] + c['box'][2] * 0.5) <= inner_max_x
+                or c.get('itemId') not in interior_ids
+            ]
+
+    if len(cards) == 2 and cards[0].get('itemId') is not None and cards[0]['itemId'] == cards[1].get('itemId'):
+        hud_cx = left + 0.5 * vw
+        cx0 = cards[0]['box'][0] + cards[0]['box'][2] * 0.5
+        cx1 = cards[1]['box'][0] + cards[1]['box'][2] * 0.5
+        d0 = abs(cx0 - hud_cx)
+        d1 = abs(cx1 - hud_cx)
+        center_tol = 0.055 * scale * vw
+        same_side = (cx0 - hud_cx) * (cx1 - hud_cx) > 0.0
+        solo_centered_plus_outlier = min(d0, d1) <= center_tol and abs(((cx0 + cx1) * 0.5) - hud_cx) > center_tol
+        if same_side or solo_centered_plus_outlier:
+            cards = [cards[0]] if d0 <= d1 else [cards[1]]
+
+    return cards
+
+
 def reward_cards(lines, aliases, width, height, menu_scale=None):
     # Reward names occupy the central strip; cluster aligned wrapped lines before matching.
     _, _, vw, _ = hud_viewport(width, height)
     top, bottom = reward_scale_bounds(height, menu_scale) if menu_scale is not None else (.18, .55)
-    candidates = [l for l in lines if top*height < l['y'] < min(.6,bottom+.035)*height and l['w'] < .44*vw]
+    candidates = [l for l in lines if top*height < l['y'] < min(.6,bottom+.035)*height and l['w'] < .44*vw and not _is_self_advisor_or_ui_line(l['text'])]
     groups = []
     for line in sorted(candidates, key=lambda l: l['y']):
         cx = line['x'] + line['w']/2
@@ -600,6 +704,7 @@ def reward_cards(lines, aliases, width, height, menu_scale=None):
         x, y = min(l['x'] for l in used), min(l['y'] for l in used)
         cards.append(dict(itemId=item, text=text, quantity=qty, matchStatus='matched', ocrConfidence=min(l['confidence'] for l in used), box=[x, y, max(l['x']+l['w'] for l in used)-x, max(l['y']+l['h'] for l in used)-y]))
     cards.sort(key=lambda c: c['box'][0])
+    cards = _deduplicate_reward_cards(cards, width, height, bottom, menu_scale)
     # More than four matching groups is not the reward selection screen.
     return cards if 1 <= len(cards) <= 4 else []
 

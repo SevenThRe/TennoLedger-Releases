@@ -149,6 +149,23 @@ test('Market queue, InventoryListing, MarketBulk, RelicTrade, VeiledTrade, Riven
  const accountSrc=read('../src/MarketAccount.tsx');
  assert.match(accountSrc,/\['pc','ps4','xbox','switch','mobile'\]/);
 
+ const accountCss=read('../src/marketAccount.css');
+ assert.doesNotMatch(accountCss,/\.marketAuthDialog input\s*[,{]/);
+ assert.match(accountCss,/\.marketAuthDialog input:not\(\[type=checkbox\]\):not\(\[type=radio\]\)/);
+ assert.match(accountCss,/\.marketAuthDialog \.marketRemember input\[type=checkbox\]:checked::before/);
+ assert.match(accountCss,/\.marketPresence \.marketAutoToggle input\[type=checkbox\]\[role=switch\]:checked/);
+ assert.match(accountCss,/\.marketPresence \.marketAutoSkipCheck input\[type=checkbox\]:checked::before/);
+
+ const rivenCss=read('../src/riven.css');
+ assert.doesNotMatch(rivenCss,/\.marketAccount input\s*[,{]/);
+ assert.doesNotMatch(rivenCss,/\.rivenDialog input\s*[,{]/);
+ assert.match(rivenCss,/\.marketAccount input:not\(\[type=checkbox\]\):not\(\[type=radio\]\):not\(\[type=file\]\)/);
+
+ const presenceSrc=read('../src/MarketPresence.tsx');
+ assert.match(presenceSrc,/role="switch"/);
+ assert.match(presenceSrc,/marketAutoToggle/);
+ assert.match(presenceSrc,/marketAutoSkipCheck/);
+
  const relicSrc=read('../src/RelicTrade.tsx');
  assert.match(relicSrc,/notifyMarketOrdersChanged\(\{kind:'mutated',source:'relic-trade'\}\)/);
 
@@ -165,7 +182,11 @@ test('Market queue, InventoryListing, MarketBulk, RelicTrade, VeiledTrade, Riven
  assert.doesNotMatch(listingSrc,/setTimeout\(resolve,500\)/);
  assert.match(listingSrc,/QUOTE_PREPARE_CONCURRENCY=3/);
  assert.match(listingSrc,/now-old\.at<=120000/);
+ assert.match(listingSrc,/try\{\s*const frozen=structuredClone\(inputs\)/);
  assert.match(listingSrc,/finally\{if\(anyMutated\)void notifyMarketOrdersChanged\(\{kind:'mutated',source:'inventory-listing'\}\)/);
+
+ const listingServiceSrc=read('../src/inventoryListingService.ts');
+ assert.doesNotMatch(listingServiceSrc,/quoteKeyOf\s*:/);
 
  const bulkSrc=read('../src/MarketBulk.tsx');
  assert.doesNotMatch(bulkSrc,/setTimeout\(resolve,150\)/);

@@ -8,6 +8,7 @@ import type {BulkContext} from './marketBulkModel';
 import {reputationRequest} from './tradeReputationModel';
 import {
  TradeAutoCountdown,
+ type AutoTradePhase,
  type AutoTradeView,
 } from './tradeAutoModel';
 import {
@@ -29,6 +30,7 @@ export default function TradeReputation({
  canWrite,
  autoReviewEnabled=false,
  autoDelaySeconds=DEFAULT_AUTO_TRADE_DELAY_SECONDS,
+ onOverlayStateChange,
 }:{
  eventId:string;
  scope:string;
@@ -39,6 +41,7 @@ export default function TradeReputation({
  onBusy:(v:boolean)=>void;
  autoReviewEnabled?:boolean;
  autoDelaySeconds?:number;
+ onOverlayStateChange?:(state:{open:boolean;autoPhase:AutoTradePhase;userCancelled:boolean})=>void;
 }){
  const {i18n}=useTranslation(),L=(zh:string,en:string)=>i18n.language.startsWith('en')?en:zh;
 
@@ -51,6 +54,20 @@ export default function TradeReputation({
  const [autoView,setAutoView]=useState<AutoTradeView>({phase:'idle',seconds:autoDelaySeconds});
  const [autoOutcome,setAutoOutcome]=useState<'idle'|'submitted'|'failed'|'cancelled'>('idle');
  const [autoCancelled,setAutoCancelled]=useState(false);
+ const [docVisible,setDocVisible]=useState(()=>typeof document==='undefined'||document.visibilityState==='visible');
+ const onOverlayStateRef=useRef(onOverlayStateChange);
+ onOverlayStateRef.current=onOverlayStateChange;
+
+ useEffect(()=>{
+  if(typeof document==='undefined')return;
+  const onVis=()=>setDocVisible(document.visibilityState==='visible');
+  document.addEventListener('visibilitychange',onVis);
+  return()=>document.removeEventListener('visibilitychange',onVis);
+ },[]);
+
+ useEffect(()=>{
+  onOverlayStateRef.current?.({open,autoPhase:autoView.phase,userCancelled:autoCancelled});
+ },[open,autoView.phase,autoCancelled]);
 
  const lock=useRef(false),generation=useRef(0),alive=useRef(true);
  const autoTimer=useRef<TradeAutoCountdown|null>(null);
@@ -156,6 +173,7 @@ export default function TradeReputation({
 
  useEffect(()=>{
   if(!native||(!open&&!autoReviewEnabled))return;
+  if(!open&&autoReviewEnabled&&!docVisible)return;
   let live=true;
   let orderId:string;
   try{orderId=reputationRequest(partner,'').receiptOrderId;}catch{return;}
@@ -206,7 +224,7 @@ export default function TradeReputation({
    })
    .catch(()=>{});
   return()=>{live=false;};
- },[open,autoReviewEnabled,autoDelaySeconds,canWrite,disabled,eventId,scope,partner,context.accountId,context.platform]);
+ },[open,autoReviewEnabled,autoDelaySeconds,canWrite,disabled,docVisible,eventId,scope,partner,context.accountId,context.platform]);
 
  useEffect(()=>{
   if(lock.current)return;

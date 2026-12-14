@@ -24,6 +24,34 @@ export function autoPurchaseReviewEligible(input:{
  const key=(input.partner??'').trim().toLowerCase();
  return /^[a-z0-9_.-]{1,64}$/.test(key)&&key!=='.'&&key!=='..';
 }
+export interface TradeOverlayAutoCloseInput{
+ preview:boolean;
+ hovered:boolean;
+ loading:boolean;
+ busy:boolean;
+ reviewFormOpen:boolean;
+ hasError:boolean;
+ settlePhase:AutoTradePhase;
+ reviewAutoPhase:AutoTradePhase;
+ orderSettled:boolean;
+ userCancelled:boolean;
+ delaySeconds:number;
+}
+export function resolveTradeOverlayAutoCloseMs(input:TradeOverlayAutoCloseInput):number|null{
+ if(input.preview||input.hovered||input.loading||input.busy||input.reviewFormOpen||input.hasError)return null;
+ if(
+  input.settlePhase==='counting'||
+  input.settlePhase==='paused'||
+  input.settlePhase==='executing'||
+  input.reviewAutoPhase==='counting'||
+  input.reviewAutoPhase==='paused'||
+  input.reviewAutoPhase==='executing'
+ )return null;
+ if(input.userCancelled)return 12000;
+ if(input.orderSettled||input.settlePhase==='done'||input.reviewAutoPhase==='done')return 1800;
+ const sec=Number.isFinite(input.delaySeconds)?Math.max(3,Math.round(input.delaySeconds)):3;
+ return sec*1000;
+}
 /** One-shot countdown. Activity pauses; invalid identity/visibility or cancellation is terminal. */
 export class TradeAutoCountdown{
  private phase:AutoTradePhase='idle';private timer:unknown=null;private left:number;private deadline=0;

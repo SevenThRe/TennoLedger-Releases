@@ -293,25 +293,71 @@ fn retain_known_player_name(old:Option<&collection::Snapshot>,snapshot:&mut coll
     if profile.name.as_ref().is_none_or(|value|value.trim().is_empty()){profile.name=Some(name.clone());}
 }
 
+fn parse_card_box(card: &serde_json::Value) -> Option<[f64; 4]> {
+    let arr = card.get("box")?.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let x = arr[0].as_f64()?;
+    let y = arr[1].as_f64()?;
+    let w = arr[2].as_f64()?;
+    let h = arr[3].as_f64()?;
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some([x, y, w, h])
+}
+
 fn clean_relic_cards(cards: &[serde_json::Value], catalog: &collection::Catalog) -> Vec<serde_json::Value> {
-    cards
-        .iter()
-        .map(|c| {
-            let id = c["itemId"]
-                .as_str()
-                .filter(|id| catalog.items.iter().any(|i| i.id == *id));
-            let text: String = c["text"].as_str().unwrap_or("").chars().take(160).collect();
-            let mut card = serde_json::json!({
-                "itemId": id,
-                "text": text,
-                "matchStatus": if id.is_some() { "matched" } else { "unresolved" }
-            });
-            if let Some(qty) = c["quantity"].as_u64().filter(|&q| (1..=99).contains(&q)) {
-                card["quantity"] = serde_json::json!(qty);
+    struct Entry {
+        bbox: Option<[f64; 4]>,
+        matched: bool,
+        conf: f64,
+        text_len: usize,
+        value: serde_json::Value,
+    }
+    let mut entries: Vec<Entry> = Vec::with_capacity(cards.len());
+    for c in cards {
+        let id = c["itemId"]
+            .as_str()
+            .filter(|id| catalog.items.iter().any(|i| i.id == *id));
+        let text: String = c["text"].as_str().unwrap_or("").chars().take(160).collect();
+        let mut card = serde_json::json!({
+            "itemId": id,
+            "text": text,
+            "matchStatus": if id.is_some() { "matched" } else { "unresolved" }
+        });
+        if let Some(qty) = c["quantity"].as_u64().filter(|&q| (1..=99).contains(&q)) {
+            card["quantity"] = serde_json::json!(qty);
+        }
+        let bbox = parse_card_box(c);
+        let conf = c["ocrConfidence"].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+        let next = Entry {
+            bbox,
+            matched: id.is_some(),
+            conf,
+            text_len: text.chars().count(),
+            value: card,
+        };
+        if let (Some(curr_box), Some(prev)) = (bbox, entries.last_mut()) {
+            if let Some(prev_box) = prev.bbox {
+                let overlap_w = ((prev_box[0] + prev_box[2]).min(curr_box[0] + curr_box[2])
+                    - prev_box[0].max(curr_box[0]))
+                .max(0.0);
+                let min_w = prev_box[2].min(curr_box[2]).max(1.0);
+                if overlap_w >= 0.25 * min_w {
+                    let better = (next.matched, next.conf, next.text_len)
+                        > (prev.matched, prev.conf, prev.text_len);
+                    if better {
+                        *prev = next;
+                    }
+                    continue;
+                }
             }
-            card
-        })
-        .collect()
+        }
+        entries.push(next);
+    }
+    entries.into_iter().map(|e| e.value).collect()
 }
 
 // Screen observations are absolute counts, never deltas or a complete inventory.
@@ -1323,6 +1369,14 @@ pub fn collector_stderr_tail(state: tauri::State<Collector>) -> Vec<String> {
         assert_eq!(cleaned[2]["matchStatus"], "unresolved");
         assert_eq!(cleaned[2]["quantity"], 2);
         assert!(cleaned[3].get("quantity").is_none());
+
+        let overlapping = vec![
+            serde_json::json!({"itemId": "a", "text": "Vadarya Prime Barrel", "ocrConfidence": 0.91, "box": [1130.0, 640.0, 290.0, 42.0]}),
+            serde_json::json!({"itemId": "a", "text": "Vadarya Prime Barrel", "ocrConfidence": 0.97, "box": [1142.0, 644.0, 285.0, 42.0]}),
+        ];
+        let deduped = clean_relic_cards(&overlapping, &c);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0]["itemId"], "a");
     }
 
     #[test]

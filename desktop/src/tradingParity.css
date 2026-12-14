@@ -107,7 +107,7 @@
 .quoteComposer form{margin:0;display:flex;flex-direction:column;gap:8px}
 .quoteComposer label{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:12px;line-height:16px;color:var(--color-navigation-hover)}
 .quoteComposer .quotePostFields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,1.8fr);gap:7px;align-items:end}
-.quoteComposer input,.quoteComposer select{box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-2);font:inherit;color:var(--color-text)}
+.quoteComposer input:not([type=checkbox]):not([type=radio]),.quoteComposer select{box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-2);font:inherit;color:var(--color-text)}
 .quoteComposer .quotePostFields>button{height:32px;min-height:32px;min-width:0;padding:0 7px;white-space:nowrap;border-radius:6px;font:inherit;font-size:12px;border:1px solid var(--ui-line-strong)}
 .quoteComposer .quoteVariantFields{display:flex;flex-wrap:wrap;gap:8px}
 .quoteComposer .quoteVariantFields>label{flex:1 1 90px}

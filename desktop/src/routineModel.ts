@@ -188,6 +188,8 @@ const DEFAULT_STANDING_KEY_TAGS: Readonly<Record<string, readonly string[]>> = {
   DailyAffiliationZariman: ['ZarimanSyndicate'],
   DailyAffiliationCavia: ['EntratiLabSyndicate'],
   DailyAffiliationHex: ['HexSyndicate'],
+  DailyAffiliationTauFornax: ['TauFornaxSyndicate'],
+  DailyAffiliationHighMoon: ['HighMoonSyndicate'],
   DailyAffiliationLibrary: ['LibrarySyndicate'],
   DailyAffiliationSimaris: ['LibrarySyndicate'],
   DailyAffiliationKahl: ['KahlSyndicate'],

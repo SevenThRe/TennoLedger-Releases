@@ -505,6 +505,9 @@ const BOUNTY_SYNDICATE_HUB: Record<string, { planetKey: string; en: string; zh: 
   ZarimanSyndicate: { planetKey: 'Zariman', en: 'Zariman/Chrysalith Bounty', zh: '扎里曼 / 羽化之穹赏金' },
   EntratiLabSyndicate: { planetKey: 'Entrati Labs', en: 'Entrati Labs/Sanctum Bounty', zh: '英择谛实验室 / 解剖圣所赏金' },
   HexSyndicate: { planetKey: 'Hollvania', en: 'Höllvania/1999 Bounty', zh: '1999 / 霍瓦尼亚赏金' },
+  TauFornaxCasino: { planetKey: 'FORNAX', en: 'Fornax/Lastbloom Lounge Bounty', zh: '熔城 / 终绽休息室赏金' },
+  TauFornaxDocks: { planetKey: 'FORNAX', en: 'Fornax/Manifold 90-BF Bounty', zh: '熔城 / 万生巢 90-BF 赏金' },
+  TauFornaxJunkyard: { planetKey: 'FORNAX', en: 'Fornax/Elder Rustgarden Bounty', zh: '熔城 / 长者锈园赏金' },
 };
 
 export function extractRelicEra(raw: string | null | undefined): WorkflowRelicEra | null {

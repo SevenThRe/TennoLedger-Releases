@@ -108,6 +108,25 @@ pub fn has_prime_token(norm: &str) -> bool {
     norm.contains("prime") || prime_garbled_re().is_match(norm)
 }
 
+/// Reject TennoLedger's own Ordis advisor speech bubbles and overlay UI badges.
+pub fn is_self_advisor_or_ui_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("推荐【") || trimmed.contains("推荐[") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("pick [") || lower.starts_with("pick【") {
+        return true;
+    }
+    let norm = normalize(trimmed);
+    norm.starts_with("ordis推荐")
+        || norm.starts_with("ordispick")
+        || matches!(norm.as_str(), "复制奖励" | "copyrewards")
+}
+
 pub fn is_reward_candidate_text(text: &str) -> bool {
     let (_, stripped) = parse_quantity_prefix(text);
     let norm = normalize(stripped);

@@ -720,4 +720,31 @@ class AutoTests(unittest.TestCase):
         self.assertIsNone(sched.selection_due)
         self.assertGreaterEqual(sched.selection_next, 18.0)
 
+    def test_reward_cards_collapses_single_card_duplicates_and_preserves_symmetric_radshare(self):
+        aliases = Aliases([
+            dict(id='vadarya', name='Vadarya Prime', zh='瓦德雅 Prime', recipe={'parts': [{'itemId': 'vadarya_barrel'}]}),
+            dict(id='vadarya_barrel', name='Barrel', zh='枪管'),
+        ])
+        full = {'mode': 'full', 'percent': 100}
+
+        same_slot = [
+            line('瓦德雅 Prime 枪管', x=1130, y=640, w=295, h=44),
+            line('瓦德雅 Prlme 枪管', x=1142, y=646, w=280, h=40),
+        ]
+        self.assertEqual([c['itemId'] for c in reward_cards(same_slot, aliases, 2560, 1440, menu_scale=full)], ['vadarya_barrel'])
+
+        solo_with_echoes = [
+            line('瓦德雅 Prime 枪管', x=1132, y=642, w=296, h=44),
+            line('推荐【瓦德雅 Prime 枪管】', x=1950, y=640, w=320, h=36),
+            line('瓦德雅 Prime 枪管', x=120, y=410, w=240, h=34),
+            line('瓦德雅 Prime 枪管', x=1850, y=642, w=260, h=40),
+        ]
+        self.assertEqual([c['itemId'] for c in reward_cards(solo_with_echoes, aliases, 2560, 1440, menu_scale=full)], ['vadarya_barrel'])
+
+        symmetric_two = [
+            line('瓦德雅 Prime 枪管', x=932, y=642, w=296, h=44),
+            line('瓦德雅 Prime 枪管', x=1332, y=642, w=296, h=44),
+        ]
+        self.assertEqual([c['itemId'] for c in reward_cards(symmetric_two, aliases, 2560, 1440, menu_scale=full)], ['vadarya_barrel', 'vadarya_barrel'])
+
 if __name__=='__main__': unittest.main()

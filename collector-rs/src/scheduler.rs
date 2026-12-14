@@ -2,7 +2,9 @@
 //! relic selection session, menu scale bounds, and screen state heuristics.
 //! Exact port of `collector/auto.py`.
 
-use crate::aliases::{is_reward_candidate_text, is_unresolved_reward_text, Aliases};
+use crate::aliases::{
+    is_reward_candidate_text, is_self_advisor_or_ui_line, is_unresolved_reward_text, Aliases,
+};
 use crate::relic::{casefold, normalize, parse_quantity_prefix};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -498,7 +500,12 @@ pub fn reward_cards(
 
     let mut candidates: Vec<&OcrLine> = lines
         .iter()
-        .filter(|l| l.y > y_min && l.y < y_max && l.w < max_w)
+        .filter(|l| {
+            l.y > y_min
+                && l.y < y_max
+                && l.w < max_w
+                && !is_self_advisor_or_ui_line(&l.text)
+        })
         .collect();
     candidates.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -671,11 +678,154 @@ pub fn reward_cards(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let cards = deduplicate_reward_cards(cards, width, height, bottom, menu_scale);
+
     if (1..=4).contains(&cards.len()) {
         cards
     } else {
         Vec::new()
     }
+}
+
+fn reward_card_is_better(candidate: &RewardCard, incumbent: &RewardCard) -> bool {
+    let cand_matched = candidate.item_id.is_some();
+    let inc_matched = incumbent.item_id.is_some();
+    if cand_matched != inc_matched {
+        return cand_matched;
+    }
+    let cand_conf = candidate.ocr_confidence.unwrap_or(0.0);
+    let inc_conf = incumbent.ocr_confidence.unwrap_or(0.0);
+    if (cand_conf - inc_conf).abs() > 1e-6 {
+        return cand_conf > inc_conf;
+    }
+    normalize(&candidate.text).chars().count() > normalize(&incumbent.text).chars().count()
+}
+
+fn deduplicate_reward_cards(
+    mut cards: Vec<RewardCard>,
+    width: u32,
+    height: u32,
+    bottom: f64,
+    menu_scale: Option<&MenuScaleSettings>,
+) -> Vec<RewardCard> {
+    if cards.len() <= 1 || width == 0 || height == 0 {
+        return cards;
+    }
+
+    let (left, _, vw, _) = hud_viewport(width, height);
+    let scale = menu_scale
+        .map(|s| effective_menu_scale(height, s))
+        .unwrap_or(1.0);
+    let h = height as f64;
+    let vw_f = vw as f64;
+
+    // 1. Keep only cards aligned to the dominant horizontal reward row.
+    let max_row_dy = 0.06 * h;
+    let expected_bottom_y = bottom * h;
+    let mut best_anchor_cy = cards[0].bbox[1] + cards[0].bbox[3] * 0.5;
+    let mut best_weight = 0usize;
+    let mut best_baseline_dist = f64::INFINITY;
+    for anchor in &cards {
+        let anchor_cy = anchor.bbox[1] + anchor.bbox[3] * 0.5;
+        let weight: usize = cards
+            .iter()
+            .filter(|c| ((c.bbox[1] + c.bbox[3] * 0.5) - anchor_cy).abs() <= max_row_dy)
+            .map(|c| if c.item_id.is_some() { 2 } else { 1 })
+            .sum();
+        let baseline_dist = ((anchor.bbox[1] + anchor.bbox[3]) - expected_bottom_y).abs();
+        if weight > best_weight
+            || (weight == best_weight && baseline_dist < best_baseline_dist)
+        {
+            best_weight = weight;
+            best_baseline_dist = baseline_dist;
+            best_anchor_cy = anchor_cy;
+        }
+    }
+    cards.retain(|c| ((c.bbox[1] + c.bbox[3] * 0.5) - best_anchor_cy).abs() <= max_row_dy);
+    if cards.len() <= 1 {
+        return cards;
+    }
+
+    // 2. Collapse overlapping or same-column detections belonging to one physical card slot.
+    let min_slot_dx = 0.055 * scale * vw_f;
+    let mut slot_deduped: Vec<RewardCard> = Vec::with_capacity(cards.len());
+    for card in cards {
+        if let Some(prev) = slot_deduped.last_mut() {
+            let prev_left = prev.bbox[0];
+            let prev_right = prev_left + prev.bbox[2];
+            let prev_cx = prev_left + prev.bbox[2] * 0.5;
+            let curr_left = card.bbox[0];
+            let curr_right = curr_left + card.bbox[2];
+            let curr_cx = curr_left + card.bbox[2] * 0.5;
+            let overlap_w = (prev_right.min(curr_right) - prev_left.max(curr_left)).max(0.0);
+            let min_w = prev.bbox[2].min(card.bbox[2]).max(1.0);
+            if overlap_w >= 0.25 * min_w || (curr_cx - prev_cx).abs() < min_slot_dx {
+                if reward_card_is_better(&card, prev) {
+                    *prev = card;
+                }
+                continue;
+            }
+        }
+        slot_deduped.push(card);
+    }
+    let mut cards = slot_deduped;
+    if cards.len() <= 1 {
+        return cards;
+    }
+
+    // 3. Drop extreme HUD-edge duplicates that echo an interior reward card.
+    if menu_scale.is_some() {
+        let inner_min_x = left as f64 + scale_hud_coord(0.14, scale) * vw_f;
+        let inner_max_x = left as f64 + scale_hud_coord(0.86, scale) * vw_f;
+        let interior_ids: HashSet<String> = cards
+            .iter()
+            .filter_map(|c| {
+                let cx = c.bbox[0] + c.bbox[2] * 0.5;
+                if cx >= inner_min_x && cx <= inner_max_x {
+                    c.item_id.clone()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !interior_ids.is_empty() {
+            cards.retain(|c| {
+                let cx = c.bbox[0] + c.bbox[2] * 0.5;
+                if cx >= inner_min_x && cx <= inner_max_x {
+                    return true;
+                }
+                c.item_id
+                    .as_ref()
+                    .is_none_or(|id| !interior_ids.contains(id))
+            });
+        }
+    }
+
+    // 4. In a 2-card result with identical matched item IDs, a single centered solo card
+    // paired with an asymmetric off-center echo cannot be a genuine 2-player centered split.
+    if cards.len() == 2
+        && cards[0].item_id.is_some()
+        && cards[0].item_id == cards[1].item_id
+    {
+        let hud_cx = left as f64 + 0.5 * vw_f;
+        let cx0 = cards[0].bbox[0] + cards[0].bbox[2] * 0.5;
+        let cx1 = cards[1].bbox[0] + cards[1].bbox[2] * 0.5;
+        let d0 = (cx0 - hud_cx).abs();
+        let d1 = (cx1 - hud_cx).abs();
+        let center_tol = 0.055 * scale * vw_f;
+        let same_side = (cx0 - hud_cx) * (cx1 - hud_cx) > 0.0;
+        let solo_centered_plus_outlier =
+            d0.min(d1) <= center_tol && (((cx0 + cx1) * 0.5) - hud_cx).abs() > center_tol;
+        if same_side || solo_centered_plus_outlier {
+            if d0 <= d1 {
+                cards.truncate(1);
+            } else {
+                cards.remove(0);
+            }
+        }
+    }
+
+    cards
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1328,5 +1478,117 @@ mod tests {
         ));
         let custom_bands = reward_ocr_bands(1920, 1080, &custom50).unwrap();
         assert!(custom_bands.iter().any(|&(a, b)| a <= 300 && 300 < b));
+    }
+
+    #[test]
+    fn reward_cards_collapses_single_card_duplicates_while_preserving_multiplayer_rolls() {
+        use crate::aliases::CatalogItem;
+
+        let items = vec![
+            CatalogItem {
+                id: "vadarya".into(),
+                name: Some("Vadarya Prime".into()),
+                zh: Some("瓦德雅 Prime".into()),
+                names: BTreeMap::new(),
+                recipe: Some(serde_json::json!({
+                    "parts": [{"itemId": "vadarya_barrel"}]
+                })),
+            },
+            CatalogItem {
+                id: "vadarya_barrel".into(),
+                name: Some("Barrel".into()),
+                zh: Some("枪管".into()),
+                names: BTreeMap::new(),
+                recipe: None,
+            },
+        ];
+        let aliases = Aliases::new(&items);
+        let full = MenuScaleSettings::default();
+
+        // 1. Overlapping / double-contour detections on the same centered solo card -> 1 card.
+        let same_slot = vec![
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.96,
+                x: 1130.0,
+                y: 640.0,
+                w: 295.0,
+                h: 44.0,
+            },
+            OcrLine {
+                text: "瓦德雅 Prlme 枪管".into(),
+                confidence: 0.88,
+                x: 1142.0,
+                y: 646.0,
+                w: 280.0,
+                h: 40.0,
+            },
+        ];
+        let cards = reward_cards(&same_slot, &aliases, 2560, 1440, Some(&full));
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].item_id.as_deref(), Some("vadarya_barrel"));
+
+        // 2. Centered solo card + Ordis advisor bubble or side HUD echo -> 1 card.
+        let solo_with_echoes = vec![
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.95,
+                x: 1132.0,
+                y: 642.0,
+                w: 296.0,
+                h: 44.0,
+            },
+            OcrLine {
+                text: "推荐【瓦德雅 Prime 枪管】".into(),
+                confidence: 0.97,
+                x: 1950.0,
+                y: 640.0,
+                w: 320.0,
+                h: 36.0,
+            },
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.92,
+                x: 120.0,
+                y: 410.0,
+                w: 240.0,
+                h: 34.0,
+            },
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.91,
+                x: 1850.0,
+                y: 642.0,
+                w: 260.0,
+                h: 40.0,
+            },
+        ];
+        let cards = reward_cards(&solo_with_echoes, &aliases, 2560, 1440, Some(&full));
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].item_id.as_deref(), Some("vadarya_barrel"));
+
+        // 3. Genuine 2-player radshare where both players rolled the same item symmetrically -> 2 cards.
+        let symmetric_two_player = vec![
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.95,
+                x: 932.0,
+                y: 642.0,
+                w: 296.0,
+                h: 44.0,
+            },
+            OcrLine {
+                text: "瓦德雅 Prime 枪管".into(),
+                confidence: 0.94,
+                x: 1332.0,
+                y: 642.0,
+                w: 296.0,
+                h: 44.0,
+            },
+        ];
+        let cards = reward_cards(&symmetric_two_player, &aliases, 2560, 1440, Some(&full));
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].item_id.as_deref(), Some("vadarya_barrel"));
+        assert_eq!(cards[1].item_id.as_deref(), Some("vadarya_barrel"));
     }
 }

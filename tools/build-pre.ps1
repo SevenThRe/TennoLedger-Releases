@@ -74,6 +74,14 @@ if (-not $FrontendOnly) {
    foreach ($proc in $runningPre) {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
    }
+   $resolvedTargetPrefix = ([IO.Path]::GetFullPath($targetDir)).TrimEnd('\', '/') + '\'
+   foreach ($cProc in @(Get-Process -Name 'myframe-collector' -ErrorAction SilentlyContinue)) {
+    try {
+     if ($cProc.Path -and ([IO.Path]::GetFullPath($cProc.Path)).StartsWith($resolvedTargetPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+      Stop-Process -Id $cProc.Id -Force -ErrorAction SilentlyContinue
+     }
+    } catch {}
+   }
    Start-Sleep -Milliseconds 600
   } else {
    throw "Pre executable is currently running ($preExe). Close 'TennoLedger (Pre)' or re-run with -StopRunning."
@@ -123,6 +131,14 @@ if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
 Copy-Item -LiteralPath $builtExe -Destination $preExe -Force
 if (-not (Test-Path -LiteralPath $preExe -PathType Leaf)) {
  throw "Expected Pre executable not found after copy: $preExe"
+}
+
+$collectorBuildScript = Join-Path $root 'collector-rs/build-collector.ps1'
+if (Test-Path -LiteralPath $collectorBuildScript -PathType Leaf) {
+ $preCollectorDir = Join-Path $targetDir 'release/collector'
+ Write-Output "=== Staging updated myframe-collector sidecar into $preCollectorDir ==="
+ & powershell -NoProfile -ExecutionPolicy Bypass -File $collectorBuildScript -OutDir $preCollectorDir -SkipSelfTest
+ if ($LASTEXITCODE -ne 0) { throw 'Failed to stage myframe-collector sidecar for Pre build' }
 }
 
 $info = Get-Item -LiteralPath $preExe

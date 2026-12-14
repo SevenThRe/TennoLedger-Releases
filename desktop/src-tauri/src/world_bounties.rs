@@ -245,6 +245,33 @@ const FIXED_SYNDICATE_DECKS: &[(&str, &[&str])] = &[
             "/Lotus/Types/Game/MissionDecks/1999MissionRewards/InfestedLichBountyRewards",
         ],
     ),
+    (
+        "TauFornaxCasino",
+        &[
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/CasinoTierABountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/CasinoTierBBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/CasinoTierCBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/CasinoTierDBountyRewards",
+        ],
+    ),
+    (
+        "TauFornaxDocks",
+        &[
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/DocksTierABountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/DocksTierBBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/DocksTierCBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/DocksTierDBountyRewards",
+        ],
+    ),
+    (
+        "TauFornaxJunkyard",
+        &[
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/JunkyardTierABountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/JunkyardTierBBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/JunkyardTierCBountyRewards",
+            "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/JunkyardTierDBountyRewards",
+        ],
+    ),
 ];
 
 fn vault_title(tier_key: &str) -> (String, String) {
@@ -449,6 +476,29 @@ fn resolve_mission_type<'a>(raw_mission: Option<&'a str>, node_id: Option<&str>)
     }
 }
 
+fn extract_modern_cycle_rows<'a>(bounty_cycle: &'a Value, tag: &str) -> Option<&'a [Value]> {
+    let bounties = &bounty_cycle["bounties"];
+    if let Some(arr) = bounties[tag].as_array() {
+        return Some(arr.as_slice());
+    }
+    let (district_key, offset) = match tag {
+        "TauFornaxCasino" => ("Casino", 0usize),
+        "TauFornaxDocks" => ("Docks", 4usize),
+        "TauFornaxJunkyard" => ("Junkyard", 8usize),
+        _ => return None,
+    };
+    let parent = &bounties["TauFornaxSyndicate"];
+    if let Some(arr) = parent[district_key].as_array() {
+        return Some(arr.as_slice());
+    }
+    if let Some(arr) = parent.as_array() {
+        if arr.len() >= offset + 4 {
+            return Some(&arr[offset..offset + 4]);
+        }
+    }
+    None
+}
+
 fn parse_modern_syndicate(
     tag: &str,
     decks: &[&str],
@@ -466,8 +516,7 @@ fn parse_modern_syndicate(
         cycle_exp > now || cycle_exp.abs_diff(exp_ts) <= 300
     });
     let cycle_rows = if cycle_valid {
-        bounty_cycle
-            .and_then(|bc| bc["bounties"][tag].as_array())
+        bounty_cycle.and_then(|bc| extract_modern_cycle_rows(bc, tag))
     } else {
         None
     };
@@ -602,7 +651,14 @@ pub fn parse(
     }
 
     for (tag, decks) in FIXED_SYNDICATE_DECKS {
-        let (act, exp) = if let Some(sm) = by_tag.get(tag).copied() {
+        let source_sm = by_tag.get(tag).copied().or_else(|| {
+            if tag.starts_with("TauFornax") {
+                by_tag.get("TauFornaxSyndicate").copied()
+            } else {
+                None
+            }
+        });
+        let (act, exp) = if let Some(sm) = source_sm {
             let (Some(a), Some(e)) = (date(&sm["Activation"]), date(&sm["Expiry"])) else {
                 continue;
             };
@@ -629,6 +685,9 @@ const VALID_SYNDICATES: &[&str] = &[
     "ZarimanSyndicate",
     "EntratiLabSyndicate",
     "HexSyndicate",
+    "TauFornaxCasino",
+    "TauFornaxDocks",
+    "TauFornaxJunkyard",
 ];
 
 const VALID_TIERS: &[&str] = &[
@@ -945,7 +1004,10 @@ mod tests {
                 "EntratiSyndicate",
                 "ZarimanSyndicate",
                 "EntratiLabSyndicate",
-                "HexSyndicate"
+                "HexSyndicate",
+                "TauFornaxCasino",
+                "TauFornaxDocks",
+                "TauFornaxJunkyard"
             ]
         );
 
@@ -973,6 +1035,68 @@ mod tests {
         assert_eq!(hex.jobs[0].ally_en.as_deref(), Some("Arthur"));
         assert_eq!(hex.jobs[3].mission_type.as_deref(), Some("Capture"));
         assert_eq!(hex.jobs[6].tier_key, "lich");
+
+        let casino = &parsed[6];
+        assert_eq!(casino.hub_zh, "终绽休息室");
+        assert_eq!(casino.jobs.len(), 4);
+        assert!(casino.jobs[0]
+            .rewards
+            .iter()
+            .any(|r| r.rarity == "uncommon" && r.en == "Brysko Neuroptics Blueprint"));
+
+        let docks = &parsed[7];
+        assert_eq!(docks.hub_zh, "万生巢 90-BF");
+        assert_eq!(docks.jobs.len(), 4);
+        assert!(docks.jobs[1]
+            .rewards
+            .iter()
+            .any(|r| r.rarity == "uncommon" && r.en == "Brysko Systems Blueprint"));
+
+        let junkyard = &parsed[8];
+        assert_eq!(junkyard.hub_zh, "长者锈园");
+        assert_eq!(junkyard.jobs.len(), 4);
+        assert!(junkyard.jobs[3]
+            .rewards
+            .iter()
+            .any(|r| r.rarity == "uncommon" && r.zh == "Brysko 机体 蓝图"));
+        assert!(junkyard.jobs[3]
+            .rewards
+            .iter()
+            .any(|r| r.rarity == "rare" && r.zh == "阿耶精华"));
+
+        // Verify optional TauFornax cycle node/mission mapping when oracle bounty-cycle provides it
+        let mut cycle_with_tau = cycle;
+        cycle_with_tau["bounties"]["TauFornaxJunkyard"] = json!([
+            {"node": "TauNode120"},
+            {"node": "TauNode122"},
+            {"node": "TauNode102"},
+            {"node": "TauNode104"}
+        ]);
+        let parsed_with_tau = parse(&raw, Some(&cycle_with_tau), &nodes, now);
+        let junkyard_live = parsed_with_tau
+            .iter()
+            .find(|s| s.tag == "TauFornaxJunkyard")
+            .unwrap();
+        assert_eq!(junkyard_live.jobs[0].mission_type.as_deref(), Some("Racket"));
+        assert_eq!(junkyard_live.jobs[0].node_zh.as_deref(), Some("黑产"));
+        assert_eq!(junkyard_live.jobs[1].mission_type.as_deref(), Some("Spy"));
+
+        let tau_sub = BountySubscription {
+            id: "tau-rustgarden-chassis".into(),
+            enabled: true,
+            syndicate: "TauFornaxJunkyard".into(),
+            tier_key: "tier4".into(),
+            rarity: "uncommon".into(),
+            item_id: Some("/Lotus/Types/Recipes/WarframeRecipes/Brysko/BryskoChassisBlueprint".into()),
+            created_at: iso(now - 600),
+            ..Default::default()
+        };
+        assert!(validate(&BountyPreferences {
+            subscriptions: vec![tau_sub.clone()],
+            ..Default::default()
+        })
+        .is_ok());
+        assert!(matches_job(&tau_sub, &junkyard_live.jobs[3]).is_some());
     }
 
     #[test]

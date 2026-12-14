@@ -660,9 +660,13 @@ test('all Warframe bounty tier, mission, challenge, and syndicate textures exist
 
  for(const syn of BOUNTY_SYNDICATE_ORDER){
   const synIcon=syndicateIconPath(syn);
-  assert.equal(synIcon,`/syndicates/${syn}.png`);
+  const expectedIcon=syn.startsWith('TauFornax')?'/syndicates/TauFornaxSyndicate.png':`/syndicates/${syn}.png`;
+  assert.equal(synIcon,expectedIcon);
   readDimensions(synIcon);
  }
+ readDimensions('/reference/artwork/40cfc96a370ac38d900b9b27.png');
+ readDimensions('/reference/artwork/9a1ce1111a05370c306124a1.png');
+ readDimensions('/reference/artwork/8a4c4c0494c9ad57001a9a64.png');
 
  const tierKeys=[
   'all','tier1','tier2','tier3','tier4','tier5','tier6',
@@ -1396,4 +1400,76 @@ test('computeBountyStageOdds calculates exact open-world stage probabilities and
 
  // Unknown or non-open-world job returns null
  assert.equal(computeBountyStageOdds(catalog,'/Lotus/Types/Gameplay/Zariman/Jobs/Unknown',1),null);
+});
+
+test('Tau Fornax hubs (Lastbloom Lounge, Manifold 90-BF, Elder Rustgarden) expose tiers, missions, featured Brysko drops, artwork, and share codes',()=>{
+ assert.equal(syndicateLabel('TauFornaxCasino',catalog,false),'终绽休息室');
+ assert.equal(syndicateLabel('TauFornaxCasino',catalog,true),'Lastbloom Lounge');
+ assert.equal(syndicateLabel('TauFornaxDocks',catalog,false),'万生巢 90-BF');
+ assert.equal(syndicateLabel('TauFornaxDocks',catalog,true),'Manifold 90-BF');
+ assert.equal(syndicateLabel('TauFornaxJunkyard',catalog,false),'长者锈园');
+ assert.equal(syndicateLabel('TauFornaxJunkyard',catalog,true),'Elder Rustgarden');
+
+ assert.equal(bountyMissionLabel('Mayhem',false),'作乱');
+ assert.equal(bountyMissionLabel('Racket',false),'黑产');
+ assert.deepEqual(listSyndicateMissionOptions('TauFornaxJunkyard'),['Racket','Spy','Assassination','Void Cascade']);
+ assert.deepEqual(listSyndicateTierOptions(catalog,[],'TauFornaxJunkyard').map(t=>t.tierKey),['tier1','tier2','tier3','tier4']);
+
+ const rows=buildCatalogRewardRows(catalog,[],Date.now());
+ assert.ok(filterCatalogRewardRows(rows,{query:'长者锈园',syndicate:'all',tierKey:'all',rarity:'all',availability:'all'}).some(r=>r.zh==='Brysko 机体 蓝图'));
+ assert.ok(filterCatalogRewardRows(rows,{query:'Elder Rustgarden',syndicate:'all',tierKey:'all',rarity:'all',availability:'all'}).some(r=>r.en==='Brysko Chassis Blueprint'));
+ assert.ok(filterCatalogRewardRows(rows,{query:'czxy',syndicate:'all',tierKey:'all',rarity:'all',availability:'all'}).some(r=>r.syndicate==='TauFornaxJunkyard'));
+
+ assert.deepEqual(resolveBountyRewardIcon({itemId:'/Lotus/Types/Items/FusionTreasures/OroFusexB',en:'Ayatan Ayr Sculpture',category:'item'},{}),{src:'/reference/artwork/40cfc96a370ac38d900b9b27.png',isModCard:false});
+ assert.deepEqual(resolveBountyRewardIcon({itemId:'/Lotus/Types/Items/FusionTreasures/OroFusexC',en:'Ayatan Orta Sculpture',category:'item'},{}),{src:'/reference/artwork/9a1ce1111a05370c306124a1.png',isModCard:false});
+ assert.deepEqual(resolveBountyRewardIcon({itemId:'/Lotus/Types/Items/FusionTreasures/OroFusexE',en:'Ayatan Piv Sculpture',category:'item'},{}),{src:'/reference/artwork/8a4c4c0494c9ad57001a9a64.png',isModCard:false});
+
+ const rustgardenSyndicate:BountySyndicate={
+  tag:'TauFornaxJunkyard',
+  nameZh:'熔城联盟',
+  nameEn:'Fornax Alliance',
+  hubZh:'长者锈园',
+  hubEn:'Elder Rustgarden',
+  rotatesRewards:false,
+  rotation:null,
+  vaultRotation:null,
+  activation:'2026-12-13T10:00:00.000Z',
+  expiry:'2026-12-13T12:30:00.000Z',
+  jobs:['A','B','C','D'].map((letter,idx)=>{
+   const deckId=`/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/JunkyardTier${letter}BountyRewards`;
+   const deck=catalog.decks[deckId];
+   return sampleJob({
+    id:`TauFornaxJunkyard:${deck.tierKey}:1000`,
+    syndicate:'TauFornaxJunkyard',
+    jobType:deckId,
+    tierKey:deck.tierKey,
+    tierIndex:idx+1,
+    minLevel:deck.minLevel,
+    maxLevel:deck.maxLevel,
+    standingStages:deck.standingStages,
+    standingTotal:deck.standingStages[0],
+    rewardDeck:deckId,
+    rotation:null,
+    rewards:deck.rewards,
+   });
+  }),
+ };
+ const featured=extractHubFeaturedRewards(rustgardenSyndicate);
+ assert.equal(featured.labelZh,'Brysko · 特产');
+ assert.ok(featured.items.some(i=>i.reward.zh==='Brysko 机体 蓝图'));
+ assert.ok(featured.items.some(i=>i.reward.zh==='液压流体'));
+ assert.deepEqual(pickOverviewJobs(rustgardenSyndicate).map(j=>j.tierKey),['tier2','tier3','tier4']);
+
+ const tauRule=createBountySubscription({
+  syndicate:'TauFornaxJunkyard',
+  tierKeys:['tier3','tier4'],
+  missionTypes:['Racket','Spy'],
+ },'2026-12-13T10:00:00.000Z','tau-1');
+ assert.equal(subscriptionIconVisual(tauRule).syndicateIcon,'/syndicates/TauFornaxSyndicate.png');
+ const share=encodeBountyShareCode([tauRule]);
+ const decoded=decodeBountyShareCode(share);
+ assert.ok(decoded);
+ assert.equal(decoded[0].syndicate,'TauFornaxJunkyard');
+ assert.deepEqual(decoded[0].tierKeys,['tier3','tier4']);
+ assert.deepEqual(decoded[0].missionTypes,['Racket','Spy']);
 });

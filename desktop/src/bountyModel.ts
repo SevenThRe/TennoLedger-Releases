@@ -455,6 +455,9 @@ export const BOUNTY_SYNDICATE_ORDER=[
  'ZarimanSyndicate',
  'EntratiLabSyndicate',
  'HexSyndicate',
+ 'TauFornaxCasino',
+ 'TauFornaxDocks',
+ 'TauFornaxJunkyard',
 ] as const;
 
 export const defaultBountyPreferences=():BountyPreferences=>({
@@ -520,6 +523,9 @@ export function syndicateLabel(tag:string,catalog:BountyCatalog|null,en=false):s
   ZarimanSyndicate:['扎里曼十零号','Zariman'],
   EntratiLabSyndicate:['解剖圣所','Sanctum Anatomica'],
   HexSyndicate:['霍瓦尼亚 1999','Höllvania 1999'],
+  TauFornaxCasino:['终绽休息室','Lastbloom Lounge'],
+  TauFornaxDocks:['万生巢 90-BF','Manifold 90-BF'],
+  TauFornaxJunkyard:['长者锈园','Elder Rustgarden'],
  };
  return fallback[tag]?.[en?1:0]??tag;
 }
@@ -614,6 +620,12 @@ const MISSION_ZH_MAP:Readonly<Record<string,string>>={
  'Void Flood':'虚空洪流',
  'Void Cascade':'虚空覆涌',
  'Void Armageddon':'虚空大决战',
+ Mayhem:'作乱',
+ Racket:'黑产',
+ Convoy:'护送',
+ Descent:'下潜',
+ 'The Perita Rebellion':'佩里塔叛乱',
+ 'Tau War':'佩里塔叛乱',
 };
 
 const SYNDICATE_CANONICAL_MISSIONS:Readonly<Record<string,readonly string[]>>={
@@ -623,6 +635,9 @@ const SYNDICATE_CANONICAL_MISSIONS:Readonly<Record<string,readonly string[]>>={
  ZarimanSyndicate:['Extermination','Mobile Defense','Void Cascade','Void Flood','Void Armageddon'],
  EntratiLabSyndicate:['Extermination','Alchemy','Mirror Defense','Survival','Disruption','Assassination'],
  HexSyndicate:['Extermination','Survival','Defense','Capture','Assassination'],
+ TauFornaxCasino:['Assassination','Void Cascade','Mayhem','Survival'],
+ TauFornaxDocks:['Mayhem','Survival','Racket','Spy'],
+ TauFornaxJunkyard:['Racket','Spy','Assassination','Void Cascade'],
 };
 
 const SYNDICATE_CHALLENGE_PREFIXES:Readonly<Record<string,readonly string[]>>={
@@ -632,12 +647,18 @@ const SYNDICATE_CHALLENGE_PREFIXES:Readonly<Record<string,readonly string[]>>={
  ZarimanSyndicate:['/Lotus/Types/Challenges/Zariman/'],
  EntratiLabSyndicate:['/Lotus/Types/Challenges/EntratiLab/'],
  HexSyndicate:['/Lotus/Types/Challenges/Vania/'],
+ TauFornaxCasino:['/Lotus/Types/Challenges/TauFornax/'],
+ TauFornaxDocks:['/Lotus/Types/Challenges/TauFornax/'],
+ TauFornaxJunkyard:['/Lotus/Types/Challenges/TauFornax/'],
 };
 
 const SYNDICATE_DEFAULT_HIGH_TIERS:Readonly<Record<string,readonly string[]>>={
  ZarimanSyndicate:['tier4','tier5'],
  EntratiLabSyndicate:['tier4','tier5'],
  HexSyndicate:['tier5','tier6'],
+ TauFornaxCasino:['tier3','tier4'],
+ TauFornaxDocks:['tier3','tier4'],
+ TauFornaxJunkyard:['tier3','tier4'],
 };
 
 export function bountyMissionLabel(missionType:string,en=false):string{
@@ -1136,6 +1157,7 @@ export const BOUNTY_CONTRACT_ICON_PATH='/reference/bounties/bounty.png';
 export const BOUNTY_CHALLENGE_ICON_PATH='/reference/bounties/challenge.png';
 
 export function syndicateIconPath(tag:string):string{
+ if(tag==='TauFornaxSyndicate'||tag.startsWith('TauFornax'))return '/syndicates/TauFornaxSyndicate.png';
  return VALID_BOUNTY_SYNDICATES.has(tag)?`/syndicates/${tag}.png`:'/reference/ui/world.png';
 }
 
@@ -1238,7 +1260,7 @@ export type BountySubscriptionIconVisual={
 
 export function subscriptionIconVisual(sub:BountySubscription):BountySubscriptionIconVisual{
  const syndicateIcon=VALID_BOUNTY_SYNDICATES.has(sub.syndicate)
-  ?`/syndicates/${sub.syndicate}.png`
+  ?syndicateIconPath(sub.syndicate)
   :BOUNTY_CONTRACT_ICON_PATH;
  const tiers=effectiveSubscriptionTiers(sub);
  const missions=effectiveSubscriptionMissions(sub);
@@ -1375,6 +1397,15 @@ export function resolveBountyRewardIcon(
  }
  if(reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentA'){
   return {src:'/reference/artwork/fc04a4d23fdf2b59f1515da8.png',isModCard:false};
+ }
+ if(reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexB'){
+  return {src:'/reference/artwork/40cfc96a370ac38d900b9b27.png',isModCard:false};
+ }
+ if(reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexC'){
+  return {src:'/reference/artwork/9a1ce1111a05370c306124a1.png',isModCard:false};
+ }
+ if(reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexE'){
+  return {src:'/reference/artwork/8a4c4c0494c9ad57001a9a64.png',isModCard:false};
  }
  if(reward.itemId==='/Lotus/Types/Items/Deimos/InfestedWyrmBlood'){
   return {src:'/reference/artwork/db7cddfac57f70d3e040882d.png',isModCard:false};
@@ -1788,6 +1819,19 @@ export function extractHubFeaturedRewards(
   }
   return {labelZh:'隔离库 · MOD',labelEn:'Vault & Mods',items:picked};
  }
+ if(syndicate.tag.startsWith('TauFornax')){
+  const t4=byTier('tier4')??syndicate.jobs[syndicate.jobs.length-1];
+  const t2=byTier('tier2')??syndicate.jobs[0];
+  add(t4,r=>r.category==='blueprint',4);
+  add(
+   t4,
+   r=>/Signet|Amniotika|Hydraulystic/i.test(r.itemId),
+   4,
+  );
+  add(t2,r=>r.itemId.endsWith('ChimericDistillate'),4);
+  add(t4,r=>r.category==='aya',4);
+  return {labelZh:'Brysko · 特产',labelEn:'Brysko & Drops',items:picked};
+ }
  return {labelZh:'',labelEn:'',items:[]};
 }
 
@@ -1808,6 +1852,10 @@ export function pickOverviewJobs(syndicate:BountySyndicate):BountyJob[]{
  }
  if(syndicate.tag==='HexSyndicate'){
   const list=pickKeys(['tier5','tier6','lich']);
+  return list.length?list:syndicate.jobs.slice(-3);
+ }
+ if(syndicate.tag.startsWith('TauFornax')){
+  const list=pickKeys(['tier2','tier3','tier4']);
   return list.length?list:syndicate.jobs.slice(-3);
  }
  return syndicate.jobs.slice(0,3);
@@ -2039,7 +2087,9 @@ export function listSyndicateTierOptions(
  if(map.size===0){
   const fallbackKeys=syndicateTag==='HexSyndicate'
    ?['tier1','tier2','tier3','tier4','tier5','tier6','lich']
-   :['tier1','tier2','tier3','tier4','tier5'];
+   :syndicateTag.startsWith('TauFornax')
+    ?['tier1','tier2','tier3','tier4']
+    :['tier1','tier2','tier3','tier4','tier5'];
   fallbackKeys.forEach((key,idx)=>{
    addOption({
     tierKey:key,

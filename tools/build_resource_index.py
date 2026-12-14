@@ -124,6 +124,9 @@ SYNDICATE_BOUNTY_LOCATIONS = {
     "ZarimanSyndicate": ("Zariman", "Chrysalith"),
     "EntratiLabSyndicate": ("Deimos", "Sanctum Anatomica"),
     "HexSyndicate": ("Höllvania", "Central Mall"),
+    "TauFornaxCasino": ("Fornax", "Lastbloom Lounge"),
+    "TauFornaxDocks": ("Fornax", "Manifold 90-BF"),
+    "TauFornaxJunkyard": ("Fornax", "Elder Rustgarden"),
 }
 
 FALLBACK_DESCRIPTIONS = {

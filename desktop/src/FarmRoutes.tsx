@@ -670,6 +670,9 @@ export default function FarmRoutes({
       ZarimanSyndicate: 'Zariman',
       EntratiLabSyndicate: 'Entrati Labs',
       HexSyndicate: 'Hollvania',
+      TauFornaxCasino: 'FORNAX',
+      TauFornaxDocks: 'FORNAX',
+      TauFornaxJunkyard: 'FORNAX',
     };
     const activeBountyRewards = new Map<string, WorkflowLiveBountyReward[]>();
     for (const syn of status.bounties ?? []) {

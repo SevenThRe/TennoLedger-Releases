@@ -1022,7 +1022,7 @@ export default function Bounties({
 
  const selectedJobRecommendation=selectedJob?findBountyJobRecommendation(selectedJob):null;
  const selectedJobTarget:BountySubscriptionTarget|null=
-  selectedJob&&!selectedJobMission&&selectedJob.jobType&&!selectedJob.id.startsWith('preview:')
+  selectedJob&&!selectedJobMission&&selectedJob.jobType&&!selectedJob.id.startsWith('preview:')&&!selectedJob.jobType.startsWith('/Lotus/Types/Game/MissionDecks/')
    ?{
     syndicate:selectedJob.syndicate,
     tierKey:selectedJob.tierKey,
@@ -1439,7 +1439,7 @@ export default function Bounties({
                   {tierText}
                   {jobHit&&<span className="bountyDot hit"/>}
                  </span>
-                 {titleText!==tierText&&<strong className="bountyMiniJobTitle">{titleText}</strong>}
+                 {titleText!==tierText&&titleText.toLowerCase()!==(missionText??'').toLowerCase()&&<strong className="bountyMiniJobTitle">{titleText}</strong>}
                  {lvText&&<span className={`bountyLvPill ${levelBadgeTone(job)}`}>{lvText}</span>}
                 </div>
                 {hasNarrative?(

@@ -302,6 +302,9 @@ function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
  const [sets,setSets]=useState<InventorySet[]>([]);
  const [error,setError]=useState('');
  const [displayPlat,setDisplayPlat]=useState(0);
+ const [hovered,setHovered]=useState(false);
+ const [autoCloseDelayMs,setAutoCloseDelayMs]=useState<number|null>(null);
+ const onCloseRef=useRef(onClose);onCloseRef.current=onClose;
 
  useEffect(()=>{
   let live=true;
@@ -312,6 +315,18 @@ function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
  const kind:( 'sale'|'purchase'|'exchange' )=p.kind==='purchase'?'purchase':p.kind==='exchange'?'exchange':'sale';
  const platinum=typeof p.platinum==='number'&&Number.isFinite(p.platinum)?Math.max(0,Math.round(p.platinum)):0;
  const tradeKey=String(p.id??p.capturedAt??'trade');
+
+ useEffect(()=>{
+  setHovered(false);
+  setAutoCloseDelayMs(null);
+  setError('');
+ },[tradeKey]);
+
+ useEffect(()=>{
+  if(!native||data.preview||hovered||error||autoCloseDelayMs===null)return;
+  const timer=window.setTimeout(()=>onCloseRef.current(),autoCloseDelayMs);
+  return()=>window.clearTimeout(timer);
+ },[tradeKey,data.preview,hovered,error,autoCloseDelayMs]);
 
  useEffect(()=>{
   if(reduced){setDisplayPlat(platinum);return;}
@@ -376,7 +391,7 @@ function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
    :L('物品交换','Exchanged');
 
  return (
-  <div key={tradeKey} className={'tradeCompactShell is-'+kind}>
+  <div key={tradeKey} className={'tradeCompactShell is-'+kind} onPointerEnter={()=>setHovered(true)} onPointerLeave={()=>setHovered(false)}>
    <div className="tradeCompactHead" data-tauri-drag-region>
     <div className="tradeCompactHeadLeft" data-tauri-drag-region>
      <img src="/tenno-ledger.svg" alt="" data-tauri-drag-region/>
@@ -409,7 +424,7 @@ function Trade({data,en,onClose}:{data:Data;en:boolean;onClose:()=>void}){
       :renderItemNode(receivedItems,'is-to')}
    </div>
 
-   <TradeOverlayActions event={p} preview={data.preview}/>
+   <TradeOverlayActions event={p} preview={data.preview} onAutoCloseDelayChange={setAutoCloseDelayMs}/>
    {error&&<p className="tradeCompactHint" role="alert">{error}</p>}
 
    <footer className="tradeCompactFoot">

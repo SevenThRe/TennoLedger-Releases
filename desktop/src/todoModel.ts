@@ -987,6 +987,7 @@ function evaluateBountyRewardTrigger(
       wantedSyndicate &&
       wantedSyndicate !== 'all' &&
       syn.tag.toLowerCase() !== wantedSyndicate &&
+      !(wantedSyndicate === 'taufornaxsyndicate' && syn.tag.toLowerCase().startsWith('taufornax')) &&
       !searchText(trigger.syndicateTag!, syn.tag, syn.nameZh, syn.nameEn, syn.hubZh, syn.hubEn)
     ) {
       continue;

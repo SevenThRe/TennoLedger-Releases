@@ -3,7 +3,7 @@ import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import {useMotion} from './MotionProvider';
 import {parseMarketPreferences,marketPreferenceKey} from './marketPreferencesModel';
-import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,autoPurchaseReviewEligible,type AutoTradePhase,type AutoTradeView} from './tradeAutoModel';
+import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,autoPurchaseReviewEligible,resolveTradeOverlayAutoCloseMs,type AutoTradePhase,type AutoTradeView} from './tradeAutoModel';
 import {useMarketPreferences} from './MarketPreferences';
 import {parseAccountProfiles} from './accountScopeModel';
 import {parseCompletionStatus,completionReceiptState} from './tradeCompletionReceipt';
@@ -36,7 +36,7 @@ function pruneReceipts(map:Record<string,Receipt>,now=Date.now()):Record<string,
  return Object.fromEntries(entries.map(e=>[e.id,e.r]));
 }
 function receipts(key:string):Record<string,Receipt>{try{const v=JSON.parse(localStorage.getItem(key)??'{}');return v&&typeof v==='object'&&!Array.isArray(v)?pruneReceipts(v as Record<string,Receipt>):{};}catch{return {};}}
-export default function TradeFinishPanel({session,platform,market,onRefresh,onRunning,disabled,initialEvent,focusEvent=null,autoTrusted=false,compact=false,readOnly=false}:{autoTrusted?:boolean;initialEvent?:unknown;focusEvent?:TradeFinishFocus|null;compact?:boolean;readOnly?:boolean;session:MarketSession;platform:string;market:FinishMarketItem[];onRefresh:()=>Promise<void>;onRunning:(v:boolean)=>void;disabled:boolean}){
+export default function TradeFinishPanel({session,platform,market,onRefresh,onRunning,disabled,initialEvent,focusEvent=null,autoTrusted=false,compact=false,readOnly=false,externalLoading=false,onAutoCloseDelayChange}:{autoTrusted?:boolean;initialEvent?:unknown;focusEvent?:TradeFinishFocus|null;compact?:boolean;readOnly?:boolean;externalLoading?:boolean;onAutoCloseDelayChange?:(delayMs:number|null)=>void;session:MarketSession;platform:string;market:FinishMarketItem[];onRefresh:()=>Promise<void>;onRunning:(v:boolean)=>void;disabled:boolean}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
  const {reduced}=useMotion();
 
@@ -48,6 +48,10 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
  const onRunningRef=useRef(onRunning);onRunningRef.current=onRunning;
  useEffect(()=>{onRunningRef.current(busy);},[busy]);
  const [autoView,setAutoView]=useState<AutoTradeView>({phase:'idle',seconds:marketPrefs.autoTradeDelaySeconds}),autoPhaseRef=useRef<AutoTradePhase>('idle'),autoTimer=useRef<TradeAutoCountdown|null>(null),autoPlanId=useRef<string|null>(null),autoPaused=useRef(false),autoPreviewed=useRef(new Set<string>()),autoAllowed=useRef(false);
+ const [docVisible,setDocVisible]=useState(()=>typeof document==='undefined'||document.visibilityState==='visible');
+ const [userCancelled,setUserCancelled]=useState(false);
+ const [reviewOverlayState,setReviewOverlayState]=useState<{open:boolean;autoPhase:AutoTradePhase;userCancelled:boolean}>({open:false,autoPhase:'idle',userCancelled:false});
+ const onAutoCloseRef=useRef(onAutoCloseDelayChange);onAutoCloseRef.current=onAutoCloseDelayChange;
  const [focusedEventId,setFocusedEventId]=useState<string|null>(null);
  const [dialogSuccessPulse,setDialogSuccessPulse]=useState(false),[panelSuccessPulse,setPanelSuccessPulse]=useState(false);
  const dialogPulseTimer=useRef<ReturnType<typeof setTimeout>|null>(null),panelPulseTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
@@ -200,10 +204,10 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
  const profileName=accounts.profiles.find(p=>p.accountScope===accounts.scope&&!p.unassigned)?.name;
  const identity=autoTradeIdentity({ready:accounts.ready&&!accounts.switching,scope:accounts.scope,profileName,marketName:session.ingameName,verified:session.connected&&session.verified===true,accountId:ctx.accountId,platform,sessionPlatform:session.platform});
  autoAllowed.current=!!(native&&compact&&!readOnly&&autoTrusted&&marketPrefs.autoCompleteTrades&&identity&&session.sessionGeneration!==undefined&&autoTradeExact(candidate,match)&&plan?.completeEvent&&autoPlanId.current===plan.id);
- useEscapeHandler(compact&&['counting','paused','executing'].includes(autoView.phase),()=>{autoPaused.current=true;autoTimer.current?.cancel();if(native)void emit('trade-auto-cancel').catch(()=>{});});
- useEffect(()=>{if(!compact)return;autoPaused.current=false;autoPhaseRef.current='idle';setAutoView({phase:'idle',seconds:marketPrefs.autoTradeDelaySeconds});const hidden=()=>{if(document.visibilityState!=='visible'){autoPaused.current=true;autoTimer.current?.cancel();runner.current?.cancel();}};document.addEventListener('visibilitychange',hidden);return()=>{autoTimer.current?.cancel();document.removeEventListener('visibilitychange',hidden);};},[compact,key,(initialEvent as any)?.id,marketPrefs.autoTradeDelaySeconds]);
+ useEscapeHandler(compact&&['counting','paused','executing'].includes(autoView.phase),()=>{setUserCancelled(true);autoPaused.current=true;autoTimer.current?.cancel();if(native)void emit('trade-auto-cancel').catch(()=>{});});
+ useEffect(()=>{if(!compact)return;autoPaused.current=false;autoPhaseRef.current='idle';setUserCancelled(false);setReviewOverlayState({open:false,autoPhase:'idle',userCancelled:false});setAutoView({phase:'idle',seconds:marketPrefs.autoTradeDelaySeconds});setDocVisible(typeof document==='undefined'||document.visibilityState==='visible');const onVis=()=>{const vis=document.visibilityState==='visible';setDocVisible(vis);if(!vis&&autoTimer.current!==null){autoPaused.current=true;autoTimer.current.cancel();runner.current?.cancel();}};document.addEventListener('visibilitychange',onVis);return()=>{autoTimer.current?.cancel();document.removeEventListener('visibilitychange',onVis);};},[compact,key,(initialEvent as any)?.id,marketPrefs.autoTradeDelaySeconds]);
  useEffect(()=>{if(!native||!compact||readOnly||!autoTrusted||!marketPrefs.autoCompleteTrades||!identity||!setsReady||!market.length||disabled||busy||!initialEvent)return;const event=parseGameTradeFinished(initialEvent,accounts.scope);if(!event?.complete||event.kind==='exchange'||done[event.id]||Date.now()-Date.parse(event.capturedAt)>15*60000)return;const attempt=key+':'+session.sessionGeneration+':'+event.id;if(autoPreviewed.current.has(attempt))return;autoPreviewed.current.add(attempt);void preview(event,true);},[compact,readOnly,autoTrusted,marketPrefs.autoCompleteTrades,identity,setsReady,market.length,disabled,busy,initialEvent,key,session.sessionGeneration]);
- useEffect(()=>{if(!plan||autoPlanId.current!==plan.id||!autoAllowed.current||done[plan.candidateId])return;const captured={ctx:{...ctx},scope:accounts.scope,sessionGeneration:session.sessionGeneration,eventId:plan.candidateId};
+ useEffect(()=>{if(!docVisible||!plan||autoPlanId.current!==plan.id||!autoAllowed.current||done[plan.candidateId])return;const captured={ctx:{...ctx},scope:accounts.scope,sessionGeneration:session.sessionGeneration,eventId:plan.candidateId};
   const valid=()=>{let enabled=false;try{enabled=parseMarketPreferences(localStorage.getItem(marketPreferenceKey)).autoCompleteTrades;}catch{}return enabled&&autoAllowed.current&&alive.current&&document.visibilityState==='visible'&&current.current.scope===captured.scope&&current.current.sessionGeneration===captured.sessionGeneration&&sameBulkContext(current.current.ctx,captured.ctx)&&Date.now()-Date.parse(candidate!.occurredAt)<=15*60000&&Date.parse(candidate!.occurredAt)<=Date.now()+60000;};
   let cachedMine:{at:number;orders:BulkOrder[]}|null=null;
   let inFlightMine:Promise<BulkOrder[]>|null=null;
@@ -220,7 +224,7 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
   const guard=async(pending:readonly BulkOrder[])=>{if(!valid())return false;try{const [content,liveSession,profiles,latest]=await Promise.all([invoke<any>('overlay_content'),invoke<MarketSession>('market_session'),invoke('account_profiles'),fetchMine()]);if(!valid()||!autoOverlayMatches(content,captured.eventId,captured.scope))return false;const event=parseGameTradeFinished(content.payload,captured.scope);if(!event||autoCandidateFingerprint(gameTradeCandidate(event))!==autoCandidateFingerprint(candidate!))return false;const active=parseAccountProfiles(profiles).find(p=>p.active&&!p.unassigned);if(!autoTradeIdentity({ready:true,scope:active?.accountScope??'',profileName:active?.name,marketName:liveSession.ingameName,verified:liveSession.connected&&liveSession.verified===true,accountId:liveSession.accountId??'',platform:captured.ctx.platform,sessionPlatform:liveSession.platform})||active?.accountScope!==captured.scope||liveSession.accountId!==captured.ctx.accountId||liveSession.sessionGeneration!==captured.sessionGeneration)return false;return pending.every(order=>{const matches=latest.filter(o=>o.id===order.id);return matches.length===1&&bulkOrderFingerprint(matches[0])===bulkOrderFingerprint(order);});}catch{return false;}};
   const delayMs=Math.max(1,marketPrefs.autoTradeDelaySeconds)*1000;
   const timer=new TradeAutoCountdown({delayMs,clock:{now:Date.now,set:(callback,ms)=>setTimeout(callback,ms),clear:value=>clearTimeout(value as ReturnType<typeof setTimeout>)},eligible:valid,execute:async current=>{await execute({current:()=>current()&&valid(),guard});},update:view=>{autoPhaseRef.current=view.phase;if(alive.current)setAutoView(view);}});autoTimer.current=timer;timer.start();if(autoPaused.current)timer.pause();return()=>{timer.cancel();if(autoTimer.current===timer)autoTimer.current=null;};
- },[plan?.id,marketPrefs.autoTradeDelaySeconds]);
+ },[docVisible,plan?.id,marketPrefs.autoTradeDelaySeconds]);
  useEffect(()=>{if(!native||!compact)return;const stop=()=>{autoPaused.current=true;autoTimer.current?.cancel();autoPlanId.current=null;generation.current++;runner.current?.cancel();};const off=listen('trade-auto-cancel',stop);return()=>{stop();void off.then(f=>f()).catch(()=>{});};},[compact,key]);
  useEffect(()=>{if(!marketPrefs.autoCompleteTrades||!identity||!autoTrusted){autoTimer.current?.cancel();}},[marketPrefs.autoCompleteTrades,identity,autoTrusted]);
  const nativeVisible=gameEvents.filter(e=>Date.now()-Date.parse(e.capturedAt)<=15*60000&&!['done','dismissed'].includes(done[e.id]?.status??''));
@@ -233,11 +237,33 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
     :null)
   :null;
  const compactPurchaseReviewEnabled=compactReviewTarget?autoPurchaseReviewEligible({enabled:marketPrefs.autoPositiveReviewOnPurchase,compact,autoTrusted,readOnly,side:compactReviewTarget.side,complete:compactReviewTarget.complete,canWrite:!readOnly&&session.verified===true,partner:compactReviewTarget.partner}):false;
+ const compactActiveEvent=compact?(nativeVisible[0]??gameEvents[0]??null):null;
+ const compactActiveId=compact?(candidate?.id??compactActiveEvent?.id??''):'';
+ const compactReceiptStatus=compact&&compactActiveId?done[compactActiveId]?.status:undefined;
+ const compactOrderSettled=compact&&(compactReceiptStatus==='done'||results.some(r=>r.status==='succeeded'));
+ const parsedCompactInitial=compact&&initialEvent?parseGameTradeFinished(initialEvent,accounts.scope):null;
+ const compactAttemptKey=parsedCompactInitial?`${key}:${session.sessionGeneration}:${parsedCompactInitial.id}`:'';
+ const compactWaitingAutoPreview=Boolean(native&&compact&&!readOnly&&autoTrusted&&marketPrefs.autoCompleteTrades&&identity&&parsedCompactInitial?.complete&&parsedCompactInitial.kind!=='exchange'&&!done[parsedCompactInitial.id]&&Date.now()-Date.parse(parsedCompactInitial.capturedAt)<=15*60000&&!autoPreviewed.current.has(compactAttemptKey));
+ const compactWaitingCountdownArm=Boolean(compact&&!docVisible&&plan&&autoPlanId.current===plan.id&&autoAllowed.current&&!done[plan.candidateId]);
+ const compactAutoCloseDelayMs=compact?resolveTradeOverlayAutoCloseMs({
+  preview:readOnly,
+  hovered:false,
+  loading:externalLoading||!setsReady||compactWaitingAutoPreview||compactWaitingCountdownArm,
+  busy,
+  reviewFormOpen:reviewOverlayState.open,
+  hasError:Boolean(error),
+  settlePhase:autoView.phase,
+  reviewAutoPhase:compactPurchaseReviewEnabled?reviewOverlayState.autoPhase:'idle',
+  orderSettled:compactOrderSettled,
+  userCancelled:userCancelled||reviewOverlayState.userCancelled,
+  delaySeconds:marketPrefs.autoTradeDelaySeconds,
+ }):null;
+ useEffect(()=>{
+  if(!compact)return;
+  onAutoCloseRef.current?.(compactAutoCloseDelayMs);
+ },[compact,compactAutoCloseDelayMs]);
  if(compact){
-  const activeEvent=nativeVisible[0]??gameEvents[0]??null;
-  const activeId=candidate?.id??activeEvent?.id??'';
-  const receiptStatus=activeId?done[activeId]?.status:undefined;
-  const orderSettled=receiptStatus==='done'||results.some(r=>r.status==='succeeded');
+  const orderSettled=compactOrderSettled;
   const settledSummary=plan?.items.map(i=>`${i.label} ×${i.body.quantity}`).join(', ')??'';
   return (
    <div className="tradeFinishPanel tradeFinishCompact">
@@ -256,7 +282,7 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
       </strong>
       {autoView.phase==='paused'&&<button type="button" disabled={busy} onClick={()=>autoTimer.current?.resume()}>{L('继续','Resume')}</button>}
       {['counting','paused','executing'].includes(autoView.phase)&&(
-       <button type="button" className="tradeAutoCancelBtn" onClick={()=>{autoTimer.current?.cancel();runner.current?.cancel();if(native)void emit('trade-auto-cancel').catch(()=>{});}}>
+       <button type="button" className="tradeAutoCancelBtn" onClick={()=>{setUserCancelled(true);autoPaused.current=true;autoTimer.current?.cancel();runner.current?.cancel();if(native)void emit('trade-auto-cancel').catch(()=>{});}}>
         {L('取消','Cancel')}
        </button>
       )}
@@ -288,6 +314,7 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
       onBusy={setReviewBusy}
       autoReviewEnabled={compactPurchaseReviewEnabled}
       autoDelaySeconds={marketPrefs.autoTradeDelaySeconds}
+      onOverlayStateChange={setReviewOverlayState}
      />
     )}
    </div>

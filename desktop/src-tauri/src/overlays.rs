@@ -6,12 +6,12 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
-fn content_lifetime(kind:&str)->Duration{Duration::from_millis(match kind{"game-notification"=>6500,"trade-finished"=>90000,"trade-whisper"=>45000,_=>35000})}
+fn content_lifetime(kind:&str)->Duration{Duration::from_millis(match kind{"game-notification"=>6500,"trade-finished"=>30000,"trade-whisper"=>45000,_=>35000})}
 fn lifetime(kind:&str,p:&Preferences)->Duration{if matches!(kind,"relic-rewards"|"relic-recommendations"){Duration::from_secs(p.relic_timeout_seconds as u64)}else{content_lifetime(kind)}}
 fn session_start(entries:&mut BTreeMap<String,(String,String,Instant)>,kind:&str,scope:&str,session:&str,now:Instant)->Instant{
     let entry=entries.entry(kind.into()).or_insert_with(||(scope.into(),session.into(),now));
@@ -317,6 +317,7 @@ pub struct Service {
     applied_layouts: Mutex<BTreeMap<String, AppliedLayout>>,
     programmatic_positions: Mutex<BTreeMap<String, (i32, i32)>>,
     pending_positions: Mutex<BTreeMap<String, [i32; 2]>>,
+    wakeup: (Mutex<u64>, Condvar),
 }
 fn read(db: &rusqlite::Connection) -> Result<Preferences, String> {
     let s: Option<String> = db
@@ -345,6 +346,7 @@ impl Service {
             applied_layouts: Mutex::new(BTreeMap::new()),
             programmatic_positions: Mutex::new(BTreeMap::new()),
             pending_positions: Mutex::new(BTreeMap::new()),
+            wakeup: (Mutex::new(0), Condvar::new()),
         })
     }
     #[allow(dead_code)]
@@ -419,8 +421,15 @@ impl Service {
         }
         Ok(preferences.clone())
     }
+    fn notify_worker(&self) {
+        if let Ok(mut seq) = self.wakeup.0.lock() {
+            *seq = seq.wrapping_add(1);
+            self.wakeup.1.notify_all();
+        }
+    }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        self.notify_worker();
     }
     pub fn show(
         &self,
@@ -476,6 +485,7 @@ impl Service {
             },
         );
         drop(contents);
+        self.notify_worker();
         let _ = app.emit_to(format!("overlay-{kind}"), "overlay-content-updated", ());
         Ok(())
     }
@@ -564,7 +574,7 @@ impl Service {
                 if window.label() == "overlay-trade-finished"
                     && window.is_visible().unwrap_or(false)
                 {
-                    let _ = window.emit("trade-auto-cancel", ());
+                    let _ = app_handle.emit_to("overlay-trade-finished", "trade-auto-cancel", ());
                 }
                 hide_overlay_window(&window);
             }
@@ -637,7 +647,11 @@ impl Service {
         let service = Arc::clone(self);
         std::thread::spawn(move || {
             while !service.stopped.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(400));
+                if let Ok(guard) = service.wakeup.0.lock() {
+                    let _ = service.wakeup.1.wait_timeout(guard, Duration::from_millis(250));
+                } else {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
                 if service.stopped.load(Ordering::SeqCst) {
                     break;
                 }
@@ -729,7 +743,14 @@ impl Service {
                                 if w.label() == "overlay-trade-finished"
                                     && w.is_visible().unwrap_or(false)
                                 {
-                                    let _ = w.emit("trade-auto-cancel", ());
+                                    let _ = app_handle.emit_to("overlay-trade-finished", "trade-auto-cancel", ());
+                                    if content.as_ref().is_some_and(|c| !c.preview && c.created.elapsed() >= Duration::from_secs(3)) {
+                                        service_main
+                                            .content
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .remove(*kind);
+                                    }
                                 }
                                 hide_overlay_window(&w);
                             }
@@ -1191,10 +1212,12 @@ pub fn overlay_open_market(
     event_id: String,
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
+    service: tauri::State<Arc<Service>>,
 ) -> Result<(), String> {
     if window.label() != "overlay-trade-finished" || event_id.len() > 100 {
         return Err(crate::i18n_error::code("OVERLAY_TRADE_ID_INVALID"));
     }
+    service.dismiss(&app, "trade-finished");
     if let Some(main) = app.get_webview_window("main") {
         main.show().map_err(|e| e.to_string())?;
         main.set_focus().map_err(|e| e.to_string())?;

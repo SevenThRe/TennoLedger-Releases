@@ -150,6 +150,9 @@ const BOUNTY_SYNDICATES = [
   { id: 'ZarimanSyndicate', zh: '扎里曼 · 坚守者', en: 'Zariman · Holdfasts' },
   { id: 'EntratiLabSyndicate', zh: '解剖圣所 · 科维兽', en: 'Sanctum · Cavia' },
   { id: 'HexSyndicate', zh: '霍瓦尼亚 · 六人组', en: 'Höllvania · The Hex' },
+  { id: 'TauFornaxCasino', zh: '终绽休息室 · 熔城联盟', en: 'Lastbloom Lounge · Fornax' },
+  { id: 'TauFornaxDocks', zh: '万生巢 90-BF · 熔城联盟', en: 'Manifold 90-BF · Fornax' },
+  { id: 'TauFornaxJunkyard', zh: '长者锈园 · 熔城联盟', en: 'Elder Rustgarden · Fornax' },
 ] as const;
 
 const FISSURE_TIERS = [

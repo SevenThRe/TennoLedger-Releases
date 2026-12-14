@@ -77,9 +77,23 @@ pub struct GameClientBounds {
     pub height: u32,
 }
 
+/// Return true for opaque TennoLedger overlay and floating HUD windows that must be masked
+/// before OCR so rendered item names never feed back into screen recognition.
+pub fn is_masked_overlay_window_title(title: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "TennoLedger · 游戏覆盖层",
+        "TennoLedger · Ducats Kiosk",
+        "TennoLedger · Tactical Todo",
+        "TennoLedger · 实时仲裁",
+        "TennoLedger · 仲裁报告",
+    ];
+    let trimmed = title.trim();
+    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
+}
+
 #[cfg(windows)]
 mod win_impl {
-    use super::{CaptureRoi, GameClientBounds, ScreenRect};
+    use super::{is_masked_overlay_window_title, CaptureRoi, GameClientBounds, ScreenRect};
     use crate::image_ops::RgbImage;
     use std::path::Path;
     use std::sync::Once;
@@ -118,11 +132,8 @@ mod win_impl {
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetProcessDPIAware,
     };
 
-    const OVERLAY_WINDOW_TITLE: &str = "TennoLedger · 游戏覆盖层";
-
-    /// Return virtual-desktop rects of visible, non-minimized TennoLedger overlay windows
-    /// owned by `target_pid`. Matches the exact overlay window title so transparent pet
-    /// bounding boxes (`ordis-float`) never black out underlying game cards.
+    /// Return virtual-desktop rects of visible, non-minimized TennoLedger overlay/HUD windows
+    /// owned by `target_pid`. Excludes `ordis-float` so transparent pet padding never masks game cards.
     pub fn visible_topmost_window_rects_for_pid(target_pid: u32) -> Vec<ScreenRect> {
         if target_pid == 0 {
             return Vec::new();
@@ -148,7 +159,7 @@ mod win_impl {
                 return BOOL(1);
             }
             let title = String::from_utf16_lossy(&title_buf[..len as usize]);
-            if title != OVERLAY_WINDOW_TITLE {
+            if !is_masked_overlay_window_title(&title) {
                 return BOOL(1);
             }
             let mut rect = RECT::default();
@@ -1059,6 +1070,19 @@ mod mask_tests {
         assert_eq!(img.pixel(50, 65), [0, 0, 0]);
         // Below overlay untouched
         assert_eq!(img.pixel(50, 90), [180, 180, 180]);
+    }
+
+    #[test]
+    fn masked_overlay_window_title_covers_huds_and_excludes_pet_and_main() {
+        assert!(is_masked_overlay_window_title("TennoLedger · 游戏覆盖层"));
+        assert!(is_masked_overlay_window_title("TennoLedger · 游戏覆盖层 [Pre]"));
+        assert!(is_masked_overlay_window_title("TennoLedger · Ducats Kiosk"));
+        assert!(is_masked_overlay_window_title("TennoLedger · Tactical Todo"));
+        assert!(is_masked_overlay_window_title("TennoLedger · 实时仲裁"));
+        assert!(!is_masked_overlay_window_title("TennoLedger · Ordis"));
+        assert!(!is_masked_overlay_window_title("TennoLedger · 天诺手账"));
+        assert!(!is_masked_overlay_window_title("TennoLedger Preview · 天诺手账"));
+        assert!(!is_masked_overlay_window_title("Warframe"));
     }
 }
 

@@ -178,6 +178,8 @@ def sync_world_nodes() -> tuple[int, int, int]:
 
         if not name_en:
             continue
+        if node_id.startswith("TauNode") and name_en.isupper():
+            name_en = name_en.title()
 
         if sys_en and sys_zh and sys_zh != sys_en:
             # Keep shorter canonical planet name if already set (e.g. Zariman -> 扎里曼)
@@ -279,6 +281,8 @@ def sync_world_nodes() -> tuple[int, int, int]:
         name_zh = clean(zh_entry.get("name"))
         if not name_en:
             continue
+        if node_id.startswith("TauNode") and name_en.isupper():
+            name_en = name_en.title()
         sys_en = clean(entry.get("systemName"))
         sys_zh = clean(zh_entry.get("systemName"))
         if sys_en == "Eris Mortem":

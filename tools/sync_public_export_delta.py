@@ -1009,16 +1009,16 @@ def sync_all() -> dict:
         {"level": 1, "minStanding": 5000, "maxStanding": 27000},
     ]
     added_syndicates = 0
-    for tag, zh_name, en_name, daily_key in [
-        ("TauFornaxSyndicate", "熔城联盟", "Fornax Alliance", "DailyAffiliationTauFornax"),
-        ("HighMoonSyndicate", "斩月", "Cleaving Glaive", "DailyAffiliationHighMoon"),
+    for tag, zh_name, en_name, daily_key, img_path in [
+        ("TauFornaxSyndicate", "熔城联盟", "Fornax Alliance", "DailyAffiliationTauFornax", "/syndicates/TauFornaxSyndicate.png"),
+        ("HighMoonSyndicate", "斩月", "Cleaving Glaive", "DailyAffiliationHighMoon", "/reference/ui/standing.svg"),
     ]:
         if tag not in syn_tags:
             syn_items.append({
                 "tag": tag,
                 "zh": zh_name,
                 "name": en_name,
-                "image": "/reference/ui/standing.svg",
+                "image": img_path,
                 "dailyKey": daily_key,
                 "group": "openWorld",
                 "weekly": False,
@@ -1026,6 +1026,10 @@ def sync_all() -> dict:
             })
             syn_tags.add(tag)
             added_syndicates += 1
+        else:
+            for existing in syn_items:
+                if existing.get("tag") == tag and existing.get("image") == "/reference/ui/standing.svg" and img_path != "/reference/ui/standing.svg":
+                    existing["image"] = img_path
     write_json(PUBLIC_DIR / "syndicate-catalog.json", syn_doc, compact=False)
 
     # 6. Sync world-rewards.json

@@ -1,5 +1,5 @@
 import {MarketBulkRunner,type BulkOrder} from '../src/marketBulkModel.ts';
-import test from 'node:test';import assert from 'node:assert/strict';import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,autoPurchaseReviewEligible,type AutoTradeView} from '../src/tradeAutoModel.ts';
+import test from 'node:test';import assert from 'node:assert/strict';import {TradeAutoCountdown,autoTradeIdentity,autoTradeExact,autoOverlayMatches,autoCandidateFingerprint,autoPurchaseReviewEligible,resolveTradeOverlayAutoCloseMs,type AutoTradeView} from '../src/tradeAutoModel.ts';
 function setup(){let now=0,id=0,eligible=true,writes=0;const timers=new Map<number,{at:number;cb:()=>void}>(),views:AutoTradeView[]=[];const clock={now:()=>now,set:(cb:()=>void,ms:number)=>{timers.set(++id,{at:now+ms,cb});return id;},clear:(key:unknown)=>{timers.delete(key as number);}};let during:((guard:()=>boolean)=>Promise<void>)|null=null;const machine=new TradeAutoCountdown({clock,eligible:()=>eligible,execute:async guard=>{if(during)await during(guard);if(guard())writes++;},update:v=>views.push(v)});const advance=async(ms:number)=>{const end=now+ms;while(true){const next=[...timers.entries()].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].cb();await Promise.resolve();await Promise.resolve();}now=end;};return {machine,advance,views,get writes(){return writes;},setEligible:(v:boolean)=>{eligible=v;},setDuring:(callback:typeof during)=>{during=callback;}};}
 test('exact eligible completion waits eight seconds and is single-use',async()=>{const f=setup();f.machine.start();await f.advance(7999);assert.equal(f.writes,0);await f.advance(1);assert.equal(f.writes,1);f.machine.start();await f.advance(9000);assert.equal(f.writes,1);});
 test('pointer/keyboard pause retains remaining delay and never restarts by itself',async()=>{const f=setup();f.machine.start();await f.advance(2000);f.machine.pause();await f.advance(30000);assert.equal(f.writes,0);assert.equal(f.views.at(-1)?.phase,'paused');f.machine.resume();await f.advance(5999);assert.equal(f.writes,0);await f.advance(1);assert.equal(f.writes,1);});
@@ -105,4 +105,41 @@ test('auto-settle own inflight receipt does not abort active runner execution an
  reviewTimer.start();
  await advance(4000);
  assert.equal(reviewPhase,'cancelled');
+});
+
+test('resolveTradeOverlayAutoCloseMs auto-closes after 3s idle or 1.8s post-settlement while pausing on hover/active/review',()=>{
+ const base={
+  preview:false,
+  hovered:false,
+  loading:false,
+  busy:false,
+  reviewFormOpen:false,
+  hasError:false,
+  settlePhase:'idle' as const,
+  reviewAutoPhase:'idle' as const,
+  orderSettled:false,
+  userCancelled:false,
+  delaySeconds:3,
+ };
+ assert.equal(resolveTradeOverlayAutoCloseMs(base),3000);
+ assert.equal(resolveTradeOverlayAutoCloseMs({...base,delaySeconds:5}),5000);
+ assert.equal(resolveTradeOverlayAutoCloseMs({...base,orderSettled:true}),1800);
+ assert.equal(resolveTradeOverlayAutoCloseMs({...base,settlePhase:'done'}),1800);
+ assert.equal(resolveTradeOverlayAutoCloseMs({...base,userCancelled:true}),12000);
+
+ for(const blocked of [
+  {preview:true},
+  {hovered:true},
+  {loading:true},
+  {busy:true},
+  {reviewFormOpen:true},
+  {hasError:true},
+  {settlePhase:'counting' as const},
+  {settlePhase:'paused' as const},
+  {settlePhase:'executing' as const},
+  {reviewAutoPhase:'counting' as const},
+  {reviewAutoPhase:'executing' as const},
+ ]){
+  assert.equal(resolveTradeOverlayAutoCloseMs({...base,...blocked}),null);
+ }
 });

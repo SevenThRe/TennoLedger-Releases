@@ -1,5 +1,5 @@
 import {useTranslation} from 'react-i18next';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
@@ -10,12 +10,18 @@ import {notifyMarketOrdersChanged} from './marketEvents';
 import './marketBulk.css';
 
 /** Uses the same exact-match, scoped requests and durable receipts as the main market. */
-export default function TradeOverlayActions({event,preview}:{event:unknown;preview:boolean}){
+export default function TradeOverlayActions({event,preview,onAutoCloseDelayChange}:{event:unknown;preview:boolean;onAutoCloseDelayChange?:(delayMs:number|null)=>void}){
  const {i18n}=useTranslation(),L=(zh:string,en:string)=>i18n.language.startsWith('en')?en:zh;
 
  const accounts=useAccounts(),session=useMarketSession(),[market,setMarket]=useState<FinishMarketItem[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState(''),[trusted,setTrusted]=useState<GameTradeFinished|null>(null);
  const parsed=parseGameTradeFinished(event,accounts.scope),platform=session.platform??'pc';
+ const onAutoCloseRef=useRef(onAutoCloseDelayChange);onAutoCloseRef.current=onAutoCloseDelayChange;
  useEffect(()=>{setTrusted(null);if(!native||preview||!accounts.ready||!parsed)return;let live=true;setLoading(true);setError('');void Promise.all([invoke<{data:unknown}>('market_request',{action:'items',key:'',platform,token:'',body:{}}),invoke<unknown[]>('game_recent_trade_finishes',{expectedScope:accounts.scope})]).then(([result,recent])=>{if(!Array.isArray(result.data))throw Error(L("市场目录格式变化","Unexpected market catalog format"));const saved=recent.map(v=>parseGameTradeFinished(v,accounts.scope)).find(v=>v?.id===parsed.id);if(live){setMarket(result.data as FinishMarketItem[]);setTrusted(saved??null);}}).catch(e=>{if(live)setError(String(e));}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[preview,accounts.ready,accounts.scope,parsed?.id,platform,session.accountId,session.sessionGeneration]);
+ useEffect(()=>{
+  if(preview){onAutoCloseRef.current?.(null);return;}
+  if(!accounts.ready){onAutoCloseRef.current?.(null);return;}
+  if(!parsed){onAutoCloseRef.current?.(3500);return;}
+ },[preview,accounts.ready,parsed]);
 
  if(preview)return (
   <section className="tradeOverlayActions tradeOverlayCompactActions">
@@ -39,6 +45,8 @@ export default function TradeOverlayActions({event,preview}:{event:unknown;previ
     autoTrusted={trusted!==null}
     compact
     readOnly={preview}
+    externalLoading={loading}
+    onAutoCloseDelayChange={onAutoCloseDelayChange}
     disabled={loading||!session.connected||!market.length}
     onRunning={()=>{}}
     onRefresh={async()=>{await notifyMarketOrdersChanged({kind:'mutated',source:'trade-overlay'});}}

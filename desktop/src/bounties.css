@@ -85,6 +85,9 @@
 .bountyHubCard[data-hub="ZarimanSyndicate"]{--hub-accent:#98b8ff}
 .bountyHubCard[data-hub="EntratiLabSyndicate"]{--hub-accent:#e0b660}
 .bountyHubCard[data-hub="HexSyndicate"]{--hub-accent:#8cd96b}
+.bountyHubCard[data-hub="TauFornaxCasino"]{--hub-accent:#f0b95b}
+.bountyHubCard[data-hub="TauFornaxDocks"]{--hub-accent:#6ec6e8}
+.bountyHubCard[data-hub="TauFornaxJunkyard"]{--hub-accent:#e08a5c}
 
 .bountyHubCardHead{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bountyHubTrigger{display:inline-flex;align-items:center;gap:7px;min-width:0;padding:0;border:0;background:none;color:var(--color-text);font:inherit;cursor:pointer;text-align:left}

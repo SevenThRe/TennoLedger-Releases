@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 
 BASE_URL = "https://browse.wf/warframe-public-export-plus/"
+OFFICIAL_DROP_TABLE_URL = "https://warframe-web-assets.nyc3.cdn.digitaloceanspaces.com/uploads/cms/hnfvc0o3jnfvc873njb03enrf56.html"
 USER_AGENT = "MyFrame/0.1.9 bounty-catalog-builder"
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_PATH = ROOT / "desktop" / "public" / "bounty-catalog.json"
@@ -80,6 +81,39 @@ SYNDICATES = [
         "rotatesRewards": False,
         "hasVaultRot": False,
     },
+    {
+        "tag": "TauFornaxCasino",
+        "nameZh": "熔城联盟",
+        "nameEn": "Fornax Alliance",
+        "hubZh": "终绽休息室",
+        "hubEn": "Lastbloom Lounge",
+        "planetZh": "熔城",
+        "planetEn": "Fornax",
+        "rotatesRewards": False,
+        "hasVaultRot": False,
+    },
+    {
+        "tag": "TauFornaxDocks",
+        "nameZh": "熔城联盟",
+        "nameEn": "Fornax Alliance",
+        "hubZh": "万生巢 90-BF",
+        "hubEn": "Manifold 90-BF",
+        "planetZh": "熔城",
+        "planetEn": "Fornax",
+        "rotatesRewards": False,
+        "hasVaultRot": False,
+    },
+    {
+        "tag": "TauFornaxJunkyard",
+        "nameZh": "熔城联盟",
+        "nameEn": "Fornax Alliance",
+        "hubZh": "长者锈园",
+        "hubEn": "Elder Rustgarden",
+        "planetZh": "熔城",
+        "planetEn": "Fornax",
+        "rotatesRewards": False,
+        "hasVaultRot": False,
+    },
 ]
 
 CREDIT_AMOUNTS = {
@@ -127,6 +161,7 @@ BOUNTY_DECK_PREFIXES = (
     "/Lotus/Types/Game/MissionDecks/EntratiLabJobMissionReward/",
     "/Lotus/Types/Game/MissionDecks/1999MissionRewards/Tier",
     "/Lotus/Types/Game/MissionDecks/1999MissionRewards/InfestedLichBountyRewards",
+    "/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/",
 )
 
 TIER_LABELS = {
@@ -189,6 +224,18 @@ TIER_LEVELS = {
     ("HexSyndicate", "tier5"): (105, 110, [6250]),
     ("HexSyndicate", "tier6"): (115, 120, [7500]),
     ("HexSyndicate", "lich"): (115, 120, [7500]),
+    ("TauFornaxCasino", "tier1"): (55, 60, [1000]),
+    ("TauFornaxCasino", "tier2"): (65, 70, [1500]),
+    ("TauFornaxCasino", "tier3"): (75, 80, [2000]),
+    ("TauFornaxCasino", "tier4"): (85, 90, [3000]),
+    ("TauFornaxDocks", "tier1"): (55, 60, [1000]),
+    ("TauFornaxDocks", "tier2"): (65, 70, [1500]),
+    ("TauFornaxDocks", "tier3"): (75, 80, [2000]),
+    ("TauFornaxDocks", "tier4"): (85, 90, [3000]),
+    ("TauFornaxJunkyard", "tier1"): (55, 60, [1000]),
+    ("TauFornaxJunkyard", "tier2"): (65, 70, [1500]),
+    ("TauFornaxJunkyard", "tier3"): (75, 80, [2000]),
+    ("TauFornaxJunkyard", "tier4"): (85, 90, [3000]),
 }
 
 
@@ -409,6 +456,15 @@ def classify_deck_meta(deck_id: str) -> dict:
             idx = "ABCDEF".index(m.group(1)) + 1
             tier_key = f"tier{idx}"
             tier_index = idx
+    elif "/TauFornaxMissionRewards/" in deck_id:
+        m = re.match(r"^(Casino|Docks|Junkyard)Tier([ABCD])BountyRewards$", leaf)
+        assert m, f"Unexpected TauFornax deck {deck_id}"
+        syndicate = f"TauFornax{m.group(1)}"
+        idx = "ABCD".index(m.group(2)) + 1
+        tier_key = f"tier{idx}"
+        tier_index = idx
+        rotation = None
+        is_narmer, is_vault, is_endless, is_event = False, False, False, False
     else:
         raise ValueError(f"Unhandled bounty deck: {deck_id}")
 
@@ -526,6 +582,227 @@ def extract_rewards(deck_id: str, stages: list, dict_zh: dict, dict_en: dict, fu
     return rows
 
 
+TAU_FORNAX_DROP_ITEMS: dict[str, tuple[str, str, str, str]] = {
+    "Universal Amniotika": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceUniversalAmniotika",
+        "通用羊水",
+        "Universal Amniotika",
+        "item",
+    ),
+    "Hydraulystic Fluid": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceHydraulysticFluid",
+        "液压流体",
+        "Hydraulystic Fluid",
+        "item",
+    ),
+    "Lastbloom Signet": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceLastbloomSignet",
+        "终绽图章",
+        "Lastbloom Signet",
+        "item",
+    ),
+    "Chimeric Distillate": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceChimericDistillate",
+        "嵌合蒸馏液",
+        "Chimeric Distillate",
+        "item",
+    ),
+    "Chips": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxResourceChips",
+        "筹码",
+        "Chips",
+        "item",
+    ),
+    "Fornax Alliance Jack Card": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxDogTagJack",
+        "熔城联盟 J 牌",
+        "Fornax Alliance Jack Card",
+        "item",
+    ),
+    "Fornax Alliance Queen Card": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxDogTagQueen",
+        "熔城联盟 Q 牌",
+        "Fornax Alliance Queen Card",
+        "item",
+    ),
+    "Fornax Alliance King Card": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxDogTagKing",
+        "熔城联盟 K 牌",
+        "Fornax Alliance King Card",
+        "item",
+    ),
+    "Fornax Alliance Ace Card": (
+        "/Lotus/Types/Gameplay/TauFornax/Resources/TauFornaxDogTagAce",
+        "熔城联盟 A 牌",
+        "Fornax Alliance Ace Card",
+        "item",
+    ),
+    "Brysko Systems Blueprint": (
+        "/Lotus/Types/Recipes/WarframeRecipes/Brysko/BryskoSystemsBlueprint",
+        "Brysko 系统 蓝图",
+        "Brysko Systems Blueprint",
+        "blueprint",
+    ),
+    "Brysko Chassis Blueprint": (
+        "/Lotus/Types/Recipes/WarframeRecipes/Brysko/BryskoChassisBlueprint",
+        "Brysko 机体 蓝图",
+        "Brysko Chassis Blueprint",
+        "blueprint",
+    ),
+    "Brysko Neuroptics Blueprint": (
+        "/Lotus/Types/Recipes/WarframeRecipes/Brysko/BryskoHelmetBlueprint",
+        "Brysko 头部神经光元 蓝图",
+        "Brysko Neuroptics Blueprint",
+        "blueprint",
+    ),
+    "Ayatan Ayr Sculpture": (
+        "/Lotus/Types/Items/FusionTreasures/OroFusexB",
+        "阿耶檀识 Ayr 塑像",
+        "Ayatan Ayr Sculpture",
+        "item",
+    ),
+    "Ayatan Piv Sculpture": (
+        "/Lotus/Types/Items/FusionTreasures/OroFusexE",
+        "阿耶檀识 Piv 塑像",
+        "Ayatan Piv Sculpture",
+        "item",
+    ),
+    "Ayatan Orta Sculpture": (
+        "/Lotus/Types/Items/FusionTreasures/OroFusexC",
+        "阿耶檀识 Orta 塑像",
+        "Ayatan Orta Sculpture",
+        "item",
+    ),
+    "Aya": (
+        "/Lotus/Types/Items/MiscItems/SchismKey",
+        "阿耶精华",
+        "Aya",
+        "aya",
+    ),
+}
+
+TAU_FORNAX_LEVEL_TO_LETTER = {
+    (55, 60): "A",
+    (65, 70): "B",
+    (75, 80): "C",
+    (85, 90): "D",
+}
+
+
+def fetch_official_tau_fornax_decks() -> dict[str, dict]:
+    import gzip
+
+    req = urllib.request.Request(
+        OFFICIAL_DROP_TABLE_URL,
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"},
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        raw = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+    html = raw.decode("utf-8", errors="replace")
+    sec_match = re.search(r"<h3[^>]*>Tau Fornax Bounty Rewards:</h3>(.*?)<h3", html, re.S)
+    if not sec_match:
+        raise RuntimeError("Tau Fornax Bounty Rewards section not found in official drop tables")
+
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", sec_match.group(1), re.S)
+    parsed_tables: list[tuple[str, int, int, list[tuple[str, float]]]] = []
+    cur_district: str | None = None
+    cur_min = 0
+    cur_max = 0
+    cur_items: list[tuple[str, float]] = []
+
+    def flush() -> None:
+        nonlocal cur_district, cur_items
+        if cur_district and cur_items:
+            parsed_tables.append((cur_district, cur_min, cur_max, cur_items))
+        cur_district = None
+        cur_items = []
+
+    for row_html in rows:
+        cells = [
+            re.sub(r"<[^>]+>", "", c).strip()
+            for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row_html, re.S)
+        ]
+        cells = [c for c in cells if c]
+        if not cells:
+            continue
+        if len(cells) == 1:
+            hdr = re.match(
+                r"^Level\s+(\d+)\s*-\s*(\d+)\s+Tau Fornax\s+(Casino|Docks|Junkyard)\s+Bounty$",
+                cells[0],
+            )
+            if hdr:
+                flush()
+                cur_min = int(hdr.group(1))
+                cur_max = int(hdr.group(2))
+                cur_district = hdr.group(3)
+            continue
+        if len(cells) == 2 and cur_district:
+            item_cell, chance_cell = cells
+            pct_match = re.search(r"\((\d+(?:\.\d+)?)%\)", chance_cell)
+            if pct_match:
+                cur_items.append((item_cell, float(pct_match.group(1))))
+    flush()
+
+    out: dict[str, dict] = {}
+    for district, min_lv, max_lv, items in parsed_tables:
+        # Skip single-item 100% 270k Chips quest payout tables
+        if len(items) <= 1:
+            continue
+        letter = TAU_FORNAX_LEVEL_TO_LETTER.get((min_lv, max_lv))
+        if not letter:
+            raise ValueError(f"Unexpected Tau Fornax level range {min_lv}-{max_lv}")
+        deck_id = f"/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/{district}Tier{letter}BountyRewards"
+        meta = classify_deck_meta(deck_id)
+        rewards: list[dict] = []
+        for raw_label, chance in items:
+            endo_match = re.match(r"^(\d+)\s+Endo$", raw_label)
+            if endo_match:
+                qty = int(endo_match.group(1))
+                resolved = {
+                    "itemId": f"@endo:{qty}",
+                    "zh": f"{qty:,} 内融核心",
+                    "en": f"{qty:,} Endo",
+                    "quantity": qty,
+                    "category": "endo",
+                }
+            else:
+                qty_match = re.match(r"^(\d+)X\s+(.+)$", raw_label)
+                qty = int(qty_match.group(1)) if qty_match else 1
+                base_name = qty_match.group(2).strip() if qty_match else raw_label.strip()
+                mapped = TAU_FORNAX_DROP_ITEMS.get(base_name)
+                if not mapped:
+                    raise ValueError(f"Unmapped Tau Fornax reward item: {raw_label!r}")
+                item_id, zh, en, cat = mapped
+                resolved = {
+                    "itemId": item_id,
+                    "zh": zh,
+                    "en": en,
+                    "quantity": qty,
+                    "category": cat,
+                }
+            if chance >= 15.0:
+                rarity = "common"
+            elif chance >= 10.0:
+                rarity = "uncommon"
+            else:
+                rarity = "rare"
+            rewards.append({
+                **resolved,
+                "rarity": rarity,
+                "chance": round(chance, 2),
+                "finalChance": None,
+            })
+        rarity_order = {"common": 0, "uncommon": 1, "rare": 2}
+        rewards.sort(key=lambda r: rarity_order[r["rarity"]])
+        out[deck_id] = {**meta, "rewards": rewards}
+
+    if len(out) != 12:
+        raise RuntimeError(f"Expected 12 Tau Fornax decks, got {len(out)}")
+    return out
+
+
 def main() -> None:
     dict_zh, dict_en, fusion_bundles, name_keys, extra = build_name_index()
     export_rewards = fetch_json("ExportRewards.json")
@@ -537,6 +814,9 @@ def main() -> None:
         meta = classify_deck_meta(deck_id)
         rewards = extract_rewards(deck_id, export_rewards[deck_id], dict_zh, dict_en, fusion_bundles, name_keys)
         decks[deck_id] = {**meta, "rewards": rewards}
+
+    if not any(k.startswith("/Lotus/Types/Game/MissionDecks/TauFornaxMissionRewards/") for k in decks):
+        decks.update(fetch_official_tau_fornax_decks())
 
     jobs = {}
     for job_id, job in sorted(extra["bounties"].items()):
@@ -557,7 +837,7 @@ def main() -> None:
 
     challenges = {}
     for ch_id, ch in sorted(extra["challenges"].items()):
-        if not any(tag in ch_id for tag in ("/Zariman/", "/EntratiLab/", "/Vania/")):
+        if not any(tag in ch_id for tag in ("/Zariman/", "/EntratiLab/", "/Vania/", "/TauFornax/")):
             continue
         name_key = ch.get("name", "")
         desc_key = ch.get("description", "")
@@ -600,7 +880,14 @@ def main() -> None:
     print(f"Generated {OUTPUT_PATH}: {len(decks)} decks, {len(jobs)} jobs, {len(challenges)} challenges ({len(serialized)} bytes)")
     # Print 1-stage splits for visual sanity check
     for k, d in sorted(decks.items()):
-        if d["syndicate"] in ("ZarimanSyndicate", "EntratiLabSyndicate", "HexSyndicate"):
+        if d["syndicate"] in (
+            "ZarimanSyndicate",
+            "EntratiLabSyndicate",
+            "HexSyndicate",
+            "TauFornaxCasino",
+            "TauFornaxDocks",
+            "TauFornaxJunkyard",
+        ):
             by_r = {r: [f"{x['zh']}({x['chance']}%)" for x in d["rewards"] if x["rarity"] == r] for r in ("common", "uncommon", "rare")}
             print(f"  {d['syndicate']} {d['tierKey']}: C={len(by_r['common'])} U={len(by_r['uncommon'])} R={len(by_r['rare'])} | rare={by_r['rare']}")
 

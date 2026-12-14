@@ -433,7 +433,7 @@ export async function loadListingInputs(items:ListingCatalogItem[],en:boolean,se
   if(unresolvedOrderItemIds.has(c.itemId))c.blockedReason='已有卖单的库存占用无法确认 / Existing sell order allocation unknown';
   else if(own.length>1||own.some(o=>(o.perTrade??1)!==1||o.charges!=null||o.amberStars!=null||o.cyanStars!=null||o.quantity>=9998))c.blockedReason='已有订单规格或数量冲突 / Existing order conflict';
  }
- return {snapshot,candidates,stock,reserved,listed,orders,session:{...session},scope,parentByCandidateId,partLabels,marketNamesByItemId,orderWarnings,offlineSnapshotAllowed,quoteKeyOf:candidateQuoteKey};
+ return {snapshot,candidates,stock,reserved,listed,orders,session:{...session},scope,parentByCandidateId,partLabels,marketNamesByItemId,orderWarnings,offlineSnapshotAllowed};
 }
 
 export type ListingInputs=Awaited<ReturnType<typeof loadListingInputs>>;

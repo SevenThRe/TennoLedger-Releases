@@ -240,13 +240,21 @@ export function createCloudSyncServer(options = {}) {
           return;
         }
         const createdAt = new Date(nowFn()).toISOString();
-        insertVaultStmt.run(
-          reg.vaultId,
-          reg.authHash,
-          reg.kdfSaltB64,
-          JSON.stringify(reg.kdfParams),
-          createdAt,
-        );
+        try {
+          insertVaultStmt.run(
+            reg.vaultId,
+            reg.authHash,
+            reg.kdfSaltB64,
+            JSON.stringify(reg.kdfParams),
+            createdAt,
+          );
+        } catch (err) {
+          if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
+            respond(req, res, startedAt, 409, { ok: false, error: 'Vault already exists' });
+            return;
+          }
+          throw err;
+        }
         respond(req, res, startedAt, 201, {
           ok: true,
           vaultId: reg.vaultId,
@@ -298,6 +306,11 @@ export function createCloudSyncServer(options = {}) {
             if (!currentVault) {
               db.exec('ROLLBACK');
               respond(req, res, startedAt, 404, { ok: false, error: 'Vault not found' });
+              return;
+            }
+            if (!constantTimeHashMatch(token, currentVault.authHash)) {
+              db.exec('ROLLBACK');
+              respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
               return;
             }
             let headSeq = Number(currentVault.headSeq);
@@ -416,6 +429,12 @@ export function createCloudSyncServer(options = {}) {
         if (req.method === 'DELETE' && action === '') {
           db.exec('BEGIN IMMEDIATE');
           try {
+            const currentVault = getVaultStmt.get(vaultId);
+            if (!currentVault || !constantTimeHashMatch(token, currentVault.authHash)) {
+              db.exec('ROLLBACK');
+              respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+              return;
+            }
             deleteVaultRecordsStmt.run(vaultId);
             deleteVaultStmt.run(vaultId);
             db.exec('COMMIT');

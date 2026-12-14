@@ -1088,3 +1088,46 @@ test('install.sh verifies IPv4/IPv6 SAN canonicalization, umask-safe TLS perms, 
   }
 });
 
+test('install.sh validate_inputs rejects multiline domain, key, port, and IP injection payloads', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const scriptPath = join(here, 'install.sh');
+  const bashCandidates = ['C:\\Program Files\\Git\\bin\\bash.exe', '/bin/bash', '/usr/bin/bash'];
+  const bashBin = bashCandidates.find(p => existsSync(p));
+  if (!bashBin) return;
+
+  execFileSync(
+    bashBin,
+    [
+      '-euo',
+      'pipefail',
+      '-c',
+      `
+      export TL_INSTALL_LIB_ONLY=1
+      source "$1"
+
+      # Multiline domain must be rejected (prevents Caddyfile directive injection)
+      ! ( DOMAIN=$'market.example.com\\n}\\nexec evil'; validate_inputs ) 2>/dev/null
+      ! ( DOMAIN=$'market.example.com\\r\\nfoo'; validate_inputs ) 2>/dev/null
+
+      # Multiline CUSTOM_KEY must be rejected
+      ! ( CUSTOM_KEY=$'tlk_01234567890123456789012345678901\\nEVIL=1'; validate_inputs ) 2>/dev/null
+
+      # Multiline PORT and PUBLIC_IP must be rejected
+      ! ( PORT=$'8791\\n9999'; validate_inputs ) 2>/dev/null
+      ! ( PUBLIC_IP=$'203.0.113.10\\n127.0.0.1'; validate_inputs ) 2>/dev/null
+
+      # Backslash escapes must not be interpreted by awk in IP validators
+      ! is_valid_ipv4 '203.0.113.\\61'
+      ! is_valid_ipv6 '2001:db8::\\61'
+
+      # Valid single-line inputs still pass
+      ( DOMAIN="market.example.com"; PORT="8791"; CUSTOM_KEY="tlk_01234567890123456789012345678901"; validate_inputs )
+      `,
+      'install-injection-test',
+      scriptPath,
+    ],
+    { encoding: 'utf8', stdio: 'pipe' },
+  );
+});
+
+

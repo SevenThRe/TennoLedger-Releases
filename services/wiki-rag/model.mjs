@@ -270,6 +270,26 @@ export function scoreBm25Chunks(query, chunks, { k1 = 1.5, b = 0.75, topK = 6 } 
     .slice(0, parsePositiveInt(topK, 6, { min: 1, max: 30 }));
 }
 
+const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
+
+function normalizeModelName(rawModel, defaultModel) {
+  if (rawModel === undefined || rawModel === null || rawModel === '') {
+    return defaultModel;
+  }
+  if (typeof rawModel !== 'string') {
+    const err = Error('Invalid model');
+    err.statusCode = 400;
+    throw err;
+  }
+  const trimmed = rawModel.trim();
+  if (!trimmed || !SAFE_MODEL_RE.test(trimmed) || trimmed.includes('..')) {
+    const err = Error('Invalid model');
+    err.statusCode = 400;
+    throw err;
+  }
+  return trimmed;
+}
+
 export function buildGatewayRequest(
   provider,
   apiKey,
@@ -285,7 +305,7 @@ export function buildGatewayRequest(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({ model: model || 'gpt-4o-mini', messages, max_tokens: safeMax }),
+        body: JSON.stringify({ model: normalizeModelName(model, 'gpt-4o-mini'), messages, max_tokens: safeMax }),
       };
     case 'deepseek':
       return {
@@ -295,7 +315,7 @@ export function buildGatewayRequest(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({ model: model || 'deepseek-chat', messages, max_tokens: safeMax }),
+        body: JSON.stringify({ model: normalizeModelName(model, 'deepseek-chat'), messages, max_tokens: safeMax }),
       };
     case 'anthropic': {
       const systemText = messages
@@ -314,7 +334,7 @@ export function buildGatewayRequest(
           'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
-          model: model || 'claude-3-5-haiku-latest',
+          model: normalizeModelName(model, 'claude-3-5-haiku-latest'),
           max_tokens: safeMax,
           ...(systemText ? { system: systemText } : {}),
           messages: userMessages,
@@ -322,7 +342,7 @@ export function buildGatewayRequest(
       };
     }
     case 'gemini': {
-      const targetModel = encodeURIComponent(model || 'gemini-2.0-flash');
+      const targetModel = encodeURIComponent(normalizeModelName(model, 'gemini-2.0-flash'));
       const contents = messages
         .filter(m => m.role !== 'system')
         .map(m => ({
@@ -359,7 +379,7 @@ export function buildGatewayRequest(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({ model: model || 'default', messages, max_tokens: safeMax }),
+        body: JSON.stringify({ model: normalizeModelName(model, 'default'), messages, max_tokens: safeMax }),
       };
     }
     default:

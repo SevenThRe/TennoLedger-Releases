@@ -98,6 +98,55 @@ class TestBuildIncremental(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing bundled dependency"):
                 build_incremental.build(self.exe, self.root / "out3", "0.2.0")
 
+    def test_verify_rejects_unsafe_paths_and_out_of_bounds_slices(self) -> None:
+        out_dir = self.root / "out"
+        with mock.patch.object(build_incremental, "ROOT", self.root):
+            build_incremental.build(self.exe, out_dir, "0.2.0")
+
+        manifest_path = out_dir / "incremental.json"
+        orig = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        # Path traversal
+        bad_path = json.loads(json.dumps(orig))
+        bad_path["files"][0]["path"] = "../escape.exe"
+        manifest_path.write_text(json.dumps(bad_path), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Unsafe incremental archive entry path"):
+            build_incremental.verify(out_dir)
+
+        # Case-insensitive duplicate entry
+        dup = json.loads(json.dumps(orig))
+        dup["files"].append({**dup["files"][0], "path": "MYFRAME-DESKTOP.EXE"})
+        manifest_path.write_text(json.dumps(dup), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate incremental archive entry"):
+            build_incremental.verify(out_dir)
+
+        # Negative compressed_size (would otherwise read to EOF via archive.read(-1))
+        neg_slice = json.loads(json.dumps(orig))
+        neg_slice["files"][0]["compressed_size"] = -1
+        manifest_path.write_text(json.dumps(neg_slice), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Archive slice out of bounds"):
+            build_incremental.verify(out_dir)
+
+        # Out-of-bounds offset + compressed_size
+        oob_slice = json.loads(json.dumps(orig))
+        oob_slice["files"][0]["offset"] = orig["archive_size"]
+        manifest_path.write_text(json.dumps(oob_slice), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Archive slice out of bounds"):
+            build_incremental.verify(out_dir)
+
+    def test_build_cleans_up_partial_artifacts_on_error(self) -> None:
+        out_dir = self.root / "out-fail"
+        with (
+            mock.patch.object(build_incremental, "ROOT", self.root),
+            mock.patch.object(build_incremental.shutil, "copyfileobj", side_effect=OSError("disk full")),
+        ):
+            with self.assertRaises(OSError):
+                build_incremental.build(self.exe, out_dir, "0.2.0")
+
+        self.assertFalse((out_dir / "incremental.bin").exists())
+        self.assertFalse((out_dir / "incremental.json").exists())
+        self.assertEqual(list(out_dir.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

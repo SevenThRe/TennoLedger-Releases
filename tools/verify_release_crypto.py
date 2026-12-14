@@ -168,6 +168,22 @@ def verify_minisign_file(
     ed25519_verify(pubkey, signature + trusted_comment, global_sig)
 
 
+_FORBIDDEN_SUFFIXES = {".key", ".db", ".sqlite3", ".dpapi", ".log"}
+
+
+def _validate_archive_rel_path(rel: str) -> None:
+    if (
+        not rel
+        or "\\" in rel
+        or rel.startswith("/")
+        or ":" in rel
+        or any(part in {"", ".", ".."} for part in rel.split("/"))
+    ):
+        raise ValueError(f"Unsafe incremental archive entry path: {rel!r}")
+    if Path(rel).suffix.lower() in _FORBIDDEN_SUFFIXES:
+        raise ValueError(f"Forbidden file in incremental archive: {rel}")
+
+
 def verify_release(manifest_path: Path, tauri_conf_path: Path) -> None:
     folder = manifest_path.parent
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -180,7 +196,12 @@ def verify_release(manifest_path: Path, tauri_conf_path: Path) -> None:
     entry = manifest["platforms"]["windows-x86_64"]
     installer_sig = str(entry["signature"])
     installer_url = str(entry["url"])
-    filename = Path(urlparse(installer_url).path).name
+    parsed_url = urlparse(installer_url)
+    if parsed_url.scheme != "https":
+        raise ValueError(f"Installer URL must use https: {installer_url}")
+    filename = Path(parsed_url.path).name
+    if not filename or filename in {".", ".."} or "/" in filename or "\\" in filename:
+        raise ValueError(f"Invalid installer filename in URL: {installer_url}")
     installer_path = folder / filename
     if not installer_path.is_file():
         raise ValueError(f"Signed installer missing: {installer_path}")
@@ -194,34 +215,69 @@ def verify_release(manifest_path: Path, tauri_conf_path: Path) -> None:
         raise RuntimeError("Tampered installer unexpectedly passed verification")
 
     inc_json = folder / "incremental.json"
-    if inc_json.is_file():
-        inc_sig = (folder / "incremental.json.sig").read_text(encoding="utf-8")
-        verify_minisign_file(inc_json, inc_sig, pubkey)
-        try:
-            verify_minisign_file(inc_json, inc_sig, pubkey, flip_first_byte=True)
-        except ValueError:
-            pass
-        else:
-            raise RuntimeError("Tampered incremental.json unexpectedly passed verification")
+    archive_path = folder / "incremental.bin"
+    if not inc_json.is_file():
+        if archive_path.is_file():
+            raise ValueError("incremental.bin present without incremental.json")
+        return
 
-        inc = json.loads(inc_json.read_text(encoding="utf-8"))
-        archive_path = folder / "incremental.bin"
-        expected_size = int(inc["archive_size"])
-        actual_size = archive_path.stat().st_size
-        if actual_size != expected_size:
-            raise ValueError(
-                f"incremental.bin size mismatch: expected {expected_size}, got {actual_size}"
-            )
-        with archive_path.open("rb") as fh:
-            for item in inc["files"]:
-                fh.seek(int(item["offset"]))
-                packed = fh.read(int(item["compressed_size"]))
-                raw = gzip.decompress(packed)
-                if len(raw) != int(item["size"]):
-                    raise ValueError(f"Decompressed size mismatch for {item['path']}")
-                digest = hashlib.sha256(raw).hexdigest()
-                if digest != str(item["sha256"]).lower():
-                    raise ValueError(f"SHA-256 mismatch for {item['path']}")
+    inc_sig_path = folder / "incremental.json.sig"
+    if not inc_sig_path.is_file():
+        raise ValueError(f"Missing incremental manifest signature: {inc_sig_path}")
+    inc_sig = inc_sig_path.read_text(encoding="utf-8")
+    verify_minisign_file(inc_json, inc_sig, pubkey)
+    try:
+        verify_minisign_file(inc_json, inc_sig, pubkey, flip_first_byte=True)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("Tampered incremental.json unexpectedly passed verification")
+
+    inc = json.loads(inc_json.read_text(encoding="utf-8"))
+    inc_version = str(inc.get("version") or "").strip()
+    if inc_version != version:
+        raise ValueError(
+            f"incremental.json version mismatch: expected {version!r}, got {inc_version!r}"
+        )
+    if not archive_path.is_file():
+        raise ValueError(f"Missing incremental archive: {archive_path}")
+    expected_size = int(inc["archive_size"])
+    actual_size = archive_path.stat().st_size
+    if expected_size < 0 or actual_size != expected_size:
+        raise ValueError(
+            f"incremental.bin size mismatch: expected {expected_size}, got {actual_size}"
+        )
+    seen_paths: set[str] = set()
+    with archive_path.open("rb") as fh:
+        for item in inc["files"]:
+            rel = str(item.get("path") or "")
+            _validate_archive_rel_path(rel)
+            key = rel.lower()
+            if key in seen_paths:
+                raise ValueError(f"Duplicate incremental archive entry: {rel}")
+            seen_paths.add(key)
+
+            offset = int(item["offset"])
+            compressed_size = int(item["compressed_size"])
+            expected_raw_size = int(item["size"])
+            if (
+                offset < 0
+                or compressed_size <= 0
+                or expected_raw_size < 0
+                or offset + compressed_size > actual_size
+            ):
+                raise ValueError(f"Out-of-bounds archive slice for {rel}")
+
+            fh.seek(offset)
+            packed = fh.read(compressed_size)
+            if len(packed) != compressed_size:
+                raise ValueError(f"Truncated archive slice for {rel}")
+            raw = gzip.decompress(packed)
+            if len(raw) != expected_raw_size:
+                raise ValueError(f"Decompressed size mismatch for {rel}")
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest != str(item["sha256"]).lower():
+                raise ValueError(f"SHA-256 mismatch for {rel}")
 
 
 def main() -> None:

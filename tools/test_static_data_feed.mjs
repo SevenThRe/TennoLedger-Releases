@@ -359,3 +359,55 @@ test('fetchLiveWfmBatch passes ?rank=0/?subtype=intact and writeStaticFeedBundle
   }
 });
 
+test('writeStaticFeedBundle rejects invalid mode and preserves existing files if signing fails', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'tennoledger-atomic-feed-'));
+  try {
+    const outDir = path.join(tmp, 'out');
+    const fixturePath = path.join(tmp, 'fixture.json');
+    writeFileSync(
+      fixturePath,
+      JSON.stringify({
+        itemsMeta: { mesa_prime_set: { name: 'Mesa Prime Set', ducats: 200 } },
+        ordersBySlug: {
+          mesa_prime_set: [
+            { platinum: 80, orderType: 'sell', userStatus: 'ingame' },
+            { platinum: 82, orderType: 'sell', userStatus: 'ingame' },
+          ],
+        },
+        catalogItems: [{ id: '/Lotus/MesaPrime', name: 'Mesa Prime', zh: 'Mesa Prime', category: 'warframe' }],
+      }),
+    );
+
+    await assert.rejects(
+      () => writeStaticFeedBundle({ mode: 'invalid-mode', outDir, fixturePath }),
+      /Invalid static data feed mode/,
+    );
+
+    // Seed an existing valid bundle, then trigger a signing failure and verify existing files remain untouched.
+    await writeStaticFeedBundle({
+      mode: 'market',
+      outDir,
+      fixturePath,
+      nowIso: '2026-12-03T12:00:00.000Z',
+    });
+    const origSums = readFileSync(path.join(outDir, 'DATA_SHA256SUMS.txt'), 'utf8');
+    const origSnap = readFileSync(path.join(outDir, 'market-snapshot.json.gz'));
+
+    await assert.rejects(
+      () =>
+        writeStaticFeedBundle({
+          mode: 'market',
+          outDir,
+          fixturePath,
+          signingKeyPem: 'NOT-A-VALID-PEM-KEY',
+          nowIso: '2026-12-04T12:00:00.000Z',
+        }),
+    );
+
+    assert.equal(readFileSync(path.join(outDir, 'DATA_SHA256SUMS.txt'), 'utf8'), origSums);
+    assert.deepEqual(readFileSync(path.join(outDir, 'market-snapshot.json.gz')), origSnap);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

@@ -1018,12 +1018,15 @@ export function createMarketEdgeServer(options = {}) {
             const gzCorsHeaders = corsOrigin
               ? { 'Access-Control-Allow-Origin': corsOrigin, 'Access-Control-Expose-Headers': 'ETag' }
               : {};
+            const cacheControl = readToken ? 'private, no-store' : 'public, max-age=30';
+            const varyHeader = readToken ? { Vary: 'Authorization, X-TL-PQC-Envelope' } : {};
             res.writeHead(200, {
               'Content-Type': 'application/gzip',
               'Content-Length': String(bundle.gzBuf.length),
               ETag: bundle.etag,
               'X-Content-Type-Options': 'nosniff',
-              'Cache-Control': 'public, max-age=30',
+              'Cache-Control': cacheControl,
+              ...varyHeader,
               ...gzCorsHeaders,
             });
             res.end(bundle.gzBuf);

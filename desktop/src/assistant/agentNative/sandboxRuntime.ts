@@ -108,6 +108,9 @@ async function executeInWorkerClient(
   let inFlightRpcCount = 0;
   let rpcPauseStartedAtMs: number | null = null;
   const hostRpcRecords: SandboxRpcCallRecord[] = [];
+  const hostRequestedSlugs = new Set<string>();
+  const maxMarketBatchCalls = Math.max(4, maxMarketSlugs);
+  let hostBatchCalls = 0;
   const activeRpcDeadlines = new Map<string, number>();
   const activeRpcControllers = new Set<AbortController>();
   let finished = false;
@@ -278,13 +281,63 @@ async function executeInWorkerClient(
       }
 
       if (msg.kind === 'sandbox_rpc_request' && msg.method === 'market.batchQuotes') {
+        if (typeof msg.callId !== 'string' || !msg.callId.trim() || activeRpcDeadlines.has(msg.callId)) {
+          return;
+        }
+        const rejectHostRpc = (reason: string) => {
+          if (finished) return;
+          hostRpcRecords.push({
+            method: 'market.batchQuotes',
+            durationMs: 0,
+            ok: false,
+            detail: reason,
+          });
+          worker.postMessage({
+            kind: 'sandbox_rpc_response',
+            runId,
+            callId: msg.callId,
+            ok: false,
+            error: reason,
+          });
+        };
+        if (!Array.isArray(msg.slugs)) {
+          rejectHostRpc('market.batchQuotes expects an array of slug strings');
+          return;
+        }
+        const normalizedSlugs: string[] = [];
+        const callSet = new Set<string>();
+        for (const raw of msg.slugs) {
+          if (typeof raw !== 'string') continue;
+          const clean = raw.trim().toLowerCase();
+          if (!clean || callSet.has(clean)) continue;
+          callSet.add(clean);
+          normalizedSlugs.push(clean);
+        }
+        const projectedTotal = new Set([...hostRequestedSlugs, ...normalizedSlugs]).size;
+        if (normalizedSlugs.length > maxMarketSlugs || projectedTotal > maxMarketSlugs) {
+          rejectHostRpc(
+            `Market batch quote cap exceeded: requested ${projectedTotal} unique slugs (max ${maxMarketSlugs} per execution)`,
+          );
+          return;
+        }
+        if (hostBatchCalls >= maxMarketBatchCalls) {
+          rejectHostRpc(
+            `Market batch quote call cap exceeded (max ${maxMarketBatchCalls} live calls per execution)`,
+          );
+          return;
+        }
+        hostBatchCalls += 1;
+        for (const slug of normalizedSlugs) {
+          hostRequestedSlugs.add(slug);
+        }
+
         const rpcCtrl = new AbortController();
         activeRpcControllers.add(rpcCtrl);
         pauseWatchdogForRpc(msg.callId);
         const rpcStart = nowMs();
         const provider = params.batchMarketQuotes
-          ? params.batchMarketQuotes(msg.slugs, rpcCtrl.signal)
-          : Promise.resolve(resolveFallbackMarketQuotes(params.ctx, msg.slugs));
+          ? params.batchMarketQuotes(normalizedSlugs, rpcCtrl.signal)
+          : Promise.resolve(resolveFallbackMarketQuotes(params.ctx, normalizedSlugs));
 
         void provider
           .then(payload => {
@@ -295,7 +348,7 @@ async function executeInWorkerClient(
               method: 'market.batchQuotes',
               durationMs: Math.round(dur * 100) / 100,
               ok: true,
-              detail: `${msg.slugs.length} slug(s)`,
+              detail: `${normalizedSlugs.length} slug(s)`,
             });
             resumeWatchdogAfterRpc(msg.callId);
             if (!finished) {

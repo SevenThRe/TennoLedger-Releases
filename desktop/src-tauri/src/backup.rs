@@ -158,8 +158,8 @@ fn snapshot_assistant_sessions(dir: &Path) -> Option<String> {
     }
     let conn = rusqlite::Connection::open(&db_path).ok()?;
     let _ = conn.execute_batch("PRAGMA busy_timeout=3000;");
-    let tmp = std::env::temp_dir().join(format!(
-        "tennoledger-assistant-snap-{}-{}.sqlite3",
+    let tmp = dir.join(format!(
+        ".assistant-sessions-snap-{}-{}.tmp",
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
@@ -552,6 +552,10 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
         assert!(decoded.todos.as_ref().unwrap().contains_key("default"));
         assert_eq!(decoded.themes.as_ref().unwrap().len(), 1);
         assert!(decoded.assistant_sessions_snapshot_b64.is_some());
+        assert!(std::fs::read_dir(&src_dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with(".assistant-sessions-snap-")));
 
         restore_unified_extras(&decoded, &dst_dir).unwrap();
         assert!(crate::todo_hud::load_from_dir(&dst_dir, Some("default")).unwrap().contains("Sortie"));

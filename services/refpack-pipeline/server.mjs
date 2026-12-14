@@ -210,47 +210,68 @@ export function createRefpackServer(options = {}) {
           respond(req, res, startedAt, 400, { ok: false, error: 'records must be an object map' });
           return;
         }
-        if (byVersionStmt.get(channel, version)) {
-          respond(req, res, startedAt, 409, {
-            ok: false,
-            error: `Version ${version} already exists on channel ${channel}`,
-          });
-          return;
-        }
-
-        const prev = latestByChannelStmt.get(channel);
-        const prevRecords = prev ? sanitizeCatalogRecords(JSON.parse(prev.snapshotJson)) : {};
         const cleanRecords = sanitizeCatalogRecords(records);
-        const diff = computeCatalogDiff(prevRecords, cleanRecords);
         const publishedAt = new Date(nowFn()).toISOString();
-        const deltaJson = JSON.stringify(diff.patch);
-        const deltaPath = `/api/v1/delta?channel=${encodeURIComponent(channel)}&from=${encodeURIComponent(prev?.version ?? '')}&to=${encodeURIComponent(version)}`;
+        let manifest;
+        let signature;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (byVersionStmt.get(channel, version)) {
+            db.exec('ROLLBACK');
+            respond(req, res, startedAt, 409, {
+              ok: false,
+              error: `Version ${version} already exists on channel ${channel}`,
+            });
+            return;
+          }
 
-        const manifest = buildDeltaManifest({
-          channel,
-          version,
-          fromVersion: prev?.version ?? null,
-          source,
-          snapshotSha256: sha256Hex(cleanRecords),
-          deltaSha256: diff.patchSha256,
-          deltaByteSize: Buffer.byteLength(deltaJson, 'utf8'),
-          counts: diff.counts,
-          publishedAt,
-          deltaPath,
-        });
-        const signature = signManifestPayload(manifest, keypair.privateKeyPem);
+          const prev = latestByChannelStmt.get(channel);
+          const prevRecords = prev ? sanitizeCatalogRecords(JSON.parse(prev.snapshotJson)) : {};
+          const diff = computeCatalogDiff(prevRecords, cleanRecords);
+          const deltaJson = JSON.stringify(diff.patch);
+          const deltaPath = `/api/v1/delta?channel=${encodeURIComponent(channel)}&from=${encodeURIComponent(prev?.version ?? '')}&to=${encodeURIComponent(version)}`;
 
-        insertReleaseStmt.run(
-          channel,
-          version,
-          prev?.version ?? null,
-          manifest.source,
-          JSON.stringify(cleanRecords),
-          deltaJson,
-          JSON.stringify(manifest),
-          JSON.stringify(signature),
-          publishedAt,
-        );
+          manifest = buildDeltaManifest({
+            channel,
+            version,
+            fromVersion: prev?.version ?? null,
+            source,
+            snapshotSha256: sha256Hex(cleanRecords),
+            deltaSha256: diff.patchSha256,
+            deltaByteSize: Buffer.byteLength(deltaJson, 'utf8'),
+            counts: diff.counts,
+            publishedAt,
+            deltaPath,
+          });
+          signature = signManifestPayload(manifest, keypair.privateKeyPem);
+
+          insertReleaseStmt.run(
+            channel,
+            version,
+            prev?.version ?? null,
+            manifest.source,
+            JSON.stringify(cleanRecords),
+            deltaJson,
+            JSON.stringify(manifest),
+            JSON.stringify(signature),
+            publishedAt,
+          );
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // ignore rollback errors
+          }
+          if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
+            respond(req, res, startedAt, 409, {
+              ok: false,
+              error: `Version ${version} already exists on channel ${channel}`,
+            });
+            return;
+          }
+          throw err;
+        }
 
         respond(req, res, startedAt, 201, {
           ok: true,

@@ -1,5 +1,5 @@
 """Download and verify build resources; keep dependency binaries out of Git."""
-import argparse, hashlib, json, os, shutil, stat, tempfile, time, urllib.request, zipfile, zlib
+import argparse, hashlib, json, os, shutil, stat, tempfile, time, urllib.parse, urllib.request, zipfile, zlib
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,9 +108,16 @@ def prepare(archive, expected):
         for row in rows:
             name=row.filename
             path=PurePosixPath(name)
-            if '\\' in name or path.is_absolute() or '..' in path.parts or ':' in name:
+            raw_parts=name.rstrip('/').split('/')
+            if (
+                '\\' in name
+                or path.is_absolute()
+                or '..' in path.parts
+                or ':' in name
+                or any(part in {'', '.', '..'} for part in raw_parts)
+            ):
                 raise ValueError('Unsafe resource entry')
-            norm_key=name.rstrip('/').casefold()
+            norm_key=path.as_posix().rstrip('/').casefold()
             if not norm_key or norm_key in seen:
                 raise ValueError('Unsafe resource entry')
             if not name.startswith(PREFIXES) and name not in EXTRA: raise ValueError('Unexpected resource destination: '+name)
@@ -162,6 +169,8 @@ def main():
             urls=[info['url'],*[u for u in info.get('mirrors',[]) if isinstance(u,str) and u]]
             last_error=None
             for url in urls:
+                if urllib.parse.urlparse(url).scheme != 'https':
+                    raise ValueError(f'Build resource URL must use https: {url}')
                 for attempt in range(1, 4):
                     temporary=cache.with_suffix('.download')
                     try:

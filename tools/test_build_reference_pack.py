@@ -90,6 +90,53 @@ class TestBuildReferencePack(unittest.TestCase):
         ):
             self.assertIn(required, selected)
 
+    def test_verify_rejects_malformed_index_and_traversal_paths(self) -> None:
+        # 1. Truncated index entry raises ValueError (not struct.error)
+        truncated = self.root / "truncated.pak"
+        truncated.write_bytes(
+            build_reference_pack.HEADER_STRUCT.pack(build_reference_pack.MAGIC, 1, 1) + b"\x05"
+        )
+        with self.assertRaisesRegex(ValueError, "Truncated reference pack index entry"):
+            build_reference_pack.verify(truncated)
+
+        # 2. Traversal path inside index is rejected
+        bad_rel = b"../evil.png"
+        payload = b"abc"
+        index_len = 2 + len(bad_rel) + build_reference_pack.ENTRY_SPAN_STRUCT.size
+        data_offset = build_reference_pack.HEADER_STRUCT.size + index_len
+        traversal = self.root / "traversal.pak"
+        traversal.write_bytes(
+            build_reference_pack.HEADER_STRUCT.pack(build_reference_pack.MAGIC, 1, index_len)
+            + build_reference_pack.ENTRY_PREFIX_STRUCT.pack(len(bad_rel))
+            + bad_rel
+            + build_reference_pack.ENTRY_SPAN_STRUCT.pack(data_offset, len(payload))
+            + payload
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid asset path"):
+            build_reference_pack.verify(traversal)
+
+        # 3. Case-insensitive duplicate entry is rejected
+        rel_a = b"reference/a.png"
+        rel_b = b"reference/A.png"
+        index_len2 = (
+            (2 + len(rel_a) + build_reference_pack.ENTRY_SPAN_STRUCT.size)
+            + (2 + len(rel_b) + build_reference_pack.ENTRY_SPAN_STRUCT.size)
+        )
+        data_offset2 = build_reference_pack.HEADER_STRUCT.size + index_len2
+        dup = self.root / "dup.pak"
+        dup.write_bytes(
+            build_reference_pack.HEADER_STRUCT.pack(build_reference_pack.MAGIC, 2, index_len2)
+            + build_reference_pack.ENTRY_PREFIX_STRUCT.pack(len(rel_a))
+            + rel_a
+            + build_reference_pack.ENTRY_SPAN_STRUCT.pack(data_offset2, len(payload))
+            + build_reference_pack.ENTRY_PREFIX_STRUCT.pack(len(rel_b))
+            + rel_b
+            + build_reference_pack.ENTRY_SPAN_STRUCT.pack(data_offset2, len(payload))
+            + payload
+        )
+        with self.assertRaisesRegex(ValueError, "Duplicate entry"):
+            build_reference_pack.verify(dup)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -154,6 +154,13 @@ export function isPublicHttpsUrl(rawUrl) {
   }
 }
 
+function isValidIpLiteral(rawIp) {
+  const ip = String(rawIp ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!ip) return false;
+  if (ip.includes(':')) return parseIpv6Bytes(ip) !== null;
+  return parseIpv4Bytes(ip) !== null;
+}
+
 export async function resolvePublicHostAddresses(rawUrl, dnsLookupImpl) {
   if (!isPublicHttpsUrl(rawUrl)) return null;
   if (typeof dnsLookupImpl !== 'function') return null;
@@ -168,7 +175,7 @@ export async function resolvePublicHostAddresses(rawUrl, dnsLookupImpl) {
   if (
     !Array.isArray(resolved) ||
     resolved.length === 0 ||
-    resolved.some(entry => isPrivateOrReservedIp(entry?.address))
+    resolved.some(entry => !isValidIpLiteral(entry?.address) || isPrivateOrReservedIp(entry?.address))
   ) {
     return null;
   }
@@ -218,28 +225,32 @@ function performPinnedHttpsRequest(
       else resolvePromise(val);
     };
 
-    const req = httpsRequestImpl(
-      {
-        protocol: 'https:',
-        hostname: host,
-        port: parsed.port ? Number(parsed.port) : 443,
-        path: `${parsed.pathname}${parsed.search}`,
-        method,
-        headers: reqHeaders,
-        servername: host,
-        lookup: (_hostname, lookupOpts, cb) => {
-          if (typeof lookupOpts === 'function') {
-            lookupOpts(null, pinnedAddress, family);
-            return;
-          }
-          if (lookupOpts?.all) {
-            cb(null, [{ address: pinnedAddress, family }]);
-            return;
-          }
-          cb(null, pinnedAddress, family);
-        },
-        signal: AbortSignal.timeout(timeoutMs),
+    const reqOptions = {
+      protocol: 'https:',
+      hostname: host,
+      port: parsed.port ? Number(parsed.port) : 443,
+      path: `${parsed.pathname}${parsed.search}`,
+      method,
+      headers: reqHeaders,
+      lookup: (_hostname, lookupOpts, cb) => {
+        if (typeof lookupOpts === 'function') {
+          lookupOpts(null, pinnedAddress, family);
+          return;
+        }
+        if (lookupOpts?.all) {
+          cb(null, [{ address: pinnedAddress, family }]);
+          return;
+        }
+        cb(null, pinnedAddress, family);
       },
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    if (!isValidIpLiteral(host)) {
+      reqOptions.servername = host;
+    }
+
+    const req = httpsRequestImpl(
+      reqOptions,
       res => {
         const status = Number(res.statusCode ?? 0);
         if (status >= 300 && status < 400) {
@@ -259,6 +270,11 @@ function performPinnedHttpsRequest(
           chunks.push(chunk);
         });
         res.on('error', err => finish(err));
+        res.on('close', () => {
+          if (!res.complete) {
+            finish(new Error('Outbound response aborted'));
+          }
+        });
         res.on('end', () => {
           const textBody = Buffer.concat(chunks).toString('utf8');
           finish(null, {

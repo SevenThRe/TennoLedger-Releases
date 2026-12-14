@@ -783,3 +783,22 @@ def test_server_redacts_urls_secrets_and_paths_in_tts_error_responses() -> None:
         assert "[REDACTED_URL]" in detail_stream
         assert "[REDACTED_PATH]" in detail_stream
 
+
+def test_server_non_ascii_bearer_token_returns_401_not_500() -> None:
+    import httpx
+
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, auth_token="ascii-secret-token")
+
+    with TestClient(app) as client:
+        raw_headers = httpx.Headers([(b"authorization", b"Bearer caf\xe9-token")])
+        resp = client.get("/api/presets", headers=raw_headers)
+        assert resp.status_code == 401
+
+    app_unicode = create_app(cfg, auth_token="秘密-token")
+    with TestClient(app_unicode) as client:
+        resp_bad = client.get("/api/presets", headers={"Authorization": "Bearer wrong"})
+        assert resp_bad.status_code == 401
+
+
+

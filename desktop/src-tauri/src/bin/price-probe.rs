@@ -1,5 +1,7 @@
 #[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
+#[allow(dead_code)] #[path = "../net_guard.rs"] mod net_guard;
 mod assistant_proxy {
+    pub(crate) use super::net_guard;
     pub fn cached_system_blocking_client<F>(
         _cache: &std::sync::Mutex<Option<(String, reqwest::blocking::Client)>>,
         configure: F,

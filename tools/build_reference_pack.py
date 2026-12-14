@@ -190,17 +190,32 @@ def verify(pack_path: Path, public_dir: Path | None = None) -> dict[str, object]
 
         pos = 0
         entries: dict[str, tuple[int, int]] = {}
+        seen_lower: set[str] = set()
         for _ in range(count):
+            if pos + ENTRY_PREFIX_STRUCT.size > index_len:
+                raise ValueError("Truncated reference pack index entry")
             (path_len,) = ENTRY_PREFIX_STRUCT.unpack_from(index_blob, pos)
-            pos += 2
+            pos += ENTRY_PREFIX_STRUCT.size
+            if path_len == 0 or pos + path_len + ENTRY_SPAN_STRUCT.size > index_len:
+                raise ValueError("Truncated reference pack index entry")
             rel = index_blob[pos : pos + path_len].decode("utf-8")
             pos += path_len
+            if (
+                not rel
+                or "\\" in rel
+                or rel.startswith("/")
+                or ":" in rel
+                or any(part in {"", ".", ".."} for part in rel.split("/"))
+            ):
+                raise ValueError(f"Invalid asset path in reference pack: {rel}")
             offset, length = ENTRY_SPAN_STRUCT.unpack_from(index_blob, pos)
             pos += ENTRY_SPAN_STRUCT.size
             if offset < HEADER_STRUCT.size + index_len or offset + length > file_size:
                 raise ValueError(f"Out-of-bounds entry in reference pack: {rel}")
-            if rel in entries:
+            rel_key = rel.lower()
+            if rel in entries or rel_key in seen_lower:
                 raise ValueError(f"Duplicate entry in reference pack: {rel}")
+            seen_lower.add(rel_key)
             entries[rel] = (offset, length)
         if pos != index_len:
             raise ValueError("Trailing bytes in reference pack index")

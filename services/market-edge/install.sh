@@ -200,7 +200,8 @@ parse_args() {
 }
 
 is_valid_ipv4() {
-  awk -v ip="$1" 'BEGIN {
+  TL_IP="$1" awk 'BEGIN {
+    ip = ENVIRON["TL_IP"]
     if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
     if (split(ip, o, ".") != 4) exit 1
     for (i = 1; i <= 4; i++) {
@@ -213,7 +214,7 @@ is_valid_ipv4() {
 }
 
 canonical_ipv6() {
-  awk -v ip="$1" '
+  TL_IP="$1" awk '
   function valid_ipv4(v,    o, i) {
     if (v !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 0
     if (split(v, o, ".") != 4) return 0
@@ -248,6 +249,7 @@ canonical_ipv6() {
     return c
   }
   BEGIN {
+    ip = ENVIRON["TL_IP"]
     if (index(ip, ":") == 0) exit 1
     if (index(ip, ":::") > 0) exit 1
     dc = index(ip, "::")
@@ -287,13 +289,23 @@ canonical_ip() {
   canonical_ipv6 "$1"
 }
 
+has_line_break() {
+  case "$1" in
+    *$'\n'*|*$'\r'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 validate_inputs() {
-  if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  if has_line_break "$PORT" || ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     die "Invalid --port '$PORT': must be an integer between 1 and 65535"
   fi
   if [ -n "$DOMAIN" ]; then
+    if has_line_break "$DOMAIN"; then
+      die "Invalid --domain: must not contain line breaks"
+    fi
     DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]' | sed 's|^https\?://||; s|/.*$||')"
-    if ! printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'; then
+    if has_line_break "$DOMAIN" || ! printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'; then
       die "Invalid --domain '$DOMAIN': must be a valid FQDN (e.g. market.example.com)"
     fi
   fi
@@ -301,6 +313,9 @@ validate_inputs() {
     die "Specify either --domain or --ip, not both"
   fi
   if [ -n "$PUBLIC_IP" ] && [ "$PUBLIC_IP" != "auto" ]; then
+    if has_line_break "$PUBLIC_IP"; then
+      die "Invalid --ip: must not contain line breaks"
+    fi
     PUBLIC_IP="$(printf '%s' "$PUBLIC_IP" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^\[//; s/\]$//')"
     if ! is_valid_ipv4 "$PUBLIC_IP" && ! is_valid_ipv6 "$PUBLIC_IP"; then
       die "Invalid --ip '$PUBLIC_IP': must be a valid IPv4/IPv6 address or 'auto'"
@@ -310,7 +325,7 @@ validate_inputs() {
     die "Invalid --mode '$MODE': must be 'docker' or 'systemd'"
   fi
   if [ -n "$CUSTOM_KEY" ]; then
-    if [ "${#CUSTOM_KEY}" -lt 32 ] || [ "${#CUSTOM_KEY}" -gt 512 ] || ! printf '%s' "$CUSTOM_KEY" | grep -Eq '^[!-~]+$'; then
+    if has_line_break "$CUSTOM_KEY" || [ "${#CUSTOM_KEY}" -lt 32 ] || [ "${#CUSTOM_KEY}" -gt 512 ] || ! printf '%s' "$CUSTOM_KEY" | LC_ALL=C grep -Eq '^[!-~]+$'; then
       die "Invalid --key: must be 32-512 visible ASCII characters (no spaces)"
     fi
   fi

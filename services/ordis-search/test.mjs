@@ -472,3 +472,27 @@ test('MemoryTtlCache cleans up temp files on rename failure and supports debounc
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('ordis-search blocks upstream HTTP redirects via redirect: error', async () => {
+  let receivedInit = null;
+  const app = await startServer({
+    provider: 'serper',
+    apiKey: 'serper-secret',
+    fetchImpl: async (_url, init) => {
+      receivedInit = init;
+      return new Response(JSON.stringify({ organic: [] }), { status: 200 });
+    },
+  });
+  try {
+    const res = await fetch(`${app.baseUrl}/api/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Torid build' }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(receivedInit.redirect, 'error');
+  } finally {
+    await app.close();
+  }
+});
+

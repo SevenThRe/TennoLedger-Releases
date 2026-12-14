@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
+import tempfile
 import zipfile
 import zlib
 from pathlib import Path
@@ -171,11 +174,22 @@ def build(exe: Path, output: Path, version: str) -> dict[str, object]:
         seen.add(key)
 
     output.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(dest, mode="x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for rel, path in validated_files:
-            _write_file(zf, rel, path)
-        for rel, text in generated_files:
-            _write_bytes(zf, rel, text.encode("utf-8"))
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=output, prefix=".portable-", suffix=".zip.tmp", delete=False) as fh:
+            tmp_path = Path(fh.name)
+        with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for rel, path in validated_files:
+                _write_file(zf, rel, path)
+            for rel, text in generated_files:
+                _write_bytes(zf, rel, text.encode("utf-8"))
+        if dest.exists():
+            raise ValueError(f"Preserve existing portable archive: {dest}")
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
     with dest.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -201,6 +215,8 @@ def verify(folder: Path, version: str, exe: Path | None = None) -> dict[str, obj
     # while hashing in 1 MiB chunks, eliminating a redundant testzip() decompression pass.
     with zipfile.ZipFile(archive_path, mode="r") as zf:
         for info in zf.infolist():
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"Symlink not allowed in portable archive: {info.filename}")
             if info.is_dir():
                 rel = info.filename.rstrip("/")
                 _validate_rel_path(rel, diag_bins)

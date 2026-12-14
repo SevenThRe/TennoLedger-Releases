@@ -259,8 +259,8 @@ export function validateReleaseSubmission(body) {
   } catch {
     throw new BadRequestError('Invalid downloadUrl');
   }
-  if (parsedUrl.protocol !== 'https:') {
-    throw new BadRequestError('downloadUrl must use https://');
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+    throw new BadRequestError('downloadUrl must be a credential-free https:// URL');
   }
   const sha256 = String(body.sha256 ?? '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(sha256)) {

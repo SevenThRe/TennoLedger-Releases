@@ -312,6 +312,7 @@ export function createSearchServer(options = {}) {
           const upstreamRes = await fetchImpl(upstreamReq.url, {
             method: upstreamReq.method,
             headers: upstreamReq.headers,
+            redirect: 'error',
             signal: AbortSignal.timeout(upstreamTimeoutMs),
             ...(upstreamReq.body ? { body: upstreamReq.body } : {}),
           });

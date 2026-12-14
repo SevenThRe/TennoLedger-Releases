@@ -46,9 +46,16 @@ jobs:
       - name: Resolve release parameters
         id: meta
         shell: pwsh
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_SKIP_GITLAB: ${{ inputs.skip_gitlab }}
         run: |
           $pkgVer = (Get-Content -LiteralPath "desktop/package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
-          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}" -match '^v(\d+\.\d+\.\d+)$') {
+          if ($env:GH_EVENT_NAME -eq "push" -and $env:GH_REF_NAME -match '^v(\d+\.\d+\.\d+)$') {
             $ver = $matches[1]
             if ($ver -ne $pkgVer) {
               throw "Tag version ($ver) does not match desktop/package.json ($pkgVer). Run 'node tools/set-version.mjs $ver' before tagging."
@@ -56,16 +63,17 @@ jobs:
             $doPublish = "true"
             $skipGitLab = "false"
           } else {
-            $inputVer = "${{ inputs.version }}".Trim()
+            $inputVer = [string]$env:INPUT_VERSION
+            $inputVer = $inputVer.Trim()
             $ver = if ($inputVer) { $inputVer } else { $pkgVer }
             if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version format: $ver" }
-            $doPublish = if ("${{ inputs.publish }}" -eq "false") { "false" } else { "true" }
-            $skipGitLab = if ("${{ inputs.skip_gitlab }}" -eq "true") { "true" } else { "false" }
+            $doPublish = if ($env:INPUT_PUBLISH -eq "false") { "false" } else { "true" }
+            $skipGitLab = if ($env:INPUT_SKIP_GITLAB -eq "true") { "true" } else { "false" }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "publish=$doPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "skip_gitlab=$skipGitLab" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Resolved release version=$ver publish=$doPublish skip_gitlab=$skipGitLab sha=${{ github.sha }}"
+          Write-Host "Resolved release version=$ver publish=$doPublish skip_gitlab=$skipGitLab sha=$env:GH_SHA"
 
       - name: Validate signing secrets
         shell: pwsh
@@ -142,12 +150,14 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_NOTES_PATH: ${{ steps.notes.outputs.path }}
         run: |
-          $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools/build-update.ps1', '-Version', '${{ steps.meta.outputs.version }}')
-          if (-not [string]::IsNullOrWhiteSpace('${{ steps.notes.outputs.path }}')) {
-            $args += @('-NotesFile', '${{ steps.notes.outputs.path }}')
+          $buildArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools/build-update.ps1', '-Version', $env:RELEASE_VERSION)
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES_PATH)) {
+            $buildArgs += @('-NotesFile', $env:RELEASE_NOTES_PATH)
           }
-          & pwsh @args
+          & pwsh @buildArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Publish release to GitHub (and GitLab if configured)
@@ -156,19 +166,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          SKIP_GITLAB: ${{ steps.meta.outputs.skip_gitlab }}
         run: |
-          $args = @(
+          $publishArgs = @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass',
             '-File', 'tools/publish-update.ps1',
-            '-Version', '${{ steps.meta.outputs.version }}',
-            '-SourceCommit', '${{ github.sha }}',
+            '-Version', $env:RELEASE_VERSION,
+            '-SourceCommit', $env:SOURCE_COMMIT,
             '-Publish'
           )
-          if ('${{ steps.meta.outputs.skip_gitlab }}' -eq 'true' -or [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)) {
-            Write-Host "Skipping GitLab mirror (skip_gitlab=${{ steps.meta.outputs.skip_gitlab }}, tokenConfigured=$(-not [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)))"
-            $args += '-SkipGitLab'
+          if ($env:SKIP_GITLAB -eq 'true' -or [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)) {
+            Write-Host "Skipping GitLab mirror (skip_gitlab=$env:SKIP_GITLAB, tokenConfigured=$(-not [string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)))"
+            $publishArgs += '-SkipGitLab'
           }
-          & pwsh @args
+          & pwsh @publishArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload checksums & manifests summary

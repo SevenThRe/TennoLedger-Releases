@@ -116,3 +116,55 @@ test('sendPinnedHttpsRequest pins resolved IP and blocks redirects on direct htt
     /Blocked outbound redirect HTTP 302/,
   );
 });
+
+test('net-guard rejects non-IP DNS results, omits SNI for IP literals, and fails fast on aborted responses', async () => {
+  const nonIp = await resolvePublicHostAddresses('https://hooks.example/webhook', async () => [
+    { address: 'not-an-ip.example', family: 4 },
+  ]);
+  assert.equal(nonIp, null);
+
+  let capturedOpts = null;
+  const okRes = await sendPinnedHttpsRequest('https://93.184.216.34/hook', {
+    dnsLookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequestImpl: (opts, cb) => {
+      capturedOpts = opts;
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = {};
+        res.complete = true;
+        cb(res);
+        res.emit('data', Buffer.from('ok'));
+        res.emit('end');
+      };
+      return req;
+    },
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(capturedOpts.servername, undefined, 'SNI servername must be omitted for IP literals');
+
+  await assert.rejects(
+    () =>
+      sendPinnedHttpsRequest('https://hooks.example/aborted', {
+        timeoutMs: 5_000,
+        dnsLookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+        httpsRequestImpl: (_opts, cb) => {
+          const req = new EventEmitter();
+          req.write = () => {};
+          req.end = () => {
+            const res = new EventEmitter();
+            res.statusCode = 200;
+            res.headers = {};
+            res.complete = false;
+            cb(res);
+            res.emit('close');
+          };
+          return req;
+        },
+      }),
+    /Outbound response aborted/,
+  );
+});
+

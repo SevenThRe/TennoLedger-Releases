@@ -460,3 +460,19 @@ test('release-control CLI entrypoint rejects short/missing RELEASE_ADMIN_TOKEN o
   assert.notEqual(missingKeyRun.status, 0);
   assert.match(missingKeyRun.stderr, /CONTROL_SIGNING_PRIVATE_KEY_PEM/);
 });
+
+test('validateReleaseSubmission rejects downloadUrl with embedded credentials', async () => {
+  const { validateReleaseSubmission } = await import('./model.mjs');
+  assert.throws(
+    () =>
+      validateReleaseSubmission({
+        channel: 'stable',
+        version: '1.2.3',
+        rolloutPercent: 100,
+        downloadUrl: 'https://user:pass@releases.tennoledger.example/1.2.3.zip',
+        sha256: 'c'.repeat(64),
+      }),
+    /credential-free https:\/\//,
+  );
+});
+

@@ -174,6 +174,184 @@ class TestToolsRegressions(unittest.TestCase):
             self.assertEqual(out["planets"]["Höllvania"], "霍瓦尼亚")
             self.assertEqual(out["nodes"]["SolNode999"]["planetZh"], "霍瓦尼亚")
 
+    def test_prepare_resources_rejects_dot_segment_shadowing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bad_zip = root / "dot.zip"
+            with zipfile.ZipFile(bad_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("desktop/public/foo.json", '{"v":1}')
+                zf.writestr("desktop/public/./foo.json", '{"v":2}')
+            sha = prepare_resources.digest(bad_zip)
+            with mock.patch.object(prepare_resources, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, "Unsafe resource entry"):
+                    prepare_resources.prepare(bad_zip, sha)
+
+    def test_verify_release_crypto_rejects_version_mismatch_traversal_and_bad_slices(self) -> None:
+        import gzip
+        import hashlib
+        from tools import verify_release_crypto
+
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            installer = folder / "TennoLedger_0.2.0_x64-setup.exe"
+            installer.write_bytes(b"fake-installer")
+            tauri_conf = folder / "tauri.conf.json"
+            tauri_conf.write_text(json.dumps({"plugins": {"updater": {"pubkey": "dummy"}}}), encoding="utf-8")
+
+            manifest = folder / "latest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": "0.2.0",
+                        "platforms": {
+                            "windows-x86_64": {
+                                "url": "http://insecure.example/TennoLedger_0.2.0_x64-setup.exe",
+                                "signature": "sig",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "must use https"):
+                verify_release_crypto.verify_release(manifest, tauri_conf)
+
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": "0.2.0",
+                        "platforms": {
+                            "windows-x86_64": {
+                                "url": "https://example.com/TennoLedger_0.2.0_x64-setup.exe",
+                                "signature": "sig",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            payload = b"hello"
+            packed = gzip.compress(payload)
+            (folder / "incremental.bin").write_bytes(packed)
+            (folder / "incremental.json.sig").write_text("sig", encoding="utf-8")
+
+            def fake_verify(_path: Path, _sig: str, _pub: str, *, flip_first_byte: bool = False) -> None:
+                if flip_first_byte:
+                    raise ValueError("tampered")
+
+            # Version mismatch between latest.json and incremental.json
+            (folder / "incremental.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.1.9",
+                        "archive_size": len(packed),
+                        "files": [
+                            {
+                                "path": "myframe-desktop.exe",
+                                "offset": 0,
+                                "compressed_size": len(packed),
+                                "size": len(payload),
+                                "sha256": hashlib.sha256(payload).hexdigest(),
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(verify_release_crypto, "verify_minisign_file", side_effect=fake_verify):
+                with self.assertRaisesRegex(ValueError, "version mismatch"):
+                    verify_release_crypto.verify_release(manifest, tauri_conf)
+
+                # Traversal path in incremental.json
+                (folder / "incremental.json").write_text(
+                    json.dumps(
+                        {
+                            "version": "0.2.0",
+                            "archive_size": len(packed),
+                            "files": [
+                                {
+                                    "path": "../evil.exe",
+                                    "offset": 0,
+                                    "compressed_size": len(packed),
+                                    "size": len(payload),
+                                    "sha256": hashlib.sha256(payload).hexdigest(),
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "Unsafe incremental archive entry path"):
+                    verify_release_crypto.verify_release(manifest, tauri_conf)
+
+                # Negative compressed_size
+                (folder / "incremental.json").write_text(
+                    json.dumps(
+                        {
+                            "version": "0.2.0",
+                            "archive_size": len(packed),
+                            "files": [
+                                {
+                                    "path": "myframe-desktop.exe",
+                                    "offset": 0,
+                                    "compressed_size": -1,
+                                    "size": len(payload),
+                                    "sha256": hashlib.sha256(payload).hexdigest(),
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "Out-of-bounds archive slice"):
+                    verify_release_crypto.verify_release(manifest, tauri_conf)
+
+    def test_accept_wm_prices_handles_zero_per_trade_without_crashing(self) -> None:
+        from tools import accept_wm_prices
+
+        con = sqlite3.connect(":memory:")
+        try:
+            con.row_factory = sqlite3.Row
+            con.execute(
+                "CREATE TABLE price_quotes (slug TEXT, platform TEXT, fetched REAL, error TEXT, quote TEXT)"
+            )
+            con.execute(
+                "CREATE TABLE price_observations (slug TEXT, platform TEXT, attempted REAL, error TEXT, algorithm TEXT)"
+            )
+            bad_quote = {
+                "algorithm": accept_wm_prices.ALGORITHM,
+                "price": 10.0,
+                "sampleCount": 1,
+                "samples": [
+                    {
+                        "sellerId": "s1",
+                        "status": "ingame",
+                        "platinum": 10,
+                        "perTrade": 0,
+                        "unitPrice": 10.0,
+                    }
+                ],
+            }
+            now = 1000.0
+            con.execute(
+                "INSERT INTO price_quotes VALUES (?, 'pc', ?, NULL, ?)",
+                ("mesa_prime_blueprint", now - 10, json.dumps(bad_quote)),
+            )
+            con.execute(
+                "INSERT INTO price_observations VALUES (?, 'pc', ?, NULL, ?)",
+                ("mesa_prime_blueprint", now - 20, accept_wm_prices.ALGORITHM),
+            )
+            con.execute(
+                "INSERT INTO price_observations VALUES (?, 'pc', ?, NULL, ?)",
+                ("mesa_prime_blueprint", now - 10, accept_wm_prices.ALGORITHM),
+            )
+            catalog = {"items": [{"rewards": [{"id": "/Lotus/Mesa", "marketSlug": "mesa_prime_blueprint"}]}]}
+            res = accept_wm_prices.audit(con, catalog, now, min_successes=2)
+            self.assertFalse(res["passed"])
+            self.assertEqual(res["evidenceValid"], 0)
+        finally:
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

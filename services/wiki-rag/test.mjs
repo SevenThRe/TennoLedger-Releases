@@ -504,3 +504,37 @@ test('AI gateway pins validated DNS IP on HTTPS upstream requests and blocks red
     await ctx.close();
   }
 });
+
+test('AI gateway rejects invalid, non-string, or path-traversal model parameters with 400', async () => {
+  let upstreamCalls = 0;
+  const ctx = await start({
+    adminToken: 'adm',
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'gemini',
+    upstreamApiKey: 'AIza-test-key',
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchImpl: async () => {
+      upstreamCalls += 1;
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  try {
+    for (const badModel of ['../files/secret', 'gemini?key=x', 'a'.repeat(129), { evil: true }]) {
+      const res = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer gw-key' },
+        body: JSON.stringify({
+          provider: 'gemini',
+          model: badModel,
+          messages: [{ role: 'user', content: 'hi' }],
+          rag: false,
+        }),
+      });
+      assert.equal(res.status, 400);
+    }
+    assert.equal(upstreamCalls, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+

@@ -17,6 +17,8 @@ fail_with_fix() {
 # Resolve Python executable
 if [ -x "$ROOT_DIR/.venv/Scripts/python.exe" ]; then
   PYTHON="$ROOT_DIR/.venv/Scripts/python.exe"
+elif [ -x "$ROOT_DIR/.venv/bin/python" ]; then
+  PYTHON="$ROOT_DIR/.venv/bin/python"
 elif command -v python3 >/dev/null 2>&1; then
   PYTHON="python3"
 elif command -v python >/dev/null 2>&1; then
@@ -28,12 +30,40 @@ fi
 # Resolve Ruff executable (fail loudly if missing)
 if [ -x "$ROOT_DIR/.venv/Scripts/ruff.exe" ]; then
   RUFF=("$ROOT_DIR/.venv/Scripts/ruff.exe")
+elif [ -x "$ROOT_DIR/.venv/bin/ruff" ]; then
+  RUFF=("$ROOT_DIR/.venv/bin/ruff")
 elif command -v ruff >/dev/null 2>&1; then
   RUFF=("ruff")
 elif command -v uvx >/dev/null 2>&1; then
   RUFF=("uvx" "ruff")
 else
   fail_with_fix "Python Static Lint (ruff)" "Install ruff in .venv or PATH (or install uv/uvx) so Stage 3 can run Python static linting."
+fi
+
+# Match path style (POSIX vs Windows) to the resolved Python/Ruff executable so WSL Linux binaries
+# receive POSIX $ROOT_DIR instead of C:/... while Git Bash / Windows .exe binaries receive $WIN_ROOT_DIR.
+is_win_bin() {
+  case "$1" in
+    *.exe|*.EXE) return 0 ;;
+  esac
+  local resolved
+  resolved="$(command -v "$1" 2>/dev/null || printf '%s' "$1")"
+  case "$resolved" in
+    *.exe|*.EXE) return 0 ;;
+  esac
+  [ -n "${MSYSTEM:-}" ]
+}
+
+if is_win_bin "$PYTHON"; then
+  PY_ROOT_DIR="$WIN_ROOT_DIR"
+else
+  PY_ROOT_DIR="$ROOT_DIR"
+fi
+
+if is_win_bin "${RUFF[0]}"; then
+  RUFF_ROOT_DIR="$WIN_ROOT_DIR"
+else
+  RUFF_ROOT_DIR="$ROOT_DIR"
 fi
 
 # Verify Node.js >= 24.7 (with ML-KEM crypto.encapsulate / crypto.decapsulate)
@@ -46,10 +76,10 @@ if ! node -e 'const c = require("node:crypto"); const [maj, min] = process.versi
 fi
 
 echo "=== [1/7] Hard Architectural Boundaries & Lint Checks ==="
-"$PYTHON" "$WIN_ROOT_DIR/tools/check_boundaries.py" "$WIN_ROOT_DIR" || fail_with_fix "Hard Architectural Boundaries" "Fix boundary violations reported above by tools/check_boundaries.py (pure model isolation, no .no_proxy() in production, no silent lint suppressions, no raw credential leaks, valid skill hygiene)."
+"$PYTHON" "$PY_ROOT_DIR/tools/check_boundaries.py" "$PY_ROOT_DIR" || fail_with_fix "Hard Architectural Boundaries" "Fix boundary violations reported above by tools/check_boundaries.py (pure model isolation, no .no_proxy() in production, no silent lint suppressions, no raw credential leaks, valid skill hygiene)."
 
 # Pure domain module & strict TS check (bounty and navigation modules)
-"$PYTHON" - "$WIN_ROOT_DIR" <<'PY' || fail_with_fix "Pure Domain Boundaries & Strict TS" "Move UI/framework imports (react, react-dom, @tauri-apps, .css) out of pure domain modules and remove any @ts-ignore/@ts-nocheck/@ts-expect-error/any usages from bounty modules."
+"$PYTHON" - "$PY_ROOT_DIR" <<'PY' || fail_with_fix "Pure Domain Boundaries & Strict TS" "Move UI/framework imports (react, react-dom, @tauri-apps, .css) out of pure domain modules and remove any @ts-ignore/@ts-nocheck/@ts-expect-error/any usages from bounty modules."
 import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
@@ -97,7 +127,7 @@ print("OK: All pure domain boundaries and strict TS checks passed.")
 PY
 
 echo "=== [2/7] Bounty Catalog Reference Integrity ==="
-"$PYTHON" - "$WIN_ROOT_DIR" <<'PY' || fail_with_fix "Bounty Catalog Reference Integrity" "Run 'python tools/build_bounty_reference.py' to regenerate desktop/public/bounty-catalog.json and verify all 6 syndicates, >= 70 decks, valid rarities, and zero unresolved /Lotus/ strings."
+"$PYTHON" - "$PY_ROOT_DIR" <<'PY' || fail_with_fix "Bounty Catalog Reference Integrity" "Run 'python tools/build_bounty_reference.py' to regenerate desktop/public/bounty-catalog.json and verify all 6 syndicates, >= 70 decks, valid rarities, and zero unresolved /Lotus/ strings."
 import json, pathlib, sys
 
 root = pathlib.Path(sys.argv[1])
@@ -147,11 +177,11 @@ print(f"OK: Verified {len(syndicates)} syndicates and {len(decks)} decks in boun
 PY
 
 echo "=== [3/7] Python Static Lint, Unit Tests & Services Tests ==="
-"${RUFF[@]}" check "$WIN_ROOT_DIR/collector" "$WIN_ROOT_DIR/tools" || fail_with_fix "Python Static Lint (ruff)" "Fix Python syntax, undefined variables, or correctness errors in collector/ and tools/ reported by ruff check."
+"${RUFF[@]}" check "$RUFF_ROOT_DIR/collector" "$RUFF_ROOT_DIR/tools" || fail_with_fix "Python Static Lint (ruff)" "Fix Python syntax, undefined variables, or correctness errors in collector/ and tools/ reported by ruff check."
 
-"$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/collector" -p "test_*.py" || fail_with_fix "Collector Unit Tests" "Fix failing Python test assertions in collector/test_*.py."
+"$PYTHON" -m unittest discover -s "$PY_ROOT_DIR/collector" -p "test_*.py" || fail_with_fix "Collector Unit Tests" "Fix failing Python test assertions in collector/test_*.py."
 
-(cd "$ROOT_DIR" && "$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/tools" -p "test_*.py") || fail_with_fix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
+(cd "$ROOT_DIR" && "$PYTHON" -m unittest discover -s "$PY_ROOT_DIR/tools" -p "test_*.py") || fail_with_fix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
 
 node "$ROOT_DIR/services/run-all-tests.mjs" || fail_with_fix "Backend Node Services Tests" "Fix failing Node.js assertions in services/*/test.mjs."
 
@@ -221,16 +251,25 @@ if command -v powershell.exe >/dev/null 2>&1; then
   STAGE6_TEMP="$(mktemp -d)"
   trap 'rm -rf "$STAGE6_TEMP"' EXIT
   WIN_STAGE6_TEMP="$( (command -v cygpath >/dev/null 2>&1 && cygpath -w "$STAGE6_TEMP") || (command -v wslpath >/dev/null 2>&1 && wslpath -w "$STAGE6_TEMP") || printf '%s' "$STAGE6_TEMP" )"
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-    \$ErrorActionPreference = 'Stop'
-    \$csc = Join-Path \$env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    if (-not (Test-Path -LiteralPath \$csc)) { throw \"Missing csc.exe at \$csc\" }
-    & \$csc /nologo /nowarn:0649 /target:winexe /reference:System.Web.Extensions.dll \"/out:$WIN_STAGE6_TEMP\TennoLedger.Update.check.exe\" \"$WIN_ROOT_DIR\desktop\src-tauri\update-host\Program.cs\"
-    if (\$LASTEXITCODE -ne 0) { throw 'update-host compilation failed' }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File \"$WIN_ROOT_DIR\tools\notifications\build-host.ps1\" -OutputDirectory \"$WIN_STAGE6_TEMP\notification-host\"
-    if (\$LASTEXITCODE -ne 0) { throw 'notification-host compilation failed' }
-  " || fail_with_fix "Windows C# Hosts Compilation" "Fix C# compilation errors in update-host/Program.cs or notification-host/Program.cs."
-  "$PYTHON" "$WIN_ROOT_DIR/tools/test_incremental_update.py" --output "$WIN_STAGE6_TEMP/updater-acceptance" || fail_with_fix "Incremental Updater Acceptance" "Fix failing scenarios in tools/test_incremental_update.py."
+  if is_win_bin "$PYTHON"; then
+    PY_STAGE6_TEMP="$WIN_STAGE6_TEMP"
+  else
+    PY_STAGE6_TEMP="$STAGE6_TEMP"
+  fi
+  VERIFY_WIN_ROOT_DIR="$WIN_ROOT_DIR" VERIFY_WIN_STAGE6_TEMP="$WIN_STAGE6_TEMP" powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '
+    $ErrorActionPreference = "Stop"
+    $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (-not (Test-Path -LiteralPath $csc)) { throw "Missing csc.exe at $csc" }
+    $outExe = Join-Path $env:VERIFY_WIN_STAGE6_TEMP "TennoLedger.Update.check.exe"
+    $srcCs = Join-Path $env:VERIFY_WIN_ROOT_DIR "desktop\src-tauri\update-host\Program.cs"
+    & $csc /nologo /nowarn:0649 /target:winexe /reference:System.Web.Extensions.dll "/out:$outExe" $srcCs
+    if ($LASTEXITCODE -ne 0) { throw "update-host compilation failed" }
+    $notifyBuild = Join-Path $env:VERIFY_WIN_ROOT_DIR "tools\notifications\build-host.ps1"
+    $notifyOut = Join-Path $env:VERIFY_WIN_STAGE6_TEMP "notification-host"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $notifyBuild -OutputDirectory $notifyOut
+    if ($LASTEXITCODE -ne 0) { throw "notification-host compilation failed" }
+  ' || fail_with_fix "Windows C# Hosts Compilation" "Fix C# compilation errors in update-host/Program.cs or notification-host/Program.cs."
+  "$PYTHON" "$PY_ROOT_DIR/tools/test_incremental_update.py" --output "$PY_STAGE6_TEMP/updater-acceptance" || fail_with_fix "Incremental Updater Acceptance" "Fix failing scenarios in tools/test_incremental_update.py."
   rm -rf "$STAGE6_TEMP"
   trap - EXIT
 else

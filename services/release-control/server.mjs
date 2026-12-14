@@ -318,47 +318,56 @@ export function createReleaseControlServer(options = {}) {
         const body = await readJsonBody(req);
         const rel = validateReleaseSubmission(body);
         const nowIso = new Date(nowFn()).toISOString();
-        const existing = getReleaseByCvStmt.get(rel.channel, rel.version);
-        const id = existing ? existing.id : randomUUID();
         const explicitHalted = Object.hasOwn(body, 'halted') && typeof body.halted === 'boolean';
-        let halted = explicitHalted
-          ? rel.halted
-          : Boolean(existing && existing.halted === 1);
-        let haltReason = explicitHalted
-          ? rel.haltReason
-          : existing && existing.halted === 1
-            ? String(existing.halt_reason ?? '')
-            : '';
-        if (!halted && !explicitHalted && existing) {
-          const ks = evaluateKillSwitch({
-            sessions: existing.sessions,
-            crashes: existing.crashes,
-            minSessions: rel.minSessions,
-            maxCrashRate: rel.maxCrashRate,
-          });
-          if (ks.triggered) {
-            halted = true;
-            haltReason = `auto_crash_rate_exceeded (${(ks.crashRate * 100).toFixed(2)}% > ${(ks.maxCrashRate * 100).toFixed(2)}%)`;
+        let existing;
+        let saved;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          existing = getReleaseByCvStmt.get(rel.channel, rel.version);
+          const id = existing ? existing.id : randomUUID();
+          let halted = explicitHalted
+            ? rel.halted
+            : Boolean(existing && existing.halted === 1);
+          let haltReason = explicitHalted
+            ? rel.haltReason
+            : existing && existing.halted === 1
+              ? String(existing.halt_reason ?? '')
+              : '';
+          if (!halted && !explicitHalted && existing) {
+            const ks = evaluateKillSwitch({
+              sessions: existing.sessions,
+              crashes: existing.crashes,
+              minSessions: rel.minSessions,
+              maxCrashRate: rel.maxCrashRate,
+            });
+            if (ks.triggered) {
+              halted = true;
+              haltReason = `auto_crash_rate_exceeded (${(ks.crashRate * 100).toFixed(2)}% > ${(ks.maxCrashRate * 100).toFixed(2)}%)`;
+            }
           }
-        }
 
-        upsertReleaseStmt.run(
-          id,
-          rel.channel,
-          rel.version,
-          rel.rolloutPercent,
-          rel.downloadUrl,
-          rel.sha256,
-          rel.signature,
-          rel.notes,
-          rel.minSessions,
-          rel.maxCrashRate,
-          halted ? 1 : 0,
-          haltReason,
-          existing ? existing.created_at : nowIso,
-          nowIso,
-        );
-        const saved = formatRelease(getReleaseByIdStmt.get(id));
+          upsertReleaseStmt.run(
+            id,
+            rel.channel,
+            rel.version,
+            rel.rolloutPercent,
+            rel.downloadUrl,
+            rel.sha256,
+            rel.signature,
+            rel.notes,
+            rel.minSessions,
+            rel.maxCrashRate,
+            halted ? 1 : 0,
+            haltReason,
+            existing ? existing.created_at : nowIso,
+            nowIso,
+          );
+          saved = formatRelease(getReleaseByIdStmt.get(id));
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
         respond(req, res, startedAt, existing ? 200 : 201, { ok: true, release: saved });
         return;
       }

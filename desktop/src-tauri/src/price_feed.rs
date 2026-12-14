@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -254,13 +254,38 @@ fn load_tls_ca_map(path: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-fn save_tls_ca_map(path: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))?;
     }
+    let seq = KEY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))?;
+        if f.write_all(bytes).is_err() || f.sync_all().is_err() {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"));
+        }
+    }
+    for attempt in 0..6 {
+        if std::fs::rename(&tmp, path).is_ok() {
+            return Ok(());
+        }
+        if attempt < 5 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))
+}
+
+fn save_tls_ca_map(path: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(map)
         .map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))?;
-    std::fs::write(path, bytes).map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))
+    write_file_atomic(path, &bytes)
 }
 
 pub fn store_tls_ca_pin(dir: &Path, base_url: &str, ca_der: &[u8]) -> Result<(), String> {
@@ -417,12 +442,9 @@ fn load_pqc_pin_map(path: &Path) -> BTreeMap<String, PqcServerPin> {
 }
 
 fn save_pqc_pin_map(path: &Path, map: &BTreeMap<String, PqcServerPin>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let bytes = serde_json::to_vec_pretty(map)
         .map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))?;
-    std::fs::write(path, bytes).map_err(|_| crate::i18n_error::code("PRICE_FEED_KEY_SAVE_FAILED"))
+    write_file_atomic(path, &bytes)
 }
 
 fn read_pqc_pin(dir: &Path, base_url: &str) -> Option<PqcServerPin> {
@@ -1047,7 +1069,7 @@ pub fn store_saved_auth_key(dir: &Path, base_url: &str, raw_key: &str) -> Result
     let clean_key = validate_auth_key(raw_key)?;
     let _guard = KEY_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = key_vault_path(dir);
-    let mut map = load_key_map(&path).unwrap_or_default();
+    let mut map = load_key_map(&path)?;
     if map.len() >= 32 && !map.contains_key(&normalized) {
         if let Some(first) = map.keys().next().cloned() {
             map.remove(&first);
@@ -1122,58 +1144,9 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
 
-fn is_restricted_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_restricted_ipv4(v4),
-        IpAddr::V6(v6) => is_restricted_ipv6(v6),
-    }
-}
-
-fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (a == 100 && (64..=127).contains(&b))
-}
-
-fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_restricted_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-}
-
-fn is_always_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_always_forbidden_ip(IpAddr::V4(v4));
-            }
-            let seg0 = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xffc0) == 0xfe80
-        }
-    }
+fn is_blocked_feed_ip(ip: IpAddr, allow_pinned_lan: bool, is_literal: bool) -> bool {
+    crate::assistant_proxy::net_guard::is_disallowed_remote_ip(ip, allow_pinned_lan)
+        || (is_literal && crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip))
 }
 
 pub fn validate_custom_feed_url(raw: &str) -> Result<reqwest::Url, String> {
@@ -1218,13 +1191,19 @@ fn validate_custom_feed_url_inner(
         return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
     }
     if !loopback {
-        if let Ok(ip) = host.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
-            let blocked = if allow_pinned_lan_ip && u.scheme() == "https" {
-                is_always_forbidden_ip(ip)
-            } else {
-                is_restricted_ip(ip)
-            };
-            if blocked {
+        let clean_host = host.trim_matches(&['[', ']'][..]);
+        let allow_lan = allow_pinned_lan_ip && u.scheme() == "https";
+        if crate::assistant_proxy::net_guard::is_always_blocked_hostname(clean_host)
+            || crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(clean_host)
+            || (!allow_lan && crate::assistant_proxy::net_guard::is_private_lan_hostname(clean_host))
+        {
+            return Err(crate::i18n_error::with_params(
+                "PRICE_FEED_PRIVATE_IP_BLOCKED",
+                json!({ "host": host, "ip": clean_host }),
+            ));
+        }
+        if let Ok(ip) = clean_host.parse::<IpAddr>() {
+            if is_blocked_feed_ip(ip, allow_lan, true) {
                 return Err(crate::i18n_error::with_params(
                     "PRICE_FEED_PRIVATE_IP_BLOCKED",
                     json!({ "host": host, "ip": ip.to_string() }),
@@ -1246,10 +1225,14 @@ fn validate_custom_feed_url_inner(
 
 /// Blocks DNS rebinding / SSRF where a remote HTTPS hostname resolves to loopback, RFC1918, CGNAT, or cloud metadata IPs.
 /// Returns the validated SocketAddrs so HTTP clients pin DNS resolution directly and avoid TOCTOU rebinding.
-fn ensure_safe_remote_dns(
+fn ensure_safe_remote_dns_with<F>(
     url: &reqwest::Url,
     has_pinned_tls_ca: bool,
-) -> Result<Vec<SocketAddr>, String> {
+    lookup: F,
+) -> Result<Vec<SocketAddr>, String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+{
     let Some(host) = url.host_str() else {
         return Err(crate::i18n_error::code("PRICE_FEED_URL_INVALID"));
     };
@@ -1258,13 +1241,17 @@ fn ensure_safe_remote_dns(
     }
     let clean_host = host.trim_matches(&['[', ']'][..]);
     let allow_pinned_lan = has_pinned_tls_ca && url.scheme() == "https";
+    if crate::assistant_proxy::net_guard::is_always_blocked_hostname(clean_host)
+        || crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(clean_host)
+        || (!allow_pinned_lan && crate::assistant_proxy::net_guard::is_private_lan_hostname(clean_host))
+    {
+        return Err(crate::i18n_error::with_params(
+            "PRICE_FEED_PRIVATE_IP_BLOCKED",
+            json!({ "host": clean_host, "ip": clean_host }),
+        ));
+    }
     if let Ok(literal_ip) = clean_host.parse::<IpAddr>() {
-        let blocked = if allow_pinned_lan {
-            is_always_forbidden_ip(literal_ip)
-        } else {
-            is_restricted_ip(literal_ip)
-        };
-        if blocked {
+        if is_blocked_feed_ip(literal_ip, allow_pinned_lan, true) {
             return Err(crate::i18n_error::with_params(
                 "PRICE_FEED_PRIVATE_IP_BLOCKED",
                 json!({ "host": clean_host, "ip": literal_ip.to_string() }),
@@ -1273,17 +1260,12 @@ fn ensure_safe_remote_dns(
         return Ok(Vec::new());
     }
     let port = url.port_or_known_default().unwrap_or(443);
-    let addrs = (clean_host, port)
-        .to_socket_addrs()
+    let raw_addrs = lookup(clean_host, port)
         .map_err(|e| crate::i18n_error::with_detail("PRICE_FEED_CONNECT_FAILED", e))?;
-    let mut resolved = Vec::new();
-    for addr in addrs {
-        let blocked = if allow_pinned_lan {
-            is_always_forbidden_ip(addr.ip())
-        } else {
-            is_restricted_ip(addr.ip())
-        };
-        if blocked {
+    let filtered = crate::assistant_proxy::net_guard::filter_tun_dual_stack_addrs(raw_addrs);
+    let mut resolved = Vec::with_capacity(filtered.len());
+    for addr in filtered {
+        if is_blocked_feed_ip(addr.ip(), allow_pinned_lan, false) {
             return Err(crate::i18n_error::with_params(
                 "PRICE_FEED_PRIVATE_IP_BLOCKED",
                 json!({ "host": clean_host, "ip": addr.ip().to_string() }),
@@ -1298,6 +1280,15 @@ fn ensure_safe_remote_dns(
         ));
     }
     Ok(resolved)
+}
+
+fn ensure_safe_remote_dns(
+    url: &reqwest::Url,
+    has_pinned_tls_ca: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    ensure_safe_remote_dns_with(url, has_pinned_tls_ca, |h, p| {
+        (h, p).to_socket_addrs().map(|iter| iter.collect())
+    })
 }
 
 fn custom_http_client_for_ca(
@@ -2918,5 +2909,67 @@ process.stdin.on('end', () => srv.close(() => process.exit(0)));
         let client = reqwest::blocking::Client::new();
         assert!(fetch_official_manifest_sha256(&client, &url).is_err());
         let _ = handle.join();
+    }
+
+    #[test]
+    fn custom_feed_ssrf_guard_blocks_ipv6_tunnels_metadata_hosts_rebind_and_corrupt_vault_wipe() {
+        for blocked in [
+            "https://[64:ff9b::169.254.169.254]",
+            "https://[64:ff9b:1::10.0.0.1]",
+            "https://[::ffff:0:127.0.0.1]",
+            "https://[2002:7f00:0001::1]",
+            "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]",
+            "https://[fec0::1]",
+            "https://[::ffff:198.18.0.1]",
+            "https://198.18.0.1",
+            "https://metadata.google.internal",
+            "https://metadata.goog",
+            "https://evil.localhost",
+            "https://169.254.169.254.nip.io",
+            "https://127.0.0.1.sslip.io",
+        ] {
+            assert!(
+                validate_custom_feed_url_inner(blocked, false).is_err(),
+                "must block {blocked} without pinned CA"
+            );
+            assert!(
+                validate_custom_feed_url_inner(blocked, true).is_err(),
+                "must block {blocked} even with pinned CA"
+            );
+        }
+
+        // Private LAN hostname blocked without pinned CA, allowed with pinned CA.
+        assert!(validate_custom_feed_url_inner("https://edge.local", false).is_err());
+        assert!(validate_custom_feed_url_inner("https://edge.local", true).is_ok());
+
+        // DNS rebinding to NAT64 / metadata / private IPs blocked.
+        let public_url = validate_custom_feed_url("https://feed.example.com").unwrap();
+        assert!(ensure_safe_remote_dns_with(&public_url, false, |_, _| {
+            Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 443)])
+        })
+        .is_ok());
+        for rebind_ip in ["64:ff9b::169.254.169.254", "169.254.169.254", "10.0.0.5"] {
+            assert!(
+                ensure_safe_remote_dns_with(&public_url, false, |_, _| {
+                    Ok(vec![SocketAddr::new(rebind_ip.parse().unwrap(), 443)])
+                })
+                .is_err(),
+                "must block DNS rebinding to {rebind_ip}"
+            );
+        }
+
+        // Corrupted auth-key vault must return Err instead of silently wiping existing file.
+        let dir = std::env::temp_dir().join(format!(
+            "tenno-price-feed-corrupt-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = key_vault_path(&dir);
+        std::fs::write(&vault_path, b"corrupted-not-dpapi").unwrap();
+        let strong = "clan-contribute-strong-secret-key-0123456789";
+        assert!(store_saved_auth_key(&dir, "https://feed.example.com", strong).is_err());
+        assert_eq!(std::fs::read(&vault_path).unwrap(), b"corrupted-not-dpapi");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

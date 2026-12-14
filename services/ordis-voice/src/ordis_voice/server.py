@@ -175,7 +175,9 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         provided = authorization[7:].strip()
-        if not provided or not hmac.compare_digest(provided, resolved_token):
+        if not provided or not hmac.compare_digest(
+            provided.encode("utf-8"), resolved_token.encode("utf-8")
+        ):
             raise HTTPException(
                 status_code=401,
                 detail="Invalid Bearer token",

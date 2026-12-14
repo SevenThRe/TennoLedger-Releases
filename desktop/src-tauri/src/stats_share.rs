@@ -3,12 +3,14 @@ use serde_json::{json,Value};
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap,BTreeSet};
 use std::io::Write;
+use std::net::{IpAddr,SocketAddr,ToSocketAddrs};
 use std::path::{Path,PathBuf};
-use std::sync::{Mutex,OnceLock};
+use std::sync::{Arc,Mutex,OnceLock};
 use std::sync::atomic::{AtomicU64,Ordering};
 use sha2::{Digest,Sha256};
 use tauri::Manager;
-static SHARE_CLIENT:OnceLock<Mutex<Option<(String,reqwest::blocking::Client)>>>=OnceLock::new();
+type ShareClientSlot=Arc<Mutex<Option<(String,reqwest::blocking::Client)>>>;
+static SHARE_CLIENT_CACHE:OnceLock<Mutex<BTreeMap<String,ShareClientSlot>>>=OnceLock::new();
 static TOKEN_STORE_LOCK:Mutex<()>=Mutex::new(());
 static TOKEN_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 const TOKEN_MAGIC:&[u8;5]=b"TLSS1";
@@ -213,15 +215,86 @@ pub async fn stats_share_clear_token(
     .await
     .map_err(|_| crate::i18n_error::code("STATS_SHARE_TASK_FAILED"))?
 }
-fn shared_client()->Result<reqwest::blocking::Client,String>{
- let cache = SHARE_CLIENT.get_or_init(|| std::sync::Mutex::new(None));
- crate::assistant_proxy::cached_system_blocking_client(cache, |builder| {
-  builder
+fn is_loopback_host(host:&str)->bool{
+ matches!(host,"localhost"|"127.0.0.1"|"[::1]"|"::1")
+}
+fn ensure_safe_remote_dns_with<F>(url:&reqwest::Url,lookup:F)->Result<Vec<SocketAddr>,String>
+where
+ F:FnOnce(&str,u16)->std::io::Result<Vec<SocketAddr>>,
+{
+ let Some(host)=url.host_str() else{
+  return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+ };
+ if is_loopback_host(host){
+  return Ok(Vec::new());
+ }
+ let clean_host=host.trim_matches(&['[',']'][..]);
+ if crate::assistant_proxy::net_guard::is_always_blocked_hostname(clean_host)
+  ||crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(clean_host)
+  ||crate::assistant_proxy::net_guard::is_private_lan_hostname(clean_host)
+ {
+  return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+ }
+ if let Ok(literal_ip)=clean_host.parse::<IpAddr>(){
+  if crate::assistant_proxy::net_guard::is_disallowed_remote_ip(literal_ip,false)
+   ||crate::assistant_proxy::net_guard::is_tun_fake_ipv4(literal_ip)
+  {
+   return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+  }
+  return Ok(Vec::new());
+ }
+ let port=url.port_or_known_default().unwrap_or(443);
+ let raw_addrs=lookup(clean_host,port)
+  .map_err(|_|crate::i18n_error::code("STATS_SHARE_CONNECT_FAILED"))?;
+ let filtered=crate::assistant_proxy::net_guard::filter_tun_dual_stack_addrs(raw_addrs);
+ if filtered.is_empty(){
+  return Err(crate::i18n_error::code("STATS_SHARE_CONNECT_FAILED"));
+ }
+ for addr in &filtered{
+  if crate::assistant_proxy::net_guard::is_disallowed_remote_ip(addr.ip(),false){
+   return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+  }
+ }
+ Ok(filtered)
+}
+fn ensure_safe_remote_dns(url:&reqwest::Url)->Result<Vec<SocketAddr>,String>{
+ ensure_safe_remote_dns_with(url,|h,p|(h,p).to_socket_addrs().map(|iter|iter.collect()))
+}
+fn shared_client_for(url:&reqwest::Url,resolved_addrs:&[SocketAddr])->Result<reqwest::blocking::Client,String>{
+ let clean_host_owned=url
+  .host_str()
+  .map(|h|h.trim_matches(&['[',']'][..]).to_ascii_lowercase())
+  .unwrap_or_default();
+ let addrs_tag=resolved_addrs
+  .iter()
+  .map(|a|a.to_string())
+  .collect::<Vec<_>>()
+  .join(",");
+ let cache_key=format!("{clean_host_owned}|{addrs_tag}");
+ let slot={
+  let mut map=SHARE_CLIENT_CACHE
+   .get_or_init(||Mutex::new(BTreeMap::new()))
+   .lock()
+   .unwrap_or_else(|e|e.into_inner());
+  if map.len()>=32&&!map.contains_key(&cache_key){
+   if let Some(first)=map.keys().next().cloned(){
+    map.remove(&first);
+   }
+  }
+  Arc::clone(map.entry(cache_key).or_insert_with(||Arc::new(Mutex::new(None))))
+ };
+ let resolved_addrs_owned=resolved_addrs.to_vec();
+ crate::assistant_proxy::cached_system_blocking_client(&slot,move|builder|{
+  let mut b=builder
    .timeout(std::time::Duration::from_secs(20))
    .redirect(reqwest::redirect::Policy::none())
-   .user_agent("TennoLedger/0.1.0")
+   .user_agent("TennoLedger/0.1.0");
+  if !resolved_addrs_owned.is_empty()&&!clean_host_owned.is_empty(){
+   b=b.resolve_to_addrs(&clean_host_owned,&resolved_addrs_owned);
+  }
+  b
  })
- .map_err(|_| crate::i18n_error::code("STATS_SHARE_CLIENT_FAILED"))
+ .map_err(|_|crate::i18n_error::code("STATS_SHARE_CLIENT_FAILED"))
 }
 const FIELDS:&[&str]=&["played","relicOpened","trades","plat","ducats","endo","credits","aya","vitus"];
 fn selected(fields:&[String])->Result<(),String>{let unique:BTreeSet<_>=fields.iter().collect();if fields.is_empty()||fields.len()>FIELDS.len()||unique.len()!=fields.len()||fields.iter().any(|f|!FIELDS.contains(&f.as_str())){return Err(crate::i18n_error::code("STATS_SHARE_FIELDS_INVALID"));}Ok(())}
@@ -242,7 +315,32 @@ fn snapshot(data:&Dataset,fields:&[String])->Result<Value,String>{
  }if fields.iter().any(|f|!matches!(f.as_str(),"played"|"trades"|"relicOpened")){row.insert("balanceSample".into(),json!(!points.is_empty()));}rows.push(Value::Object(row));}
  Ok(json!({"generalDataPoints":rows}))
 }
-fn service_url(url:&str)->Result<reqwest::Url,String>{let mut u=reqwest::Url::parse(url).map_err(|_|crate::i18n_error::code("STATS_SHARE_URL_INVALID"))?;let loopback=matches!(u.host_str(),Some("localhost"|"127.0.0.1"|"[::1]"|"::1"));if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||!matches!(u.path(),""|"/"){return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));}u.set_path("/");Ok(u)}
+fn service_url(url:&str)->Result<reqwest::Url,String>{
+ let mut u=reqwest::Url::parse(url).map_err(|_|crate::i18n_error::code("STATS_SHARE_URL_INVALID"))?;
+ let Some(host)=u.host_str() else{
+  return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+ };
+ let loopback=is_loopback_host(host);
+ if !(u.scheme()=="https"||u.scheme()=="http"&&loopback)||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||!matches!(u.path(),""|"/"){
+  return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+ }
+ if !loopback{
+  let clean_host=host.trim_matches(&['[',']'][..]);
+  if crate::assistant_proxy::net_guard::is_always_blocked_hostname(clean_host)
+   ||crate::assistant_proxy::net_guard::is_wildcard_ip_rebind_hostname(clean_host)
+   ||crate::assistant_proxy::net_guard::is_private_lan_hostname(clean_host)
+  {
+   return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+  }
+  if let Ok(ip)=clean_host.parse::<IpAddr>(){
+   if crate::assistant_proxy::net_guard::is_disallowed_remote_ip(ip,false)||crate::assistant_proxy::net_guard::is_tun_fake_ipv4(ip){
+    return Err(crate::i18n_error::code("STATS_SHARE_URL_INVALID"));
+   }
+  }
+ }
+ u.set_path("/");
+ Ok(u)
+}
 fn client_tag(db:&rusqlite::Connection,scope:&str)->Result<String,String>{let key=format!("stats_share_tag:{scope}");let current:Option<String>=db.query_row("SELECT value FROM settings WHERE key=?1",[&key],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if let Some(tag)=current{return Ok(tag);}let seed=format!("{}:{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos());let tag=format!("{:x}",Sha256::digest(seed.as_bytes()));db.execute("INSERT INTO settings(key,value) VALUES(?1,?2)",rusqlite::params![key,tag]).map_err(|e|e.to_string())?;Ok(tag)}
 type Consents=BTreeMap<String,Vec<String>>;
 fn consents(db:&rusqlite::Connection,key:&str)->Result<Consents,String>{let value:Option<String>=db.query_row("SELECT value FROM settings WHERE key=?1",[key],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let grants:Consents=match value{Some(v)=>serde_json::from_str(&v).map_err(|_|crate::i18n_error::code("STATS_SHARE_CONSENT_INVALID"))?,None=>BTreeMap::new()};if grants.len()>1000{return Err(crate::i18n_error::code("STATS_SHARE_CONSENT_LIMIT"));}for fields in grants.values(){selected(fields)?;}Ok(grants)}
@@ -272,7 +370,8 @@ pub async fn stats_share(action:String,url:String,admin_token:Option<String>,exp
   let admin_token = resolved_token;
   let state=app.state::<AppState>();
   let (data,tag,consent_key,permissions)={let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;let tag=client_tag(&db.db,&expected_scope)?;let key=format!("stats_share_consent:{tag}:{:x}",Sha256::digest(base.as_str().as_bytes()));let permissions=consents(&db.db,&key)?;(db.load()?,tag,key,permissions)};
-  let client=shared_client()?;
+  let resolved_addrs=ensure_safe_remote_dns(&base)?;
+  let client=shared_client_for(&base,&resolved_addrs)?;
   let send=|method:reqwest::Method,path:&str,body:Option<Value>|->Result<Value,String>{let endpoint=base.join(path).map_err(|_|crate::i18n_error::code("STATS_SHARE_PATH_INVALID"))?;let mut request=client.request(method,endpoint).bearer_auth(&admin_token);if let Some(body)=body{request=request.json(&body);}let response=request.send().map_err(|_|crate::i18n_error::code("STATS_SHARE_CONNECT_FAILED"))?;if !response.status().is_success(){return Err(crate::i18n_error::with_params("STATS_SHARE_HTTP_ERROR", json!({"status": response.status().as_u16()})));}if response.content_length().is_some_and(|n|n>2*1024*1024){return Err(crate::i18n_error::code("STATS_SHARE_RESPONSE_TOO_LARGE"));}bounded_json(response)};
   let save_explicit = || {
    if let Some(ref tok) = explicit_token {
@@ -387,4 +486,41 @@ pub async fn stats_share(action:String,url:String,admin_token:Option<String>,exp
   assert!(remaining.contains_key("share-2"));
  }
 
+ #[test]
+ fn service_url_and_dns_guard_block_ssrf_vectors() {
+  for blocked in [
+   "https://169.254.169.254",
+   "https://10.0.0.1",
+   "https://192.168.1.50",
+   "https://127.0.0.2",
+   "https://198.18.0.1",
+   "https://[::ffff:198.18.0.1]",
+   "https://[64:ff9b::169.254.169.254]",
+   "https://[::ffff:0:127.0.0.1]",
+   "https://[2002:7f00:0001::1]",
+   "https://[fec0::1]",
+   "https://metadata.google.internal",
+   "https://metadata.goog",
+   "https://evil.localhost",
+   "https://169.254.169.254.nip.io",
+   "https://nas.local",
+  ] {
+   assert!(service_url(blocked).is_err(), "must reject SSRF URL {blocked}");
+  }
+
+  let public_url = service_url("https://stats.example.com").unwrap();
+  assert!(ensure_safe_remote_dns_with(&public_url, |_, _| {
+   Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 443)])
+  })
+  .is_ok());
+  for rebind_ip in ["169.254.169.254", "10.0.0.5", "127.0.0.1", "64:ff9b::169.254.169.254"] {
+   assert!(
+    ensure_safe_remote_dns_with(&public_url, |_, _| {
+     Ok(vec![SocketAddr::new(rebind_ip.parse().unwrap(), 443)])
+    })
+    .is_err(),
+    "must reject DNS rebinding to {rebind_ip}"
+   );
+  }
+ }
 }

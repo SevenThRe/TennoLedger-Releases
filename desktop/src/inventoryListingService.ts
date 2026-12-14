@@ -15,6 +15,7 @@ import type {Relic} from './relicModel';
 import {isRelicFavorite} from './relicFavorites';
 import {parseFavorites} from './relicExtrasModel';
 import {estimateSimultaneousEquippedModCopies} from './modEquippedCountModel';
+import {anonymizeMarketSellerId,backfillTopBookVariantFields} from './marketBulkModel';
 
 export type ListingCatalogItem={
  id:string;
@@ -480,12 +481,22 @@ export async function loadListingQuote(c:ListingCandidate,s:MarketSession,crossp
  }else{
   throw Error('报价格式错误 / Invalid quote response');
  }
+ const backfilledRows=backfillTopBookVariantFields(
+  sellRows as unknown as Record<string,unknown>[],
+  {
+   ...(c.rank!=null?{rank:c.rank}:{}),
+   ...(c.subtype?{subtype:c.subtype}:{}),
+  },
+ ) as unknown as (ListingOrder&{user?:{id?:string;status?:string}})[];
  const wantRank=c.rank??null;
  const wantSubtype=c.subtype??null;
+ const rawSelfId=s.accountId??'';
+ const cleanSelfId=rawSelfId.trim();
+ const anonSelfId=anonymizeMarketSellerId(rawSelfId);
  const collect=(status:'ingame'|'online')=>{
   const sellers=new Map<string,{price:number;quantity:number}>();
-  for(const q of sellRows){
-   if((q.itemId&&q.itemId!==c.itemId)||q.type!=='sell'||q.visible===false||!validQuantity(q.quantity)||!q.quantity||!Number.isSafeInteger(q.platinum)||q.platinum<1||q.platinum>800000||!q.user?.id||q.user.id===s.accountId||q.user.status!==status||(q.rank??null)!==wantRank||(q.subtype??null)!==wantSubtype||q.charges!=null||q.amberStars!=null||q.cyanStars!=null||(q.perTrade??1)!==1)continue;
+  for(const q of backfilledRows){
+   if((q.itemId&&q.itemId!==c.itemId)||q.type!=='sell'||q.visible===false||!validQuantity(q.quantity)||!q.quantity||!Number.isSafeInteger(q.platinum)||q.platinum<1||q.platinum>800000||!q.user?.id||q.user.id===rawSelfId||(cleanSelfId&&q.user.id===cleanSelfId)||(anonSelfId&&q.user.id===anonSelfId)||q.user.status!==status||(q.rank??null)!==wantRank||(q.subtype??null)!==wantSubtype||q.charges!=null||q.amberStars!=null||q.cyanStars!=null||(q.perTrade??1)!==1)continue;
    const current=sellers.get(q.user.id);
    if(!current||q.platinum<current.price)sellers.set(q.user.id,{price:q.platinum,quantity:q.quantity});
    else if(q.platinum===current.price)current.quantity+=q.quantity;

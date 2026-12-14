@@ -108,11 +108,14 @@ function tryReadStringEscape(
   if (nxt === 'u') {
     return tryReadUnicodeEscape(src, pos);
   }
-  if (nxt === 'x' && pos + 4 <= n) {
-    const hex = src.slice(pos + 2, pos + 4);
-    if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-      return { char: String.fromCharCode(Number.parseInt(hex, 16)), nextPos: pos + 4 };
+  if (nxt === 'x') {
+    if (pos + 4 <= n) {
+      const hex = src.slice(pos + 2, pos + 4);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        return { char: String.fromCharCode(Number.parseInt(hex, 16)), nextPos: pos + 4 };
+      }
     }
+    return null;
   }
   if (nxt >= '0' && nxt <= '7') {
     const maxDigits = nxt <= '3' ? 3 : 2;
@@ -124,7 +127,20 @@ function tryReadStringEscape(
     const code = Number.parseInt(src.slice(pos + 1, end), 8);
     return { char: String.fromCharCode(code), nextPos: end };
   }
-  return null;
+  if (
+    nxt === 'b' ||
+    nxt === 'f' ||
+    nxt === 'n' ||
+    nxt === 'r' ||
+    nxt === 't' ||
+    nxt === 'v' ||
+    nxt === '8' ||
+    nxt === '9'
+  ) {
+    return null;
+  }
+  // ECMAScript IdentityEscape: non-special escapes (e.g. \o, \a, \i) evaluate to the character itself.
+  return { char: nxt, nextPos: pos + 2 };
 }
 
 function findRegexLiteralEnd(src: string, openSlashPos: number): number {
@@ -133,9 +149,9 @@ function findRegexLiteralEnd(src: string, openSlashPos: number): number {
   let inCharClass = false;
   while (i < n) {
     const ch = src[i];
-    if (ch === '\n' || ch === '\r') return -1;
+    if (isEcmaLineTerminator(ch)) return -1;
     if (ch === '\\') {
-      if (i + 1 >= n || src[i + 1] === '\n' || src[i + 1] === '\r') return -1;
+      if (i + 1 >= n || isEcmaLineTerminator(src[i + 1])) return -1;
       i += 2;
       continue;
     }
@@ -370,7 +386,11 @@ export function stripJsCommentsForSecurityScan(src: string): {
         const decoded = tryReadStringEscape(src, i);
         if (decoded) {
           const safeDecoded =
-            decoded.char === quote || decoded.char === '\\' || decoded.char === '\n' || decoded.char === '\r'
+            decoded.char === quote ||
+            decoded.char === '\\' ||
+            decoded.char === '\n' ||
+            decoded.char === '\r' ||
+            (quote === '`' && decoded.char === '$')
               ? src.slice(i, decoded.nextPos)
               : decoded.char;
           rawOut.push(safeDecoded);

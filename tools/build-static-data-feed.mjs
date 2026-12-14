@@ -12,7 +12,7 @@
  *     [--fixture path/to/fixture.json] [--max-items 120] [--delay-ms 420]
  */
 import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -63,11 +63,31 @@ export function readGzipJson(filePath) {
   return JSON.parse(text);
 }
 
-export function writeGzipJson(filePath, payload) {
+function writeBufferAtomic(filePath, buf) {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmpPath, buf);
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err;
+  }
+}
+
+function encodeGzipJson(payload) {
   const jsonBuf = Buffer.from(JSON.stringify(payload) + '\n', 'utf8');
   const gzBuf = gzipSync(jsonBuf, { level: 9 });
-  writeFileSync(filePath, gzBuf);
-  return { rawBytes: jsonBuf.length, gzBytes: gzBuf.length, sha256: sha256Buffer(gzBuf) };
+  return { gzBuf, rawBytes: jsonBuf.length, gzBytes: gzBuf.length, sha256: sha256Buffer(gzBuf) };
+}
+
+export function writeGzipJson(filePath, payload) {
+  const { gzBuf, rawBytes, gzBytes, sha256 } = encodeGzipJson(payload);
+  writeBufferAtomic(filePath, gzBuf);
+  return { rawBytes, gzBytes, sha256 };
 }
 
 function sleep(ms) {
@@ -499,6 +519,10 @@ export async function writeStaticFeedBundle({
   fetchImpl = globalThis.fetch,
   logger = console,
 }) {
+  if (mode !== 'all' && mode !== 'market' && mode !== 'refpack') {
+    throw new Error(`Invalid static data feed mode: ${mode}`);
+  }
+
   const checksums = [];
   const summary = { mode, generatedAt: nowIso, files: {} };
   const fixture = fixturePath ? JSON.parse(readFileSync(fixturePath, 'utf8')) : null;
@@ -542,7 +566,9 @@ export async function writeStaticFeedBundle({
     }
   }
 
-  mkdirSync(outDir, { recursive: true });
+  // Build and sign every artifact in memory first so signing/serialization errors
+  // never leave outDir partially overwritten.
+  const pendingWrites = [];
 
   if (marketBuilt) {
     const { snapshot, history } = marketBuilt;
@@ -564,8 +590,10 @@ export async function writeStaticFeedBundle({
         },
       );
     }
-    const snapInfo = writeGzipJson(path.join(outDir, 'market-snapshot.json.gz'), snapshot);
-    const histInfo = writeGzipJson(path.join(outDir, 'market-history.json.gz'), history);
+    const snapEncoded = encodeGzipJson(snapshot);
+    const histEncoded = encodeGzipJson(history);
+    const snapInfo = { rawBytes: snapEncoded.rawBytes, gzBytes: snapEncoded.gzBytes, sha256: snapEncoded.sha256 };
+    const histInfo = { rawBytes: histEncoded.rawBytes, gzBytes: histEncoded.gzBytes, sha256: histEncoded.sha256 };
 
     const marketManifest = {
       schemaVersion: 1,
@@ -590,7 +618,10 @@ export async function writeStaticFeedBundle({
         : null,
     };
     const manifestBuf = Buffer.from(JSON.stringify(marketEnvelope, null, 2) + '\n', 'utf8');
-    writeFileSync(path.join(outDir, 'market-manifest.json'), manifestBuf);
+
+    pendingWrites.push(['market-snapshot.json.gz', snapEncoded.gzBuf]);
+    pendingWrites.push(['market-history.json.gz', histEncoded.gzBuf]);
+    pendingWrites.push(['market-manifest.json', manifestBuf]);
 
     checksums.push([snapInfo.sha256, 'market-snapshot.json.gz']);
     checksums.push([histInfo.sha256, 'market-history.json.gz']);
@@ -600,8 +631,10 @@ export async function writeStaticFeedBundle({
 
   if (refpackBuilt) {
     const { snapshot, delta, diff, fromVersion, version, channel, source } = refpackBuilt;
-    const snapInfo = writeGzipJson(path.join(outDir, 'refpack-snapshot.json.gz'), snapshot);
-    const deltaInfo = writeGzipJson(path.join(outDir, 'refpack-delta.json.gz'), delta);
+    const snapEncoded = encodeGzipJson(snapshot);
+    const deltaEncoded = encodeGzipJson(delta);
+    const snapInfo = { rawBytes: snapEncoded.rawBytes, gzBytes: snapEncoded.gzBytes, sha256: snapEncoded.sha256 };
+    const deltaInfo = { rawBytes: deltaEncoded.rawBytes, gzBytes: deltaEncoded.gzBytes, sha256: deltaEncoded.sha256 };
     const refManifest = buildDeltaManifest({
       channel,
       version,
@@ -621,7 +654,10 @@ export async function writeStaticFeedBundle({
         }
       : { manifest: refManifest, signature: null };
     const manifestBuf = Buffer.from(JSON.stringify(refEnvelope, null, 2) + '\n', 'utf8');
-    writeFileSync(path.join(outDir, 'refpack-manifest.json'), manifestBuf);
+
+    pendingWrites.push(['refpack-snapshot.json.gz', snapEncoded.gzBuf]);
+    pendingWrites.push(['refpack-delta.json.gz', deltaEncoded.gzBuf]);
+    pendingWrites.push(['refpack-manifest.json', manifestBuf]);
 
     checksums.push([snapInfo.sha256, 'refpack-snapshot.json.gz']);
     checksums.push([deltaInfo.sha256, 'refpack-delta.json.gz']);
@@ -635,8 +671,13 @@ export async function writeStaticFeedBundle({
   }
 
   checksums.sort((a, b) => a[1].localeCompare(b[1]));
-  const sumsText = checksums.map(([h, name]) => `${h}  ${name}`).join('\n') + '\n';
-  writeFileSync(path.join(outDir, 'DATA_SHA256SUMS.txt'), sumsText, 'utf8');
+  const sumsBuf = Buffer.from(checksums.map(([h, name]) => `${h}  ${name}`).join('\n') + '\n', 'utf8');
+  pendingWrites.push(['DATA_SHA256SUMS.txt', sumsBuf]);
+
+  mkdirSync(outDir, { recursive: true });
+  for (const [name, buf] of pendingWrites) {
+    writeBufferAtomic(path.join(outDir, name), buf);
+  }
   return summary;
 }
 

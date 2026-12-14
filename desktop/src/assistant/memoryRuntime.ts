@@ -2263,22 +2263,24 @@ export async function searchOrdisEpisodes(options: {
 export async function clearOrdisEpisodes(options: {
   accountScope?: string | null;
 }): Promise<number> {
-  let count = 0;
-  if (native) {
-    try {
-      count = await invoke<number>('assistant_episode_clear', {
-        scope: options.accountScope ?? null,
-      });
-    } catch {
-      // fall through
+  return enqueueMemoryWrite(options.accountScope, async () => {
+    let count = 0;
+    if (native) {
+      try {
+        count = await invoke<number>('assistant_episode_clear', {
+          scope: options.accountScope ?? null,
+        });
+      } catch {
+        // fall through
+      }
     }
-  }
-  const prev = readLocalEpisodes(options.accountScope);
-  if (prev.length > 0) {
-    count = Math.max(count, prev.length);
-    writeLocalEpisodes(options.accountScope, []);
-  }
-  return count;
+    const prev = readLocalEpisodes(options.accountScope);
+    if (prev.length > 0) {
+      count = Math.max(count, prev.length);
+      writeLocalEpisodes(options.accountScope, []);
+    }
+    return count;
+  });
 }
 
 export function getLastOrbiterShipLog(accountScope?: string | null): OrbiterShipLogBrief | null {

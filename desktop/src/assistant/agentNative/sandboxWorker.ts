@@ -678,9 +678,19 @@ function compileAndInvokeInNodeVm(params: {
   const resultPromise = invokedPromise.then(
     async rawVal => {
       if (typeof rawVal === 'function') {
-        return await Promise.resolve(
-          (rawVal as (t: unknown, a: unknown) => unknown)(vmTenno, vmArgs),
-        );
+        vmContextRec.__ordisInvokeReturned = () => {
+          delete vmContextRec.__ordisInvokeReturned;
+          return (rawVal as (t: unknown, a: unknown) => unknown)(vmTenno, vmArgs);
+        };
+        try {
+          return await Promise.resolve(
+            new vmMod.Script('__ordisInvokeReturned()', {
+              filename: '<sandbox-entry>',
+            }).runInContext(vmContext, { timeout: syncTimeout }),
+          );
+        } finally {
+          delete vmContextRec.__ordisInvokeReturned;
+        }
       }
       return rawVal;
     },
@@ -1215,11 +1225,36 @@ export function attachSandboxWorkerHost(scope: SandboxWorkerScopeLike): void {
 
     if (msg.kind === 'sandbox_run') {
       const { runId, code, args, ctx, timeoutCpuMs, rpcTimeoutMs, maxWallTimeoutMs, maxMarketSlugs } = msg;
-      const rpcBridge = (slugs: string[]): Promise<Record<string, unknown>> =>
+      const rpcBridge = (
+        slugs: string[],
+        signal?: AbortSignal,
+      ): Promise<Record<string, unknown>> =>
         new Promise<Record<string, unknown>>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(createSandboxAbortError());
+            return;
+          }
           rpcSeq += 1;
           const callId = `${runId}:rpc:${rpcSeq}`;
-          pendingRpc.set(callId, { resolve, reject });
+          const onAbort = () => {
+            if (pendingRpc.delete(callId)) {
+              reject(createSandboxAbortError());
+            }
+          };
+          const cleanup = () => {
+            signal?.removeEventListener('abort', onAbort);
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+          pendingRpc.set(callId, {
+            resolve: payload => {
+              cleanup();
+              resolve(payload);
+            },
+            reject: err => {
+              cleanup();
+              reject(err);
+            },
+          });
           _postMessage({
             kind: 'sandbox_rpc_request',
             runId,

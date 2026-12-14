@@ -28,13 +28,15 @@ pub fn is_disallowed_remote_ipv4(ip: Ipv4Addr, allow_private_network: bool) -> b
 }
 
 pub fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 198 && (o[1] == 18 || o[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let o = v4.octets();
+    o[0] == 198 && (o[1] == 18 || o[1] == 19)
 }
 
 pub fn is_ipv6_ula(ip: IpAddr) -> bool {
@@ -292,6 +294,19 @@ mod tests {
         assert!(!is_allowed_proxy_ip("127.0.0.2".parse().unwrap(), false));
         assert!(!is_allowed_proxy_ip("169.254.169.254".parse().unwrap(), true));
         assert!(!is_allowed_proxy_ip("198.18.0.1".parse().unwrap(), true));
+        for mapped_tun in ["::ffff:198.18.0.1", "::ffff:198.19.255.254", "::198.18.0.1"] {
+            let ip: IpAddr = mapped_tun.parse().unwrap();
+            assert!(is_tun_fake_ipv4(ip), "must detect mapped TUN fake IP {mapped_tun}");
+            assert!(
+                !is_allowed_proxy_ip(ip, true),
+                "must block mapped TUN fake proxy {mapped_tun}"
+            );
+            assert!(
+                preflight_check_proxied_target_with(mapped_tun, 443, true, |_, _| Ok(vec![]))
+                    .is_err(),
+                "must block mapped TUN fake target {mapped_tun}"
+            );
+        }
         for private_raw in [
             "10.0.0.1",
             "172.16.0.1",

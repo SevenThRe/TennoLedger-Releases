@@ -96,6 +96,30 @@ class TestBuildPortable(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must not include user data path"):
                 build_portable.verify(out_dir, "0.2.0")
 
+    def test_verify_rejects_zip_symlink_and_build_cleans_up_on_error(self) -> None:
+        import stat
+
+        out_dir = self.root / "out-sym"
+        with mock.patch.object(build_portable, "ROOT", self.root):
+            build_portable.build(self.exe, out_dir, "0.2.0")
+            zip_path = out_dir / "TennoLedger_0.2.0_x64-portable.zip"
+            with zipfile.ZipFile(zip_path, "a") as zf:
+                info = zipfile.ZipInfo("helper/escape-link")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(info, "../../outside.txt")
+            with self.assertRaisesRegex(ValueError, "Symlink not allowed"):
+                build_portable.verify(out_dir, "0.2.0")
+
+        out_fail = self.root / "out-fail"
+        with (
+            mock.patch.object(build_portable, "ROOT", self.root),
+            mock.patch.object(build_portable, "_write_file", side_effect=OSError("disk full")),
+        ):
+            with self.assertRaises(OSError):
+                build_portable.build(self.exe, out_fail, "0.2.0")
+        self.assertFalse((out_fail / "TennoLedger_0.2.0_x64-portable.zip").exists())
+        self.assertEqual(list(out_fail.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

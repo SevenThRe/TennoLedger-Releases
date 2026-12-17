@@ -22,6 +22,39 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.28',
+  subtitle:{
+   zh:'Tau 熔城赏金支持、佩里塔新任务类型翻译、遗物覆盖层价格查询与后台保鲜优化、交易覆盖层自动关闭及全模块安全与稳定性加固',
+   en:'Tau Fornax bounties, Perita mission type localization, relic overlay live pricing & cache healing, trade overlay auto-close, and multi-module security/stability hardening',
+  },
+  sections:[
+   {
+    id:'tau-bounties-and-world-localization',
+    title:{zh:'Tau 熔城赏金与新任务类型翻译',en:'Tau Fornax Bounties & Mission Localization'},
+    items:[
+     {
+      zh:'新增 Tau 熔城三处赏金阵营（终绽休息室 / 万生巢 90-BF / 长者锈园）与核心掉落展示，补齐佩里塔玄武岩 `MT_CONVOY_DEFENSE`（护送）等新任务类型映射与节点回退兜底。',
+      en:'Added Tau Fornax bounty syndicates (Lastbloom Lounge, Manifold 90-BF, Elder Rustgarden) with featured drops, and mapped MT_CONVOY_DEFENSE (Convoy) and additional mission codes with world-nodes fallback.',
+     },
+    ],
+   },
+   {
+    id:'relic-pricing-and-overlay-ux',
+    title:{zh:'遗物覆盖层行情查询、交易交互与安全加固',en:'Relic Pricing, Overlay UX & Security Hardening'},
+    items:[
+     {
+      zh:'优化遗物奖励与整套价格查询：放宽 WFM 行情超时、避免 `/top` 超时后盲目回退全量接口、优先调度奖励卡查询、后台自动补齐官方快照未覆盖的过期遗物条目，并在覆盖层内补充渐进轮询刷新。',
+      en:'Improved relic reward and set pricing: raised WFM quote timeout, prevented slow full-book fallbacks after /top timeouts, prioritized reward cards over set lookups, auto-healed stale relic entries missed by the static feed, and added progressive polling in the overlay.',
+     },
+     {
+      zh:'完善交易完成覆盖层自动关闭、采集器 OCR 过滤、SQLite 全表备份恢复以及价格源 / Ordis 沙箱 / 发布校验等多模块安全与稳定性修复。',
+      en:'Added trade overlay auto-close, collector OCR self-UI filtering, full-table SQLite backup/restore, and multi-module security and stability fixes across price feeds, Ordis sandbox, and release verification.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.27',
   subtitle:{
    zh:'库存杜卡德计算器与置顶「兑换助手」小窗、WM 实时推荐与虚空商人缺口联动、U45 图鉴/星图/赏金阶段概率更新及三层行情同步与订单价格锁',

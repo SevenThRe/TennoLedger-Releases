@@ -60,12 +60,34 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
  // in-flight results when the same cards are still on screen.
  useEffect(()=>{
   let live=true;
+  const timers:number[]=[];
   setLiveQuotes({});
   if(!slugsLoaded)return()=>{live=false;};
   const ids=native&&!data.preview?[...new Set(cards.flatMap(c=>c.itemId?[c.itemId]:[]))].filter(id=>id!=='/Lotus/Types/Recipes/Components/FormaBlueprint'&&slugs[id]):[];
   if(!ids.length){setQuotesSettledFor(cardKey);return()=>{live=false;};}
-  void Promise.allSettled(ids.map(id=>rewardQuote(slugs[id],platform).then(q=>{if(live&&(q.price!=null||q.fetchedAt))setLiveQuotes(p=>({...p,[id]:{price:q.price,fetchedAt:q.fetchedAt}}));}))).finally(()=>{if(live)setQuotesSettledFor(cardKey);});
-  return()=>{live=false;};
+  const pending=new Set(ids);
+  let settled=false;
+  const poll=(delays:readonly number[])=>{
+   if(!live||!pending.size)return;
+   const batch=[...pending];
+   void Promise.allSettled(batch.map(id=>rewardQuote(slugs[id],platform).then(q=>{
+    if(!live)return;
+    if(q.price!=null&&Number.isFinite(q.price)&&q.price>0){
+     pending.delete(id);
+    }
+    if(q.price!=null||q.fetchedAt){
+     setLiveQuotes(p=>({...p,[id]:{price:q.price,fetchedAt:q.fetchedAt}}));
+    }
+   }))).finally(()=>{
+    if(!live)return;
+    if(!settled){settled=true;setQuotesSettledFor(cardKey);}
+    if(!pending.size||!delays.length)return;
+    const [nextDelay,...rest]=delays;
+    timers.push(window.setTimeout(()=>poll(rest),nextDelay));
+   });
+  };
+  poll([800,1400,2200,3000,4000,5000]);
+  return()=>{live=false;for(const id of timers)clearTimeout(id);};
  },[cardKey,slugs,slugsLoaded,data.preview,platform]);
  useEffect(()=>{
   let live=true;
@@ -89,7 +111,7 @@ export function Rewards({data,en,onClose}:{data:Data;en:boolean;onClose?:()=>voi
     timers.push(window.setTimeout(()=>poll(rest),nextDelay));
    });
   };
-  poll([1200,1800]);
+  poll([1200,1800,2500,3500,4500]);
   return()=>{live=false;for(const id of timers)clearTimeout(id);};
  },[setKey,data.preview,platform]);
  const copyText=formatRewardCopyText(cards.map(c=>({itemId:c.itemId,text:c.text,name:c.itemId?displayName(c.itemId)||c.text:c.text,quantity:c.quantity,price:c.itemId?prices[c.itemId]??null:null})));

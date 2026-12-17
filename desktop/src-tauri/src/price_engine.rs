@@ -2266,10 +2266,14 @@ impl PriceEngine {
         }
         let at = now();
         db.execute(
-            "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,1,0) \
-             ON CONFLICT(slug,platform) DO UPDATE SET priority=1, \
-             next_due=CASE WHEN fetched IS NULL OR fetched <= ?3 - 600 OR next_due <= ?3 \
-             THEN MIN(next_due, ?3) ELSE next_due END",
+            "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,2,0) \
+             ON CONFLICT(slug,platform) DO UPDATE SET priority=MAX(price_quotes.priority, 2), \
+             next_due=CASE \
+               WHEN (fetched IS NULL OR fetched <= ?3 - 600 OR next_due <= ?3) \
+                 AND NOT (failures > 0 AND attempted IS NOT NULL AND attempted > ?3 - 15) \
+               THEN MIN(next_due, ?3) \
+               ELSE next_due \
+             END",
             params![slug, platform, at],
         )
         .map_err(task_err)?;
@@ -2332,7 +2336,7 @@ impl PriceEngine {
             .and_then(|s| s.parse::<i64>().ok())
             .is_some_and(|ts| (0..=7200).contains(&(current - ts)));
         let sql = if feed_fresh {
-            "SELECT slug,platform FROM price_quotes WHERE priority>0 AND next_due<=?1 ORDER BY priority DESC,COALESCE(fetched,0),next_due LIMIT 64"
+            "SELECT slug,platform FROM price_quotes WHERE priority>0 AND next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64"
         } else {
             "SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64"
         };
@@ -2560,8 +2564,8 @@ impl PriceEngine {
             builder
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(8))
-                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(18))
+                .connect_timeout(Duration::from_secs(5))
                 .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
         })
         .unwrap_or_else(|_| self.client.clone())
@@ -2603,19 +2607,40 @@ impl PriceEngine {
             return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
         }
         let top_url = format!("https://api.warframe.market/v2/orders/item/{slug}/top");
-        if let Ok(top_body) = self.fetch_wfm_json(top_url, platform) {
-            if let Ok(top_quote) = calculate_top_orders(&top_body["data"]) {
-                if top_quote["sampleCount"].as_u64().unwrap_or(0) >= 3 {
+        let fallback_quote = match self.fetch_wfm_json(top_url, platform) {
+            Ok(top_body) => match calculate_top_orders(&top_body["data"]) {
+                Ok(top_quote) if top_quote["sampleCount"].as_u64().unwrap_or(0) >= 3 => {
                     crate::price_feed::enqueue_public_refresh_hint(slug, platform);
                     return Ok(top_quote);
                 }
+                Ok(top_quote) if top_quote["price"].is_number() => Some(top_quote),
+                _ => None,
+            },
+            Err(err) => {
+                // Only fall back to the much larger full-orders endpoint when /top is missing or schema-incompatible;
+                // timeouts/rate-limits/cancellation on /top will only worsen on the full endpoint.
+                if !err.contains("404") && !err.contains("MARKET_SCHEMA_CHANGED") {
+                    return Err(err);
+                }
+                None
+            }
+        };
+        let full_url = format!("https://api.warframe.market/v2/orders/item/{slug}");
+        match self.fetch_wfm_json(full_url, platform) {
+            Ok(body) => {
+                let computed = calculate(&body["data"])?;
+                crate::price_feed::enqueue_public_refresh_hint(slug, platform);
+                Ok(computed)
+            }
+            Err(err) => {
+                if let Some(top_quote) = fallback_quote {
+                    crate::price_feed::enqueue_public_refresh_hint(slug, platform);
+                    Ok(top_quote)
+                } else {
+                    Err(err)
+                }
             }
         }
-        let full_url = format!("https://api.warframe.market/v2/orders/item/{slug}");
-        let body = self.fetch_wfm_json(full_url, platform)?;
-        let computed = calculate(&body["data"])?;
-        crate::price_feed::enqueue_public_refresh_hint(slug, platform);
-        Ok(computed)
     }
     pub fn clear_feed_key(
         &self,
@@ -2950,6 +2975,19 @@ impl PriceEngine {
         }
         Ok(applied)
     }
+    fn promote_stale_required_relics(db: &Connection, platform: &str, at: i64) -> Result<usize, String> {
+        // The official rolling static feed is partial (~700 items/day); queue uncovered relic items
+        // older than 12h at background priority=1 so fissure rewards are cached before missions end.
+        db.execute(
+            "UPDATE price_quotes \
+             SET priority=1, next_due=MIN(next_due, ?2) \
+             WHERE platform=?1 AND required=1 AND priority=0 \
+               AND (fetched IS NULL OR fetched <= ?2 - 43200) \
+               AND (attempted IS NULL OR attempted <= ?2 - 1800)",
+            params![platform, at],
+        )
+        .map_err(task_err)
+    }
     pub fn sync_feed_once(&self, platform: &str) -> Result<crate::price_feed::PriceFeedStatus, String> {
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
             return Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"));
@@ -3007,6 +3045,9 @@ impl PriceEngine {
                     warning.as_deref(),
                     at,
                 )?;
+                if cfg.mode != "custom" && platform == "pc" {
+                    let _ = Self::promote_stale_required_relics(&db, platform, at);
+                }
                 Ok(crate::price_feed::read_status(&db, self.app_dir()))
             }
             Ok((
@@ -3034,6 +3075,11 @@ impl PriceEngine {
                     warning.as_deref(),
                     at,
                 )?;
+                if cfg.mode != "custom" && platform == "pc" {
+                    if let Ok(db) = self.db.lock() {
+                        let _ = Self::promote_stale_required_relics(&db, platform, at);
+                    }
+                }
                 self.feed_status()
             }
             Err(error) => {
@@ -3642,6 +3688,109 @@ mod catalog_validation_tests {
             let reopened = PriceEngine::open(&db_path).unwrap();
             assert!(reopened.tracked_platforms().contains(&"switch".to_string()));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prioritizes_required_reward_cards_and_promotes_uncovered_stale_relics() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-relic-prio-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("market-prices.sqlite3");
+        let service = PriceEngine::open(&db_path).unwrap();
+        let at = now();
+
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("UPDATE price_quotes SET priority=0, next_due=?1", [at + 3600])
+                .unwrap();
+            // Even when set has an older fetched timestamp, required=1 card must run first.
+            db.execute(
+                "UPDATE price_quotes SET fetched=?1 WHERE slug='fang_prime_set'",
+                [at - 200_000],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET fetched=?1 WHERE slug='fang_prime_blueprint'",
+                [at - 100_000],
+            )
+            .unwrap();
+        }
+
+        service.request("fang_prime_set", "pc").unwrap();
+        service.request("fang_prime_blueprint", "pc").unwrap();
+        assert_eq!(
+            service.job().unwrap(),
+            Some(("fang_prime_blueprint".to_string(), "pc".to_string()))
+        );
+        assert_eq!(
+            service.job().unwrap(),
+            Some(("fang_prime_set".to_string(), "pc".to_string()))
+        );
+        service.active.lock().unwrap().clear();
+
+        // Recent failure cooldown (<15s) prevents poll-spam from resetting next_due immediately.
+        service
+            .record("fang_prime_set", "pc", Err("timeout".into()), at)
+            .unwrap();
+        service.request("fang_prime_set", "pc").unwrap();
+        assert_ne!(
+            service.job().unwrap(),
+            Some(("fang_prime_set".to_string(), "pc".to_string()))
+        );
+        service.active.lock().unwrap().clear();
+
+        // Uncovered stale required=1 relics (>12h old) are promoted to priority=1 after official feed sync,
+        // while fresh required=1 items stay untouched.
+        {
+            let db = service.db.lock().unwrap();
+            db.execute(
+                "UPDATE price_quotes SET priority=0, required=1, fetched=?1, attempted=NULL, next_due=?2 WHERE slug='fang_prime_blueprint'",
+                [at - 50_000, at + 600],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET priority=0, required=1, fetched=?1, attempted=NULL, next_due=?2 WHERE slug='fang_prime_handle'",
+                [at - 300, at + 600],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET priority=0 WHERE slug='fang_prime_set'",
+                [],
+            )
+            .unwrap();
+            let promoted = PriceEngine::promote_stale_required_relics(&db, "pc", at).unwrap();
+            assert!(promoted >= 1);
+            let bp_prio: i64 = db
+                .query_row(
+                    "SELECT priority FROM price_quotes WHERE slug='fang_prime_blueprint' AND platform='pc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let handle_prio: i64 = db
+                .query_row(
+                    "SELECT priority FROM price_quotes WHERE slug='fang_prime_handle' AND platform='pc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let set_prio: i64 = db
+                .query_row(
+                    "SELECT priority FROM price_quotes WHERE slug='fang_prime_set' AND platform='pc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bp_prio, 1);
+            assert_eq!(handle_prio, 0);
+            assert_eq!(set_prio, 0);
+        }
+
+        drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1171,9 +1171,11 @@ fn iso(timestamp: i64) -> String {
 }
 fn mission(code: &str) -> String {
     match code {
-        "MT_EXTERMINATION" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
+        "MT_EXTERMINATION" | "MT_EXTERMINATE" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
         "MT_SURVIVAL" => "Survival",
         "MT_DEFENSE" => "Defense",
+        "MT_MIRROR_DEFENSE" => "Mirror Defense",
+        "MT_STAGE_DEFENSE" => "Stage Defense",
         "MT_MOBILE_DEFENSE" => "Mobile Defense",
         "MT_CAPTURE" | "MT_ENDLESS_CAPTURE" => "Capture",
         "MT_RESCUE" => "Rescue",
@@ -1198,7 +1200,7 @@ fn mission(code: &str) -> String {
         "MT_VOID_FLOOD" => "Void Flood",
         "MT_RACKET" => "Racket",
         "MT_MAYHEM" => "Mayhem",
-        "MT_CONVOY" => "Convoy",
+        "MT_CONVOY" | "MT_CONVOY_DEFENSE" => "Convoy",
         "MT_TAU_WAR" => "Tau War",
         "MT_DESCENT" => "Descent",
         "MT_ASCENSION" => "Ascension",
@@ -1393,11 +1395,23 @@ fn event(raw: &Value, kind: &str, nodes: &BTreeMap<String, Value>, now: i64) -> 
             get("zh")
         },
         planet: get("planet"),
-        mission_type: info["missionType"]
-            .as_str()
-            .or_else(|| info["MissionType"].as_str())
-            .map(mission)
-            .unwrap_or_else(|| get("missionType")),
+        mission_type: {
+            let raw_mt = info["missionType"]
+                .as_str()
+                .or_else(|| info["MissionType"].as_str())
+                .map(mission);
+            match raw_mt {
+                Some(m) if !m.is_empty() && !m.starts_with("MT_") => m,
+                other => {
+                    let node_mt = get("missionType");
+                    if !node_mt.is_empty() && !node_mt.starts_with("MT_") {
+                        node_mt
+                    } else {
+                        other.unwrap_or_default()
+                    }
+                }
+            }
+        },
         faction: info["faction"]
             .as_str()
             .or_else(|| info["Enemy"].as_str())
@@ -2970,12 +2984,21 @@ mod tests {
                     "Node": "TauNode155",
                     "MissionType": "MT_DEFENSE",
                     "Modifier": "VoidT6"
+                },
+                {
+                    "_id": {"$oid": "6b1fddc611354a5b5084fba2"},
+                    "Region": 27,
+                    "Activation": {"$date": {"$numberLong": ((NOW - 60) * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 3600) * 1000).to_string()}},
+                    "Node": "TauNode156",
+                    "MissionType": "MT_CONVOY_DEFENSE",
+                    "Modifier": "VoidT6"
                 }
             ],
             "Alerts": []
         });
         let (fissures, _, _) = parse_official(&raw, NOW).unwrap();
-        assert_eq!(fissures.len(), 2);
+        assert_eq!(fissures.len(), 3);
         assert_eq!(fissures[0].node_id, "TauNode104");
         assert_eq!(fissures[0].node, "虚空覆涌");
         assert_eq!(fissures[0].planet, "FORNAX");
@@ -2985,6 +3008,11 @@ mod tests {
         assert_eq!(fissures[1].node, "珊瑚石");
         assert_eq!(fissures[1].planet, "Perita");
         assert_eq!(fissures[1].tier.as_deref(), Some("Omnia"));
+        assert_eq!(fissures[2].node_id, "TauNode156");
+        assert_eq!(fissures[2].node, "玄武岩");
+        assert_eq!(fissures[2].planet, "Perita");
+        assert_eq!(fissures[2].mission_type, "Convoy");
+        assert_eq!(fissures[2].tier.as_deref(), Some("Omnia"));
 
         let mut settings = Settings::default();
         settings.fissure_rules = vec![

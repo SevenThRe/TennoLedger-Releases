@@ -424,9 +424,11 @@ fn parse_open_world_syndicate(
 
 fn normalize_mission_code<'a>(raw: &'a str) -> &'a str {
     match raw {
-        "MT_EXTERMINATION" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
+        "MT_EXTERMINATION" | "MT_EXTERMINATE" | "MT_ENDLESS_EXTERMINATION" => "Extermination",
         "MT_SURVIVAL" => "Survival",
         "MT_DEFENSE" => "Defense",
+        "MT_MIRROR_DEFENSE" => "Mirror Defense",
+        "MT_STAGE_DEFENSE" => "Stage Defense",
         "MT_MOBILE_DEFENSE" => "Mobile Defense",
         "MT_CAPTURE" | "MT_ENDLESS_CAPTURE" => "Capture",
         "MT_RESCUE" => "Rescue",
@@ -449,7 +451,7 @@ fn normalize_mission_code<'a>(raw: &'a str) -> &'a str {
         "MT_CROSSFIRE" => "Crossfire",
         "MT_RACKET" => "Racket",
         "MT_MAYHEM" => "Mayhem",
-        "MT_CONVOY" => "Convoy",
+        "MT_CONVOY" | "MT_CONVOY_DEFENSE" => "Convoy",
         "MT_TAU_WAR" => "Tau War",
         "MT_DESCENT" => "Descent",
         "MT_ASCENSION" => "Ascension",

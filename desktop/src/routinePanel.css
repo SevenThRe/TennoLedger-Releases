@@ -1185,3 +1185,778 @@ html[data-custom-theme=true] .routinePage .routineTaskCard.is-unknown {
     display: none;
   }
 }
+
+/* ============================================================================
+   Weekly Briefing Board — Visual Low-Density Card Layout
+   ============================================================================ */
+
+.routineViewSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, rgba(255, 255, 255, 0.04));
+}
+
+.routineViewBtn {
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--routine-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.routineViewBtn.is-active {
+  color: var(--color-text, #fff);
+  font-weight: 600;
+}
+
+.routineProgressPill,
+.routineDateRangePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, rgba(255, 255, 255, 0.04));
+  font-size: 11.5px;
+  color: var(--routine-muted);
+  white-space: nowrap;
+}
+
+.routineProgressPill {
+  color: var(--routine-gold);
+  border-color: color-mix(in srgb, var(--routine-gold) 32%, transparent);
+  background: color-mix(in srgb, var(--routine-gold) 10%, transparent);
+}
+
+.wbGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wbTwoCol {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.wbTwoCol.is-archon-split {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+}
+
+.wbCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-1, rgba(255, 255, 255, 0.03));
+}
+
+.wbCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wbCardTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wbTitleBar {
+  width: 3px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--routine-gold);
+  flex: none;
+}
+
+.wbCardTitleWrap h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--color-text, #fff);
+  white-space: nowrap;
+}
+
+.wbRefreshTimer {
+  font-size: 11.5px;
+  color: var(--routine-subtle);
+  white-space: nowrap;
+}
+
+.wbCountTag,
+.wbCurrencyTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--routine-muted);
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  white-space: nowrap;
+}
+
+.wbCurrencyTag img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.wbCheckPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.18));
+  background: transparent;
+  color: var(--routine-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.wbCheckPill:hover {
+  border-color: var(--routine-accent);
+  color: var(--color-text, #fff);
+}
+
+.wbCheckPill.is-done {
+  border-color: color-mix(in srgb, var(--routine-mint) 48%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 14%, transparent);
+  color: var(--routine-mint);
+}
+
+.wbCheckPill.is-verified {
+  cursor: default;
+}
+
+.wbEmptyInline {
+  padding: 16px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--ui-line, rgba(255, 255, 255, 0.14));
+  text-align: center;
+  font-size: 12px;
+  color: var(--routine-subtle);
+}
+
+/* 1. Circuit Warframes (3 wide horizontal cards) */
+.wbFrameGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wbFrameTile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.04));
+  overflow: hidden;
+  min-height: 68px;
+}
+
+.wbFrameTile.is-complete {
+  border-color: color-mix(in srgb, var(--routine-mint) 36%, transparent);
+}
+
+.wbTileFill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  pointer-events: none;
+  opacity: 0.1;
+  background: var(--routine-accent);
+}
+
+.wbTileFill.is-complete {
+  background: var(--routine-mint);
+}
+
+.wbTileFill.is-owned,
+.wbTileFill.is-ready {
+  background: var(--routine-cyan);
+}
+
+.wbTileFill.is-crafting,
+.wbTileFill.is-claimable {
+  background: var(--routine-gold);
+}
+
+.wbFrameArt {
+  position: relative;
+  z-index: 1;
+  width: 58px;
+  height: 58px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbFrameArt img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.wbFrameInfo {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wbFrameInfo strong {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--color-text, #fff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbStateTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--routine-muted);
+  background: var(--color-bg-1, rgba(255, 255, 255, 0.06));
+}
+
+.wbStateTag img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+}
+
+.wbStateTag.is-complete {
+  color: var(--routine-mint);
+  background: color-mix(in srgb, var(--routine-mint) 14%, transparent);
+}
+
+.wbStateTag.is-owned,
+.wbStateTag.is-ready {
+  color: var(--routine-cyan);
+  background: color-mix(in srgb, var(--routine-cyan) 14%, transparent);
+}
+
+.wbStateTag.is-crafting,
+.wbStateTag.is-claimable {
+  color: var(--routine-gold);
+  background: color-mix(in srgb, var(--routine-gold) 14%, transparent);
+}
+
+/* 2. Circuit Incarnon Weapons (5 vertical tiles) */
+.wbIncarnonGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wbIncarnonTile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.03));
+  text-align: center;
+}
+
+.wbIncarnonTile.is-complete {
+  border-color: color-mix(in srgb, var(--routine-mint) 36%, transparent);
+}
+
+.wbIncarnonArt {
+  width: 68px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbIncarnonArt img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.wbIncarnonName {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-text, #fff);
+  line-height: 1.25;
+}
+
+/* 3. Archon Hunt + Steel Path */
+.wbArchonBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
+  gap: 12px;
+  align-items: center;
+}
+
+.wbMissionRows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbMissionRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.04));
+  font-size: 12.5px;
+}
+
+.wbMissionRow.is-two {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.wbMissionType {
+  font-weight: 500;
+  color: var(--color-text, #fff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbMissionNode {
+  color: var(--routine-muted);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbMissionPlanet,
+.wbMissionFaction {
+  color: var(--routine-gold);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.wbArchonAside {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--shard-accent, var(--routine-cyan)) 30%, transparent);
+  background: color-mix(in srgb, var(--shard-accent, var(--routine-cyan)) 8%, transparent);
+  text-align: center;
+}
+
+.wbArchonBoss {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--shard-accent, var(--routine-cyan));
+}
+
+.wbShardArt {
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbShardArt img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.wbShardName {
+  font-size: 11.5px;
+  color: var(--routine-muted);
+}
+
+.wbSteelBody {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.wbSteelArt {
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbSteelArt img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.wbSteelName {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.wbSteelCost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--routine-muted);
+}
+
+.wbSteelCost img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.wbOwnedSub {
+  font-size: 11.5px;
+  color: var(--routine-subtle);
+}
+
+/* 4. Deep & Temporal Archimedea */
+.wbConquestBody {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.wbVarPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wbVarPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--routine-gold);
+  background: color-mix(in srgb, var(--routine-gold) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--routine-gold) 26%, transparent);
+  white-space: nowrap;
+}
+
+/* 5. Nightwave (2-column compact rows) */
+.wbNightwaveGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+}
+
+.wbNightwaveRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.04));
+  min-width: 0;
+}
+
+.wbNightwaveRow.is-done {
+  opacity: 0.56;
+}
+
+.wbStandingBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex: none;
+}
+
+.wbStandingBadge.is-weekly {
+  color: var(--routine-gold);
+  background: color-mix(in srgb, var(--routine-gold) 15%, transparent);
+}
+
+.wbStandingBadge.is-elite {
+  color: #ff8c7a;
+  background: rgba(255, 118, 96, 0.16);
+}
+
+.wbStandingBadge.is-daily {
+  color: var(--routine-cyan);
+  background: color-mix(in srgb, var(--routine-cyan) 15%, transparent);
+}
+
+.wbNightwaveText {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--color-text, #fff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbNightwaveRow.is-done .wbNightwaveText {
+  text-decoration: line-through;
+}
+
+.wbNightwaveCheck {
+  color: var(--routine-mint);
+  flex: none;
+}
+
+/* 6. Acrithis (5-column item tiles) */
+.wbAcrithisGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wbAcrithisTile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.03));
+  text-align: center;
+}
+
+.wbAcrithisArt {
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbAcrithisArt img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.wbAcrithisName {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text, #fff);
+  line-height: 1.25;
+}
+
+.wbClampCost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--routine-gold);
+}
+
+.wbClampCost img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+/* 7. Coda & Tenet Weapons */
+.wbWeaponList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbWeaponRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--color-bg-2, rgba(255, 255, 255, 0.035));
+}
+
+.wbWeaponRow.is-recommended {
+  border: 1px solid color-mix(in srgb, var(--routine-gold) 36%, transparent);
+  background: color-mix(in srgb, var(--routine-gold) 8%, var(--color-bg-2, rgba(255, 255, 255, 0.04)));
+}
+
+.wbWeaponThumb {
+  width: 44px;
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbWeaponThumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.wbWeaponNameWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.wbWeaponName {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-text, #fff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbMiniLaurel {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  flex: none;
+  opacity: 0.9;
+}
+
+.wbWeaponBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.wbRecBadge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #111;
+  background: var(--routine-gold);
+}
+
+.wbElementPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--el-color, var(--color-text, #fff));
+  background: color-mix(in srgb, var(--el-color, #888) 18%, var(--color-bg-1, #141923));
+  border: 1px solid color-mix(in srgb, var(--el-color, #888) 38%, transparent);
+  white-space: nowrap;
+}
+
+.wbElementPill.is-owned {
+  opacity: 0.88;
+}
+
+.wbElementPill img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.wbElementPill b {
+  font-weight: 700;
+}
+
+.wbPricePill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--routine-muted);
+  background: var(--color-bg-1, rgba(255, 255, 255, 0.06));
+  white-space: nowrap;
+}
+
+.wbCardFootNote {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--routine-subtle);
+  text-align: center;
+}
+
+@media (max-width: 960px) {
+  .wbTwoCol,
+  .wbTwoCol.is-archon-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wbIncarnonGrid,
+  .wbAcrithisGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .wbFrameGrid,
+  .wbNightwaveGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wbIncarnonGrid,
+  .wbAcrithisGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wbArchonBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

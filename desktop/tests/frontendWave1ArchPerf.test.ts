@@ -13,6 +13,7 @@ import * as itemNames from '../src/itemNames.ts';
 import * as resourceDemand from '../src/resourceDemand.ts';
 import * as resourceInventoryNeed from '../src/resourceInventoryNeed.ts';
 import * as resourceUsageModel from '../src/resourceUsageModel.ts';
+import * as baroDucatsModel from '../src/baroDucatsModel.ts';
 import * as searchText from '../src/searchText.ts';
 import {
   getLocalVoiceTelemetry,
@@ -391,6 +392,7 @@ test('RFC-FE-3: Resources virtualizes 503 cards (<60 DOM nodes) and uses composi
     './itemNames': itemNames,
     './searchText': searchText,
     './resourceUsageModel': resourceUsageModel,
+    './baroDucatsModel': baroDucatsModel,
     './Artwork': { __esModule: true, default: () => React.createElement('img', { alt: '' }) },
     './ItemDetails': { __esModule: true, default: () => null },
     './ArchonShards': { __esModule: true, default: () => null },
@@ -543,6 +545,7 @@ test('RFC-FE-3: Resources gates useVirtualizer by view and re-measures mounted r
       './itemNames': itemNames,
       './searchText': searchText,
       './resourceUsageModel': resourceUsageModel,
+      './baroDucatsModel': baroDucatsModel,
       './Artwork': { __esModule: true, default: () => null },
       './ItemDetails': { __esModule: true, default: () => null },
       './ArchonShards': { __esModule: true, default: () => null },

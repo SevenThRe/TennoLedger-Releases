@@ -1,10 +1,11 @@
 //! Small persisted vendor view. Raw IDs, account data and random seeds are never retained.
 use super::{VendorOffer, VendorPrice, VendorSnapshot};
 use serde_json::Value;
-pub const MANIFESTS: [(&str,&str);3] = [
+pub const MANIFESTS: [(&str,&str);4] = [
     ("tenet","/Lotus/Types/Game/VendorManifests/Hubs/PerrinSequenceWeaponVendorManifest"),
     ("coda","/Lotus/Types/Game/VendorManifests/TheHex/InfestedLichWeaponVendorManifest"),
     ("teshin","/Lotus/Types/Game/VendorManifests/Hubs/TeshinHardModeVendorManifest"),
+    ("acrithis","/Lotus/Types/Game/VendorManifests/Duviri/AcrithisVendorManifest"),
 ];
 // The mobile Teshin response includes all eight weekly candidates with distant expiries.
 // Apply WFCD's 2020-11-16 epoch before exposing them as currently offered.
@@ -25,7 +26,7 @@ pub fn normalize(id:&str,raw:&Value,now:&str)->Result<VendorSnapshot,String>{
     let data=&raw["VendorInfo"];
     if data["TypeName"].as_str()!=Some(manifest){return Err("vendor-invalid-data".into());}
     let expiry=date(&data["Expiry"]).ok_or("vendor-invalid-expiry")?;
-    let items=data["ItemManifest"].as_array().filter(|a|!a.is_empty()&&a.len()<=128).ok_or("vendor-invalid-data")?;
+    let items=data["ItemManifest"].as_array().filter(|a|!a.is_empty()&&a.len()<=256).ok_or("vendor-invalid-data")?;
     let mut offers=Vec::new();
     for item in items {
         let store=item["StoreItem"].as_str().filter(|s|s.starts_with("/Lotus/StoreItems/")&&s.len()<=512).ok_or("vendor-invalid-item")?;

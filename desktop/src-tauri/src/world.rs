@@ -143,11 +143,26 @@ pub struct SortieInfo {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConquestMissionInfo {
+    pub mission_type: String,
+    #[serde(default)]
+    pub faction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deviation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub risks: Vec<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConquestInfo {
     pub kind: String,
     pub activation: String,
     pub expiry: String,
     pub mission_types: Vec<String>,
+    #[serde(default)]
+    pub missions: Vec<ConquestMissionInfo>,
+    #[serde(default)]
+    pub variables: Vec<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -962,11 +977,51 @@ fn parse_conquest_entries(entries: &Value) -> Vec<ConquestInfo> {
             let kind = row["Type"].as_str()?.to_owned();
             let activation = world_date_iso(&row["Activation"])?;
             let expiry = world_date_iso(&row["Expiry"])?;
-            let mission_types = row["Missions"]
-                .as_array()
+            let raw_missions = row["Missions"].as_array();
+            let mission_types = raw_missions
                 .map(|ms| {
                     ms.iter()
                         .filter_map(|m| m["missionType"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let missions = raw_missions
+                .map(|ms| {
+                    ms.iter()
+                        .filter_map(|m| {
+                            let mission_type = m["missionType"].as_str()?.to_owned();
+                            let faction = m["faction"].as_str().unwrap_or_default().to_owned();
+                            let diff = m["difficulties"].as_array().and_then(|ds| {
+                                ds.iter()
+                                    .find(|d| d["type"].as_str() == Some("CD_HARD"))
+                                    .or_else(|| ds.first())
+                            });
+                            let deviation = diff
+                                .and_then(|d| d["deviation"].as_str())
+                                .map(str::to_owned);
+                            let risks = diff
+                                .and_then(|d| d["risks"].as_array())
+                                .map(|rs| {
+                                    rs.iter()
+                                        .filter_map(|r| r.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            Some(ConquestMissionInfo {
+                                mission_type,
+                                faction,
+                                deviation,
+                                risks,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let variables = row["Variables"]
+                .as_array()
+                .map(|vs| {
+                    vs.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -975,6 +1030,8 @@ fn parse_conquest_entries(entries: &Value) -> Vec<ConquestInfo> {
                 activation,
                 expiry,
                 mission_types,
+                missions,
+                variables,
             })
         })
         .collect()

@@ -30,6 +30,14 @@
 .resourceUsageHeader h4{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500}
 .resourceUsageCount{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--color-card,#1d2438);border:1px solid var(--ui-line,#343c51);color:var(--color-navigation-hover,#aeb9d0);font-variant-numeric:tabular-nums}
 .resourceNoMrSummary,.resourceNoMrTag{display:inline-flex;align-items:center;font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid #e8aa6266;background:#e8aa6218;color:#f3cb93;white-space:nowrap;line-height:1.25}
+.resourceBaroTag{display:inline-flex;align-items:center;font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap;line-height:1.25}
+.resourceBaroTag.weapon{border:1px solid #d9b56c66;background:#d9b56c1a;color:#f1d392}
+.resourceBaroTag.mod{border:1px solid #9e7cf566;background:#9e7cf51a;color:#d6c8ff}
+.resourceDucatBreakdown{display:flex;flex-wrap:wrap;gap:6px}
+.resourceDucatBreakdown button{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid var(--ui-line,#343c51);border-radius:6px;background:var(--color-bg-2,#181e30);color:var(--color-navigation-hover,#aeb9d0);font-size:12px;cursor:pointer;white-space:nowrap}
+.resourceDucatBreakdown button:hover{border-color:var(--ui-line-strong,#4b5572);color:var(--color-text,#eef2ff)}
+.resourceDucatBreakdown button[aria-pressed=true]{background:var(--color-card-active,#2d3554);border-color:var(--color-tab-lighter,#b19bf3);color:var(--color-text,#eef2ff)}
+.resourceDucatBreakdown b{font-weight:600;color:#f1d392;font-variant-numeric:tabular-nums}
 .resourceConsumerFilter{padding:8px 10px;background:var(--color-bg-1,#101523);color:inherit;border:1px solid var(--ui-line,#343c51);border-radius:7px;font-size:12px}
 .resourceConsumerList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .resourceConsumerRow{display:flex;align-items:center;gap:4px;padding:4px 6px;background:var(--color-bg-1,#101523);border:1px solid var(--ui-line,#343c51);border-radius:7px;min-width:0}

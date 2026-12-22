@@ -492,9 +492,9 @@ impl Client {
     pub fn has_session(&self) -> bool {
         self.session.is_some()
     }
-    /// Read only the three supported weapon vendors using the existing in-memory session.
+    /// Read supported vendor manifests using the existing in-memory session.
     pub fn vendor_info(&self, vendor: &str, cancelled: impl Fn() -> bool) -> Result<Value, String> {
-        if !matches!(vendor, "/Lotus/Types/Game/VendorManifests/Hubs/PerrinSequenceWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/TheHex/InfestedLichWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/Hubs/TeshinHardModeVendorManifest") {
+        if !matches!(vendor, "/Lotus/Types/Game/VendorManifests/Hubs/PerrinSequenceWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/TheHex/InfestedLichWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/Hubs/TeshinHardModeVendorManifest" | "/Lotus/Types/Game/VendorManifests/Duviri/AcrithisVendorManifest") {
             return Err("vendor-not-supported".into());
         }
         fetch_endpoint(self.session.as_ref().ok_or("helper-session-unavailable")?, Some(vendor), cancelled)

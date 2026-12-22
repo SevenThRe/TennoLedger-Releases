@@ -32,10 +32,14 @@ import { useWorldNodes } from './useArbitrations';
 import { useOrdisAppearance } from './useOrdisAppearance';
 import { useRoutineAdvisor } from './useRoutineAdvisor';
 import { useTodos } from './useTodos';
+import WeeklyBriefingBoard from './WeeklyBriefingBoard';
+import { formatWeeklyDateRange } from './weeklyBriefingModel';
 import { countdown, missionZh } from './worldModel';
+import { useWorld } from './WorldProvider';
 import { worldResetTimes } from './worldRailModel';
 import './routinePanel.css';
 
+type RoutineViewMode = 'briefing' | 'checklist';
 type TaskFilterTab = 'unfinished' | 'daily' | 'weekly' | 'done';
 
 type RoutinePanelProps = {
@@ -141,6 +145,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const motion = useMotion(); const { reduced } = motion;
   const { scope } = useAccounts();
+  const { status: worldStatus } = useWorld();
   const nodes = useWorldNodes();
   const [ordisAppearance] = useOrdisAppearance();
   const {
@@ -154,6 +159,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
   } = useRoutineAdvisor(en);
   const todosState = useTodos(scope);
 
+  const [viewMode, setViewMode] = useState<RoutineViewMode>('briefing');
   const [tab, setTab] = useState<TaskFilterTab>('unfinished');
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [fissuresExpanded, setFissuresExpanded] = useState(false);
@@ -407,6 +413,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
       weeklyMs: resets.weekly,
       dailyText: countdown(dailyIso, now, en),
       weeklyText: countdown(weeklyIso, now, en),
+      weekRange: formatWeeklyDateRange(now, en),
     };
   }, [now, en]);
 
@@ -562,18 +569,53 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
     <section className="routinePage" aria-label={L('日常与周常总览', 'Daily & Weekly Routines')}>
       <header className="routineHeader">
         <div className="routineHeaderLeft">
-          <h1>{L('日常 / 周常', 'Daily & Weekly')}</h1>
-          <div className="routineResetInline">
-            <span title={L('每日重置倒计时 (UTC 00:00)', 'Daily reset (00:00 UTC)')}>
-              {L('日更', 'Daily')}{' '}
-              <b className="cmdTabular">{standardResets.dailyText}</b>
-            </span>
-            <span className="routineResetDot" aria-hidden="true">·</span>
-            <span title={L('每周重置倒计时 (周一 UTC 00:00)', 'Weekly reset (Mon 00:00 UTC)')}>
-              {L('周更', 'Weekly')}{' '}
-              <b className="cmdTabular">{standardResets.weeklyText}</b>
-            </span>
+          <div className="routineViewSwitch" role="tablist" aria-label={L('视图切换', 'View switch')}>
+            {(
+              [
+                ['briefing', L('每周简报', 'Weekly Briefing')],
+                ['checklist', L('每日与清单', 'Daily & Checklist')],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={viewMode === mode}
+                className={'routineViewBtn motionTabBtn' + (viewMode === mode ? ' is-active' : '')}
+                onClick={() => setViewMode(mode)}
+              >
+                {viewMode === mode && <TabPill layoutId="routine-view-switch" />}
+                <span className="motionTabLabel">{label}</span>
+              </button>
+            ))}
           </div>
+
+          <span className="routineProgressPill cmdTabular">
+            {L(
+              `已打卡 ${counts.done} / ${recommendation.tasks.length}`,
+              `${counts.done} / ${recommendation.tasks.length} done`,
+            )}
+          </span>
+
+          <span className="routineDateRangePill cmdTabular">
+            <img className="routineAssetIcon is-xs" src="/reference/ui/time.png" alt="" />
+            <span>{standardResets.weekRange}</span>
+          </span>
+
+          {viewMode === 'checklist' && (
+            <div className="routineResetInline">
+              <span title={L('每日重置倒计时 (UTC 00:00)', 'Daily reset (00:00 UTC)')}>
+                {L('日更', 'Daily')}{' '}
+                <b className="cmdTabular">{standardResets.dailyText}</b>
+              </span>
+              <span className="routineResetDot" aria-hidden="true">·</span>
+              <span title={L('每周重置倒计时 (周一 UTC 00:00)', 'Weekly reset (Mon 00:00 UTC)')}>
+                {L('周更', 'Weekly')}{' '}
+                <b className="cmdTabular">{standardResets.weeklyText}</b>
+              </span>
+            </div>
+          )}
+
           {cryotic.known && cryotic.insufficient && (
             <span className="routineStatPill is-gold" title={cryoticTooltip}>
               <img className="routineAssetIcon is-xs" src="/reference/ui/treasure.png" alt="" />
@@ -611,7 +653,8 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
         </div>
       </header>
 
-      {/* Compact Ordis Focus Strip */}
+      {/* Compact Ordis Focus Strip (checklist mode) */}
+      {viewMode === 'checklist' && (
       <div
         className="routineHero"
         title={en ? recommendation.headlineEn : recommendation.headlineZh}
@@ -675,6 +718,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           </p>
         )}
       </div>
+      )}
 
       {/* Expandable Recommendation Preferences */}
       <AnimatePresence initial={false}>
@@ -909,6 +953,17 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
         )}
       </AnimatePresence>
 
+      {viewMode === 'briefing' ? (
+        <WeeklyBriefingBoard
+          status={worldStatus}
+          nodes={nodes}
+          tasks={recommendation.tasks}
+          now={now}
+          en={en}
+          onToggleTaskCheck={toggleManualCheck}
+        />
+      ) : (
+        <>
       {/* Recommended Fissures Strip */}
       <section className="routineSection">
         <div className="routineSectionHeader">
@@ -1134,6 +1189,8 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           )}
         </div>
       </section>
+        </>
+      )}
     </section>
   );
 }

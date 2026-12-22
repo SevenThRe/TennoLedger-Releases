@@ -379,7 +379,7 @@ fn validate_with_max_ranks(
         }
     }
     if let Some(vendors) = &s.vendors {
-        if vendors.len()>3 || vendors.iter().any(|v| !matches!(v.id.as_str(),"tenet"|"coda"|"teshin") || chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_err() || v.expiry.as_ref().is_some_and(|d|chrono::DateTime::parse_from_rfc3339(d).is_err()) || v.offers.len()>128 || v.offers.iter().any(|o| !o.item_id.starts_with("/Lotus/") || o.item_id.len()>512 || chrono::DateTime::parse_from_rfc3339(&o.expiry).is_err() || o.quantity>1_000_000 || o.prices.len()>8 || o.prices.iter().any(|p|!p.item_id.starts_with("/Lotus/")||p.item_id.len()>512||p.quantity>1_000_000) || o.bonus_percent.is_some_and(|p|!p.is_finite()|| !(0.0..=100.0).contains(&p)))) { return Err(crate::i18n_error::code("COLLECTION_VENDOR_INVALID")); }
+        if vendors.len()>4 || vendors.iter().any(|v| !matches!(v.id.as_str(),"tenet"|"coda"|"teshin"|"acrithis") || chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_err() || v.expiry.as_ref().is_some_and(|d|chrono::DateTime::parse_from_rfc3339(d).is_err()) || v.offers.len()>256 || v.offers.iter().any(|o| !o.item_id.starts_with("/Lotus/") || o.item_id.len()>512 || chrono::DateTime::parse_from_rfc3339(&o.expiry).is_err() || o.quantity>1_000_000 || o.prices.len()>8 || o.prices.iter().any(|p|!p.item_id.starts_with("/Lotus/")||p.item_id.len()>512||p.quantity>1_000_000) || o.bonus_percent.is_some_and(|p|!p.is_finite()|| !(0.0..=100.0).contains(&p)))) { return Err(crate::i18n_error::code("COLLECTION_VENDOR_INVALID")); }
     }
     if let Some(r) = &s.rivens {
         crate::riven_inventory::validate(r)?;

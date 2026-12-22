@@ -23,6 +23,7 @@ import {
 } from '../src/resourceUsageModel.ts';
 import { itemName } from '../src/itemNames.ts';
 import { searchText } from '../src/searchText.ts';
+import * as baroDucatsModel from '../src/baroDucatsModel.ts';
 
 type ResourceIndexItem = {
   id: string;
@@ -653,6 +654,7 @@ test('zero-recipe standing/endgame resources never leak into missing filter and 
       modalPanelProps: () => ({}),
     },
     './resourceDemand': { isInventoryAvailable },
+    './baroDucatsModel': baroDucatsModel,
     './resourceSourceModel': { resourceSources: (drops: unknown[]) => drops },
     './pendingCrafts': {
       pendingCrafts: (

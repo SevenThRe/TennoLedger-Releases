@@ -3,7 +3,7 @@ export const vendorId=(id:string)=>id.replace('/StoreItems/','/');
 export function vendorGroup(item:VendorItem|undefined,id:string){if(item?.category==='mod'||id.includes('/Mods/'))return 'mods';if(['primary','secondary','melee','archgun','archmelee','amp'].includes(item?.category??''))return 'weapons';if(item?.category==='cosmetic'||id.includes('/Skins/'))return 'cosmetics';return 'other';}
 export type VendorOffer={itemId:string;expiry:string;quantity:number;prices:{itemId:string;quantity:number}[];purchaseLimit:number|null;element:string|null;bonusPercent:number|null};
 export type VendorSnapshot={id:string;capturedAt:string;expiry:string|null;offers:VendorOffer[];error:string|null};
-export const currencyIds={steel:'/Lotus/Types/Items/MiscItems/SteelEssence',holokey:'/Lotus/Types/Items/MiscItems/GranumBucks',coda:'/Lotus/Types/Items/MiscItems/CodaWeaponBucks'};
+export const currencyIds={steel:'/Lotus/Types/Items/MiscItems/SteelEssence',holokey:'/Lotus/Types/Items/MiscItems/GranumBucks',coda:'/Lotus/Types/Items/MiscItems/CodaWeaponBucks',pathosClamp:'/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem'};
 // WFCD warframe-worldstate-data 3.18.1 / SteelPathOffering parser epoch 2020-11-16 UTC.
 export const steelRotation=[
  {name:'Umbra Forma Blueprint',zh:'Umbra Forma 蓝图',cost:150,match:'Umbra Forma'},

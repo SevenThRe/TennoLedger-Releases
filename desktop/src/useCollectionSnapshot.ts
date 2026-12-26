@@ -8,7 +8,7 @@ import {legacyScope} from './accountScopeModel';
 import {useAccounts} from './AccountProvider';
 import type {StandingSnapshot} from './standingModel';
 import type {ActivityProgressSnapshot} from './routineModel';
-import type {VendorSnapshot} from './vendorModel';
+import type {VendorSnapshot} from './vendorCatalogModel';
 import type {PendingRecipeEntry} from './pendingFoundryModel';
 import type {Riven} from './rivenModel';
 

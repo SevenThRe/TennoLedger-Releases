@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assetCount,dailyRemaining,nextDailyReset,rankProgress,type SyndicateMeta} from '../src/standingModel.ts';
-import {affordable,steelWeek,vendorExpired,type VendorOffer} from '../src/vendorModel.ts';
+import {affordable,steelWeek,vendorExpired,type VendorOffer} from '../src/vendorCatalogModel.ts';
 test('daily limits expire at UTC midnight and zero remains exhausted',()=>{
  const s={capturedAt:'2026-10-24T23:59:00Z',affiliations:[],dailyRemaining:{DailyAffiliation:0}};
  assert.equal(dailyRemaining(s,'DailyAffiliation',Date.parse('2026-10-24T23:59:59Z')),0);

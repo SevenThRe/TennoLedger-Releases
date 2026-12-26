@@ -24,7 +24,7 @@ import type { DemandCatalog } from './resourceDemand.ts';
 import type { Riven, RivenCatalog, Auction } from './rivenModel.ts';
 import type { VendorItem } from './vendorCatalogModel.ts';
 import type { PendingRecipeEntry } from './pendingFoundryModel.ts';
-import type { VendorSnapshot } from './vendorModel.ts';
+import type { VendorSnapshot } from './vendorCatalogModel.ts';
 import {
   arbitrationFactionZh,
   arbitrationPreferences,

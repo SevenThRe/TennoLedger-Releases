@@ -11,7 +11,7 @@ import {
   vendorExpired,
   type VendorOffer,
   type VendorSnapshot,
-} from './vendorModel.ts';
+} from './vendorCatalogModel.ts';
 import { worldResetTimes } from './worldRailModel.ts';
 import type { RoutineWorldNodeMap } from './routineModel.ts';
 

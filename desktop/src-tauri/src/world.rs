@@ -978,14 +978,7 @@ fn parse_conquest_entries(entries: &Value) -> Vec<ConquestInfo> {
             let activation = world_date_iso(&row["Activation"])?;
             let expiry = world_date_iso(&row["Expiry"])?;
             let raw_missions = row["Missions"].as_array();
-            let mission_types = raw_missions
-                .map(|ms| {
-                    ms.iter()
-                        .filter_map(|m| m["missionType"].as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let missions = raw_missions
+            let missions: Vec<ConquestMissionInfo> = raw_missions
                 .map(|ms| {
                     ms.iter()
                         .filter_map(|m| {
@@ -1017,6 +1010,7 @@ fn parse_conquest_entries(entries: &Value) -> Vec<ConquestInfo> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let mission_types = missions.iter().map(|m| m.mission_type.clone()).collect();
             let variables = row["Variables"]
                 .as_array()
                 .map(|vs| {

@@ -1,13 +1,88 @@
 import {exactItemName,itemName} from './itemNames.ts';
 import {knownItemArtwork} from './artworkModel.ts';
+import {fetchJsonCached} from './staticDataCache.ts';
+
+export type VendorOffer={
+ itemId:string;
+ expiry:string;
+ quantity:number;
+ prices:{itemId:string;quantity:number}[];
+ purchaseLimit:number|null;
+ element:string|null;
+ bonusPercent:number|null;
+};
+
+export type VendorSnapshot={
+ id:string;
+ capturedAt:string;
+ expiry:string|null;
+ offers:VendorOffer[];
+ error:string|null;
+};
+
+export const currencyIds={
+ steel:'/Lotus/Types/Items/MiscItems/SteelEssence',
+ holokey:'/Lotus/Types/Items/MiscItems/GranumBucks',
+ coda:'/Lotus/Types/Items/MiscItems/CodaWeaponBucks',
+ pathosClamp:'/Lotus/Types/Gameplay/Duviri/Resource/DuviriDragonDropItem',
+} as const;
+
+// WFCD warframe-worldstate-data 3.18.1 / SteelPathOffering parser epoch 2020-11-16 UTC.
+export const steelRotation=[
+ {name:'Umbra Forma Blueprint',zh:'Umbra Forma 蓝图',cost:150,match:'Umbra Forma'},
+ {name:'50,000 Kuva',zh:'50,000 赤毒',cost:55,match:'Kuva'},
+ {name:'Kitgun Riven Mod',zh:'组合枪紫卡',cost:75,match:'Kitgun Riven'},
+ {name:'3 × Forma',zh:'3 × Forma',cost:75,match:'Forma'},
+ {name:'Zaw Riven Mod',zh:'Zaw 紫卡',cost:75,match:'Zaw Riven'},
+ {name:'30,000 Endo',zh:'30,000 内融核心',cost:150,match:'Endo'},
+ {name:'Rifle Riven Mod',zh:'步枪紫卡',cost:75,match:'Rifle Riven'},
+ {name:'Shotgun Riven Mod',zh:'霰弹枪紫卡',cost:75,match:'Shotgun Riven'},
+];
+const STEEL_EPOCH=Date.parse('2020-11-16T00:00:00Z');
+const STEEL_WEEK_MS=604800000;
+
+export function steelWeek(now:number){
+ const index=Math.floor((now-STEEL_EPOCH)/STEEL_WEEK_MS);
+ return {
+  index:((index%8)+8)%8,
+  activation:new Date(STEEL_EPOCH+index*STEEL_WEEK_MS).toISOString(),
+  expiry:new Date(STEEL_EPOCH+(index+1)*STEEL_WEEK_MS).toISOString(),
+ };
+}
+
+export function vendorExpired(v:VendorSnapshot|undefined,now:number){
+ return !v?.expiry||!Number.isFinite(Date.parse(v.expiry))||Date.parse(v.expiry)<=now;
+}
+
+export function affordable(
+ offer:VendorOffer,
+ snapshot:{complete:boolean;counts:Record<string,number>}|null,
+):boolean|null{
+ if(!snapshot)return null;
+ let unknown=false;
+ for(const p of offer.prices){
+  const n=snapshot.counts[p.itemId]??(snapshot.complete?0:null);
+  if(n==null)unknown=true;
+  else if(n<p.quantity)return false;
+ }
+ return unknown?null:true;
+}
+
+export const TESHIN_WEEKLY_OFFER_FALLBACK:Readonly<Record<string,readonly [string,string,string]>>={
+ EvergreenLoginRewardFusionBundle:['30,000 Endo','30,000 内融核心','endo.png'],
+ RawModularPistolRandomMod:['Kitgun Riven Mod','组合枪紫卡','rivenIcon.png'],
+ RawModularMeleeRandomMod:['Zaw Riven Mod','Zaw 紫卡','rivenIcon.png'],
+ RawRifleRandomMod:['Rifle Riven Mod','步枪紫卡','rivenIcon.png'],
+ RawShotgunRandomMod:['Shotgun Riven Mod','霰弹枪紫卡','rivenIcon.png'],
+};
 
 export type VendorItem={
  id:string;
  name:string;
- zh:string;
+ zh?:string;
  image?:string;
  imageUrl?:string;
- category:string;
+ category?:string;
  mod?:{wikiaThumbnail?:string;cardImage?:string};
 };
 
@@ -339,4 +414,49 @@ export function resolveValenceWeaponStatus(
 export function formatValencePercent(percent:number):string{
  const rounded=Math.round(percent*10)/10;
  return Number.isInteger(rounded)?`${rounded}%`:`${rounded.toFixed(1)}%`;
+}
+
+export function resolveVendorOfferItem<T extends VendorItem>(
+ lookup:ReadonlyMap<string,T>,
+ itemId:string,
+ relics?:ReadonlyMap<string,VendorRelicRef>,
+):T{
+ const leaf=itemId.split('/').at(-1)??'';
+ const override=TESHIN_WEEKLY_OFFER_FALLBACK[leaf];
+ if(override){
+  return {
+   id:itemId,
+   name:override[0],
+   zh:override[1],
+   category:'other',
+   image:'/reference/ui/'+override[2],
+  } as T;
+ }
+ return resolveVendorItem(lookup,itemId,relics)??({
+  id:itemId,
+  name:leaf||itemId,
+  zh:'',
+  category:'other',
+  image:'',
+ } as T);
+}
+
+export type VendorCatalogBundle<T extends VendorItem=VendorItem>={
+ catalogItems:T[];
+ lookup:Map<string,T>;
+ relics:Map<string,VendorRelicRef>;
+};
+
+export async function loadVendorCatalogBundle<T extends VendorItem=VendorItem>():Promise<VendorCatalogBundle<T>>{
+ const [vendorDoc,catalogDoc,relicDoc]=await Promise.all([
+  fetchJsonCached<{items:T[]}>('/vendor-catalog.json','catalog').catch(()=>({items:[] as T[]})),
+  fetchJsonCached<{items:T[]}>('/catalog.json','catalog').catch(()=>({items:[] as T[]})),
+  fetchJsonCached<{items:VendorRelicRef[]}>('/relic-catalog.json','catalog').catch(()=>({items:[] as VendorRelicRef[]})),
+ ]);
+ const catalogItems=catalogDoc.items??[];
+ return {
+  catalogItems,
+  lookup:mergeVendorCatalogs(vendorDoc.items??[],catalogItems),
+  relics:new Map((relicDoc.items??[]).map(r=>[r.id,r])),
+ };
 }

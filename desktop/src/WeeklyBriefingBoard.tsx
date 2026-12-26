@@ -15,13 +15,15 @@ import { assetCount } from './standingModel';
 import { fetchJsonCached } from './staticDataCache';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import {
+  currencyIds,
   formatValencePercent,
-  mergeVendorCatalogs,
+  loadVendorCatalogBundle,
   resolveValenceWeaponStatus,
-  resolveVendorItem,
+  resolveVendorOfferItem,
+  vendorExpired,
+  type VendorOffer,
   type VendorRelicRef,
 } from './vendorCatalogModel';
-import { currencyIds, vendorExpired, type VendorOffer } from './vendorModel';
 import {
   buildArchonBriefing,
   buildConquestBriefings,
@@ -52,14 +54,6 @@ type WeeklyBriefingBoardProps = {
   onToggleTaskCheck: (taskId: string, resetKey: string) => void;
 };
 
-const TESHIN_WEEKLY_FALLBACK: Readonly<Record<string, [string, string, string]>> = {
-  EvergreenLoginRewardFusionBundle: ['30,000 Endo', '30,000 内融核心', 'endo.png'],
-  RawModularPistolRandomMod: ['Kitgun Riven Mod', '组合枪紫卡', 'rivenIcon.png'],
-  RawModularMeleeRandomMod: ['Zaw Riven Mod', 'Zaw 紫卡', 'rivenIcon.png'],
-  RawRifleRandomMod: ['Rifle Riven Mod', '步枪紫卡', 'rivenIcon.png'],
-  RawShotgunRandomMod: ['Shotgun Riven Mod', '霰弹枪紫卡', 'rivenIcon.png'],
-};
-
 export default function WeeklyBriefingBoard({
   status,
   nodes,
@@ -79,25 +73,16 @@ export default function WeeklyBriefingBoard({
   useEffect(() => {
     let live = true;
     void Promise.all([
-      fetchJsonCached<{ items: CatalogItem[] }>('/catalog.json', 'catalog').catch(() => ({
-        items: [],
-      })),
-      fetchJsonCached<{ items: CatalogItem[] }>('/vendor-catalog.json', 'catalog').catch(() => ({
-        items: [],
-      })),
-      fetchJsonCached<{ items: VendorRelicRef[] }>('/relic-catalog.json', 'catalog').catch(() => ({
-        items: [],
-      })),
+      loadVendorCatalogBundle<CatalogItem>(),
       fetchJsonCached<{ challenges: NightwaveChallengeCatalog }>(
         '/nightwave-challenges.json',
         'catalog',
       ).catch(() => ({ challenges: {} })),
-    ]).then(([catDoc, vendorDoc, relicDoc, nwDoc]) => {
+    ]).then(([bundle, nwDoc]) => {
       if (!live) return;
-      const catList = catDoc.items ?? [];
-      setCatalogItems(catList);
-      setVendorLookup(mergeVendorCatalogs(vendorDoc.items ?? [], catList));
-      setRelics(new Map((relicDoc.items ?? []).map(r => [r.id, r])));
+      setCatalogItems(bundle.catalogItems);
+      setVendorLookup(bundle.lookup);
+      setRelics(bundle.relics);
       setNightwaveCatalog(nwDoc.challenges ?? {});
     });
     return () => {
@@ -206,28 +191,8 @@ export default function WeeklyBriefingBoard({
     [snapshot?.vendors],
   );
 
-  const resolveItem = (id: string): LooseCatalogItem => {
-    const leaf = id.split('/').at(-1) ?? '';
-    const fallback = TESHIN_WEEKLY_FALLBACK[leaf];
-    if (fallback) {
-      return {
-        id,
-        name: fallback[0],
-        zh: fallback[1],
-        category: 'other',
-        image: '/reference/ui/' + fallback[2],
-      };
-    }
-    return (
-      resolveVendorItem(vendorLookup, id, relics) ?? {
-        id,
-        name: leaf || id,
-        zh: '',
-        category: 'other',
-        image: '',
-      }
-    );
-  };
+  const resolveItem = (id: string): LooseCatalogItem =>
+    resolveVendorOfferItem(vendorLookup, id, relics);
 
   const renderSectionCheckBtn = (taskId: string) => {
     const task = taskById.get(taskId);
@@ -260,7 +225,6 @@ export default function WeeklyBriefingBoard({
   };
 
   const renderValenceVendorCard = (
-    vendorKey: 'coda' | 'tenet',
     title: string,
     currencyId: string,
     currencyLabel: string,
@@ -365,11 +329,11 @@ export default function WeeklyBriefingBoard({
                 </div>
               );
             })}
-            <p className="wbCardFootNote">
-              {hasShopValence
-                ? L('52.8% 以上单次融合即可满 60%', '≥ 52.8% reaches 60% in one fusion')
-                : L('游戏采集已同步轮换武器列表', 'Live rotation synced from game')}
-            </p>
+            {hasShopValence && (
+              <p className="wbCardFootNote">
+                {L('52.8% 以上单次融合即可满 60%', '≥ 52.8% reaches 60% in one fusion')}
+              </p>
+            )}
           </div>
         ) : (
           <div className="wbEmptyInline">
@@ -420,15 +384,19 @@ export default function WeeklyBriefingBoard({
                 : null;
               const isComplete = Boolean(progress?.mastered || progress?.subsumed);
               const badgeText = progress
-                ? progress.mastered
-                  ? L('已精通', 'Mastered')
-                  : progress.owned
-                    ? L('已拥有', 'Owned')
-                    : progress.craftPhase === 'crafting'
-                      ? L('锻造中', 'Crafting')
-                      : progress.ownedPartsCount > 0
-                        ? `${progress.ownedPartsCount}/${progress.totalPartsCount}`
-                        : null
+                ? progress.mastered && progress.subsumed
+                  ? L('已精通 · 已吞噬', 'Mastered · Subsumed')
+                  : progress.mastered
+                    ? L('已精通', 'Mastered')
+                    : progress.subsumed
+                      ? L('已吞噬', 'Subsumed')
+                      : progress.owned
+                        ? L('已拥有', 'Owned')
+                        : progress.craftPhase === 'crafting'
+                          ? L('锻造中', 'Crafting')
+                          : progress.ownedPartsCount > 0
+                            ? `${progress.ownedPartsCount}/${progress.totalPartsCount}`
+                            : null
                 : null;
 
               return (
@@ -535,7 +503,7 @@ export default function WeeklyBriefingBoard({
           <div className="wbCardHead">
             <div className="wbCardTitleWrap">
               <span className="wbTitleBar" aria-hidden="true" />
-              <h2>{L('执行官猎杀', 'Archon Hunt')}</h2>
+              <h2>{L('执刑官猎杀', 'Archon Hunt')}</h2>
               {renderSectionCheckBtn('weekly:archon')}
             </div>
             <span className="wbRefreshTimer cmdTabular">
@@ -765,14 +733,12 @@ export default function WeeklyBriefingBoard({
       {/* 7. 终幕武器 + 信条武器 */}
       <div className="wbTwoCol">
         {renderValenceVendorCard(
-          'coda',
           L('终幕武器', 'Coda Weapons'),
           currencyIds.coda,
           L('心肌', 'Heartcells'),
           codaVendor,
         )}
         {renderValenceVendorCard(
-          'tenet',
           L('信条武器', 'Tenet Weapons'),
           currencyIds.holokey,
           L('密钥', 'Holokeys'),

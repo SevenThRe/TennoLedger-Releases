@@ -589,11 +589,11 @@ impl Collector {
                         let scope=crate::account_scope::from_value(&value).ok().flatten();
                         let previous=app.state::<AppState>().0.lock().ok().and_then(|db|db.load_collection_for_scope(scope.as_deref()).ok().flatten()).and_then(|s|s.vendors).unwrap_or_default();
                         let mut vendors=Vec::new();
+                        let now_utc=chrono::Utc::now();
                         for (id,manifest) in collection::vendor_data::MANIFESTS {
                             if cancelled(){break;}
                             let old=previous.iter().find(|v|v.id==id);
-                            let fresh=old.is_some_and(|v|v.error.is_none()&&chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_ok_and(|t|chrono::Utc::now().signed_duration_since(t).num_seconds()<900)&&v.expiry.as_ref().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|t|t>chrono::Utc::now()));
-                            if fresh {vendors.push(old.unwrap().clone());continue;}
+                            if old.is_some_and(|v|collection::vendor_data::is_fresh(v,now_utc)) {vendors.push(old.unwrap().clone());continue;}
                             let next=helper.vendor_info(manifest,cancelled).and_then(|raw|collection::vendor_data::normalize(id,&raw,&now));
                             vendors.push(match next {Ok(v)=>v,Err(error)=>{let mut v=old.cloned().unwrap_or_else(||collection::VendorSnapshot{id:id.into(),captured_at:now.clone(),..Default::default()});v.error=Some(error);v}});
                         }

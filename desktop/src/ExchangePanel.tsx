@@ -4,16 +4,20 @@ import ItemDetails,{type DetailItem} from './ItemDetails';
 import {progenitorElementMeta} from './InventoryCard';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {assetCount} from './standingModel';
-import {affordable,currencyIds,steelRotation,steelWeek,vendorExpired,type VendorOffer} from './vendorModel';
 import {
+ affordable,
+ currencyIds,
  formatValencePercent,
- mergeVendorCatalogs,
+ loadVendorCatalogBundle,
  resolveValenceWeaponStatus,
- resolveVendorItem,
+ resolveVendorOfferItem,
+ steelRotation,
+ steelWeek,
+ vendorExpired,
  vendorOwnedCount,
+ type VendorOffer,
  type VendorRelicRef,
 } from './vendorCatalogModel';
-import {fetchJsonCached} from './staticDataCache';
 import {itemName} from './itemNames';
 import {countdown} from './worldModel';
 import './accountModules.css';
@@ -30,31 +34,16 @@ export default function ExchangePanel({now,en}:{now:number;en:boolean}){
 
  useEffect(()=>{
   let live=true;
-  void Promise.all([
-   fetchJsonCached<{items:ExchangeCatalogItem[]}>('/vendor-catalog.json','catalog'),
-   fetchJsonCached<{items:ExchangeCatalogItem[]}>('/catalog.json','catalog'),
-   fetchJsonCached<{items:VendorRelicRef[]}>('/relic-catalog.json','catalog').catch(()=>({items:[]})),
-  ]).then(([vendorDoc,catalogDoc,relicDoc])=>{
+  void loadVendorCatalogBundle<ExchangeCatalogItem>().then(bundle=>{
    if(!live)return;
-   setLookup(mergeVendorCatalogs(vendorDoc.items??[],catalogDoc.items??[]));
-   setRelics(new Map((relicDoc.items??[]).map(r=>[r.id,r])));
+   setLookup(bundle.lookup);
+   setRelics(bundle.relics);
   }).catch(()=>{});
   return()=>{live=false;};
  },[]);
 
  const week=steelWeek(now),reward=steelRotation[week.index],next=steelRotation[(week.index+1)%8];
- const weeklyNames:Record<string,[string,string,string]>={
-  EvergreenLoginRewardFusionBundle:['30,000 Endo','30,000 内融核心','endo.png'],
-  RawModularPistolRandomMod:['Kitgun Riven Mod','组合枪紫卡','rivenIcon.png'],
-  RawModularMeleeRandomMod:['Zaw Riven Mod','Zaw 紫卡','rivenIcon.png'],
-  RawRifleRandomMod:['Rifle Riven Mod','步枪紫卡','rivenIcon.png'],
-  RawShotgunRandomMod:['Shotgun Riven Mod','霰弹枪紫卡','rivenIcon.png'],
- };
- const itemFor=(id:string):ExchangeCatalogItem=>{
-  const override=weeklyNames[id.split('/').at(-1)??''];
-  if(override)return {id,name:override[0],zh:override[1],category:'other',image:'/reference/ui/'+override[2]};
-  return resolveVendorItem(lookup,id,relics)??{id,name:id.split('/').at(-1)??id,zh:'',category:'other'};
- };
+ const itemFor=(id:string):ExchangeCatalogItem=>resolveVendorOfferItem(lookup,id,relics);
  const name=(id:string)=>itemName(itemFor(id),en);
  const currency=(id:string)=>id===currencyIds.steel?L('钢铁精华','Steel Essence'):id===currencyIds.holokey?L('堕落全息密钥','Corrupted Holokeys'):id===currencyIds.coda?L('活体心肌','Live Heartcells'):name(id);
 

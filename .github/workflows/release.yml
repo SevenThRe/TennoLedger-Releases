@@ -160,6 +160,30 @@ jobs:
           & pwsh @buildArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Sync source commit and tag to GitLab mirror
+        if: steps.meta.outputs.publish == 'true' && steps.meta.outputs.skip_gitlab != 'true'
+        shell: pwsh
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GITLAB_TOKEN)) {
+            Write-Host "GITLAB_TOKEN not configured; skipping GitLab git mirror push."
+            exit 0
+          }
+          $tag = "v$($env:RELEASE_VERSION)"
+          $authHeader = "AUTHORIZATION: Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("oauth2:$($env:GITLAB_TOKEN)"))
+          $gitlabUrl = "https://gitlab.com/SevenThRe/TennoLedger-Releases.git"
+          & git -c "http.extraHeader=$authHeader" push $gitlabUrl "$($env:SOURCE_COMMIT):refs/heads/main" "refs/tags/$tag:refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Fast-forward main push failed; pushing release tag $tag directly to GitLab..."
+            & git -c "http.extraHeader=$authHeader" push $gitlabUrl "refs/tags/$tag:refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to mirror commit/tag $tag to GitLab before publishing release."
+            }
+          }
+
       - name: Publish release to GitHub (and GitLab if configured)
         if: steps.meta.outputs.publish == 'true'
         shell: pwsh

@@ -10,12 +10,12 @@ use crate::update_mirrors::{build_archive_routes,ordered_routes,MirrorId,RouteTr
 const MAX_FILE:u64=512*1024*1024;
 const PARALLEL_CHUNK_SIZE:u64=4*1024*1024;
 const PARALLEL_WORKERS:usize=4;
-const CHUNK_MAX_ATTEMPTS:usize=3;
+const CHUNK_MAX_ATTEMPTS:usize=5;
 const MANIFEST_CONNECT_TIMEOUT:Duration=Duration::from_secs(8);
 const MANIFEST_REQUEST_TIMEOUT:Duration=Duration::from_secs(15);
 const MANIFEST_HEDGE_DELAY:Duration=Duration::from_millis(2500);
-const CHUNK_CONNECT_TIMEOUT:Duration=Duration::from_secs(6);
-const CHUNK_REQUEST_TIMEOUT:Duration=Duration::from_secs(45);
+const CHUNK_CONNECT_TIMEOUT:Duration=Duration::from_secs(10);
+const CHUNK_REQUEST_TIMEOUT:Duration=Duration::from_secs(90);
 const PROGRESS_EMIT_INTERVAL:Duration=Duration::from_millis(100);
 static ATOMIC_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 #[derive(Clone,Serialize,Deserialize)]
@@ -432,6 +432,7 @@ fn download_entry_parallel_routes_to_file(
 
  let next_chunk=AtomicUsize::new(0);
  let active_route_idx=AtomicUsize::new(0);
+ let dead_routes:Vec<AtomicBool>=(0..routes.len()).map(|_|AtomicBool::new(false)).collect();
  let bytes_done=AtomicU64::new(0);
  let failed=AtomicBool::new(false);
  let attempts_log:Mutex<Vec<diagnostics::RouteAttempt>>=Mutex::new(Vec::new());
@@ -457,9 +458,12 @@ fn download_entry_parallel_routes_to_file(
       if failed.load(Ordering::Acquire){return;}
       let start_idx=active_route_idx.load(Ordering::Relaxed)%routes.len();
       let mut succeeded=false;
+      let mut tried_any=false;
       for offset in 0..routes.len(){
        if failed.load(Ordering::Acquire){return;}
        let route_idx=(start_idx+offset)%routes.len();
+       if dead_routes[route_idx].load(Ordering::Acquire){continue;}
+       tried_any=true;
        let target_route=&routes[route_idx];
        let mut attempt_added=0u64;
        match download_span_bytes_classified(
@@ -489,13 +493,20 @@ fn download_entry_parallel_routes_to_file(
         }
         Err(err)=>{
          if attempt_added>0{bytes_done.fetch_sub(attempt_added,Ordering::Relaxed);}
+         if matches!(err.status,Some(404|410)){
+          dead_routes[route_idx].store(true,Ordering::Release);
+         }
          if let Ok(mut log)=attempts_log.lock(){record_attempt_dedup(&mut log,&err);}
          chunk_failure=Some(err);
         }
        }
       }
-      if succeeded{break;}
-      if attempt+1<CHUNK_MAX_ATTEMPTS{std::thread::sleep(Duration::from_millis(300*(attempt as u64+1)));}
+      if succeeded||!tried_any{break;}
+      if dead_routes.iter().all(|d|d.load(Ordering::Acquire)){break;}
+      if attempt+1<CHUNK_MAX_ATTEMPTS{
+       let backoff_ms=(500u64<<(attempt.min(3))).min(4000);
+       std::thread::sleep(Duration::from_millis(backoff_ms));
+      }
      }
 
      let Some(bytes)=downloaded_chunk else{
@@ -1642,6 +1653,117 @@ pub fn recover_if_needed()->Result<bool,String>{
   assert!(attempts.iter().any(|a| a["mirror"] == "github" && a["transport"] == "proxy" && a["status"] == 503));
   assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "proxy" && a["status"] == 502));
   assert!(attempts.iter().any(|a| a["mirror"] == "gitlab" && a["transport"] == "direct" && a["status"] == 500));
+ }
+
+ #[test]
+ fn parallel_chunk_download_skips_404_mirror_on_subsequent_chunks() {
+  use std::{io::Write as _, net::TcpListener};
+  let payload: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
+  let archive_size = payload.len() as u64;
+
+  let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let dead_addr = dead_listener.local_addr().unwrap();
+  dead_listener.set_nonblocking(true).unwrap();
+  let dead_hits = Arc::new(AtomicUsize::new(0));
+  let dead_hits_ref = Arc::clone(&dead_hits);
+  let stop = Arc::new(AtomicBool::new(false));
+  let stop_dead = Arc::clone(&stop);
+  let dead_thread = std::thread::spawn(move || {
+   while !stop_dead.load(Ordering::Relaxed) {
+    if let Ok((mut s, _)) = dead_listener.accept() {
+     let _ = s.set_nonblocking(false);
+     let mut buf = [0u8; 512];
+     let _ = s.read(&mut buf);
+     dead_hits_ref.fetch_add(1, Ordering::Relaxed);
+     let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    } else {
+     std::thread::sleep(Duration::from_millis(5));
+    }
+   }
+  });
+
+  let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let ok_addr = ok_listener.local_addr().unwrap();
+  ok_listener.set_nonblocking(true).unwrap();
+  let ok_payload = payload.clone();
+  let stop_ok = Arc::clone(&stop);
+  let ok_thread = std::thread::spawn(move || {
+   while !stop_ok.load(Ordering::Relaxed) {
+    if let Ok((mut s, _)) = ok_listener.accept() {
+     let _ = s.set_nonblocking(false);
+     let mut buf = [0u8; 1024];
+     let n = s.read(&mut buf).unwrap_or(0);
+     let req = String::from_utf8_lossy(&buf[..n]);
+     let range = req
+      .lines()
+      .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned))
+      .unwrap_or_else(|| format!("0-{}", ok_payload.len() - 1));
+     let (a, b) = range.split_once('-').unwrap();
+     let start: usize = a.trim().parse().unwrap();
+     let end: usize = b.trim().parse().unwrap();
+     let slice = &ok_payload[start..=end];
+     let _ = write!(
+      s,
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      ok_payload.len(),
+      slice.len()
+     );
+     let _ = s.write_all(slice);
+    } else {
+     std::thread::sleep(Duration::from_millis(5));
+    }
+   }
+  });
+
+  let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let dir = std::env::temp_dir().join(format!(
+   "tennoledger-404-skip-{}-{}",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap()
+  ));
+  fs::create_dir_all(&dir).unwrap();
+  let gz_path = dir.join("out.gz");
+  let entry = FileEntry {
+   path: "myframe-desktop.exe".into(),
+   sha256: "0".repeat(64),
+   size: archive_size,
+   compressed_size: archive_size,
+   offset: 0,
+  };
+  let routes = vec![
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Gitlab, transport: RouteTransport::Direct },
+    client: &client,
+    url: format!("http://{dead_addr}/archive.bin"),
+   },
+   ArchiveRoute {
+    route: UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct },
+    client: &client,
+    url: format!("http://{ok_addr}/archive.bin"),
+   },
+  ];
+
+  let winning = download_entry_parallel_routes_to_file(
+   &routes,
+   &entry,
+   archive_size,
+   512,
+   &gz_path,
+   0,
+   archive_size,
+   &|_, _| {},
+  )
+  .unwrap();
+
+  stop.store(true, Ordering::Relaxed);
+  dead_thread.join().unwrap();
+  ok_thread.join().unwrap();
+
+  assert_eq!(winning, UpdateRoute { mirror: MirrorId::Github, transport: RouteTransport::Direct });
+  assert_eq!(fs::read(&gz_path).unwrap(), payload);
+  // 8 chunks total with up to 4 parallel workers; dead 404 route should be hit at most once per initial worker, never on later chunks.
+  assert!(dead_hits.load(Ordering::Relaxed) <= 4, "dead route hit {} times", dead_hits.load(Ordering::Relaxed));
+  let _ = fs::remove_dir_all(&dir);
  }
 
  const TEST_SKEW_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qgc2tldyBwdWJrZXkKUldRQkFnTUVCUVlIQ0hXM2s4NVZEbm52MDhKUlV0UHZtQ1kvd05KUmR5R3FwNW16TDArZ3RVNkgK";

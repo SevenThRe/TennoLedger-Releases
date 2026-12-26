@@ -9,7 +9,7 @@ import {
   formatWeeklyDateRange,
   selectAcrithisWeeklyOffers,
 } from '../src/weeklyBriefingModel.ts';
-import { currencyIds } from '../src/vendorModel.ts';
+import { currencyIds } from '../src/vendorCatalogModel.ts';
 
 test('buildArchonBriefing localizes boss, shard, missions, and nodes', () => {
   const briefing = buildArchonBriefing(

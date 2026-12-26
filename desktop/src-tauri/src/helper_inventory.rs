@@ -494,7 +494,7 @@ impl Client {
     }
     /// Read supported vendor manifests using the existing in-memory session.
     pub fn vendor_info(&self, vendor: &str, cancelled: impl Fn() -> bool) -> Result<Value, String> {
-        if !matches!(vendor, "/Lotus/Types/Game/VendorManifests/Hubs/PerrinSequenceWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/TheHex/InfestedLichWeaponVendorManifest" | "/Lotus/Types/Game/VendorManifests/Hubs/TeshinHardModeVendorManifest" | "/Lotus/Types/Game/VendorManifests/Duviri/AcrithisVendorManifest") {
+        if !crate::collection::vendor_data::is_supported_manifest(vendor) {
             return Err("vendor-not-supported".into());
         }
         fetch_endpoint(self.session.as_ref().ok_or("helper-session-unavailable")?, Some(vendor), cancelled)

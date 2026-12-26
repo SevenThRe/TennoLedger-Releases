@@ -67,7 +67,14 @@ import {
 } from './rivenQuality.ts';
 import { searchText } from './searchText.ts';
 import { formatCraftRemaining, normalizePendingEntries } from './pendingFoundryModel.ts';
-import { affordable, currencyIds, steelRotation, steelWeek, vendorExpired } from './vendorModel.ts';
+import {
+  affordable,
+  currencyIds,
+  steelRotation,
+  steelWeek,
+  TESHIN_WEEKLY_OFFER_FALLBACK,
+  vendorExpired,
+} from './vendorCatalogModel.ts';
 import { vendorGroup, vendorId, type VendorItem } from './vendorCatalogModel.ts';
 import type { WikiLanguage } from './wiki.ts';
 import { countdown, type VoidTrader } from './worldModel.ts';
@@ -1001,13 +1008,7 @@ const VENDOR_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   palladino: { zh: 'Palladino · 钢铁守望', en: 'Palladino · Iron Wake' },
 };
 
-const WEEKLY_VENDOR_NAMES: Readonly<Record<string, [string, string]>> = {
-  EvergreenLoginRewardFusionBundle: ['30,000 Endo', '30,000 内融核心'],
-  RawModularPistolRandomMod: ['Kitgun Riven Mod', '组合枪紫卡'],
-  RawModularMeleeRandomMod: ['Zaw Riven Mod', 'Zaw 紫卡'],
-  RawRifleRandomMod: ['Rifle Riven Mod', '步枪紫卡'],
-  RawShotgunRandomMod: ['Shotgun Riven Mod', '霰弹枪紫卡'],
-};
+const WEEKLY_VENDOR_NAMES = TESHIN_WEEKLY_OFFER_FALLBACK;
 
 function isInventoryKnown(inv?: AssistantInventorySnapshot | null): boolean {
   if (!inv) return false;
